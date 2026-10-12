@@ -3,6 +3,7 @@
 #include <ROCK/NativeInteraction.h>
 #include <ROCK/TransformMath.h>
 #include "NpcCollisionSource.h"
+#include "MeleeHitVisualization.h"
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -70,4 +71,35 @@ int main() {
         }
     }
     assert(exposedTransposes>0);
+
+    // Hit glyphs must follow the struck bone, including its scale and the
+    // engine's stored-axis convention. The normal has direction, not position
+    // or bone scale, and the arrow begins at the unshifted damage point.
+    namespace hit=redux::melee_visualization;
+    hit::Lines lines{};
+    native.scale=2;
+    assert(hit::build(native,local,{0,1,0},lines));
+    const auto near=[](float actual,float expected){assert(std::abs(actual-expected)<0.0001f);};
+    const auto checkPoint=[&](const float* actual,const RE::NiPoint3& expected) {
+        near(actual[0],expected.x);near(actual[1],expected.y);near(actual[2],expected.z);
+    };
+    checkPoint(lines[3].startGame,{150,-37,19});
+    checkPoint(lines[3].endGame,{150,-37,11});
+    for(std::size_t i=0;i<3;++i) {
+        near((lines[i].startGame[0]+lines[i].endGame[0])*0.5f,150);
+        near((lines[i].startGame[1]+lines[i].endGame[1])*0.5f,-37);
+        near((lines[i].startGame[2]+lines[i].endGame[2])*0.5f,19);
+    }
+    auto animated=math::makeIdentityTransform<RE::NiTransform>();
+    animated.translate={-10,20,30};animated.scale=0.5f;
+    assert(hit::build(animated,local,{0,7,0},lines));
+    checkPoint(lines[3].startGame,{-8.5f,16.5f,35.5f});
+    checkPoint(lines[3].endGame,{-8.5f,24.5f,35.5f});
+    for(const auto& line:lines)for(int axis=0;axis<3;++axis) {
+        assert(std::isfinite(line.startGame[axis]));assert(std::isfinite(line.endGame[axis]));
+    }
+    assert(!hit::build(animated,local,{0,0,0},lines));
+    assert(!hit::build(animated,{std::numeric_limits<float>::quiet_NaN(),0,0},{0,1,0},lines));
+    animated.rotate.entry[0][0]=std::numeric_limits<float>::quiet_NaN();
+    assert(!hit::build(animated,local,{0,1,0},lines));
 }

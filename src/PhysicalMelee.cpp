@@ -1,6 +1,7 @@
 #include "PhysicalMelee.h"
 #include "BladePolicy.h"
 #include "NativeMeleeBridge.h"
+#include "MeleeHitVisualization.h"
 #include <RE/NetImmerse/NiNode.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
 #include <chrono>
@@ -28,6 +29,7 @@ namespace redux {
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;
         _contactCount=_pendingCount=0;_episodes.clear();
+        _hitMarkers={};_nextHitMarker=0;
     }
     bool PhysicalMelee::resolveBlade(Services& api,const ni::WeaponFrame& frame) {
         const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
@@ -134,10 +136,50 @@ namespace redux {
         _previousValid=sampleValid;
         _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=frame.recoveryDistanceGame;
     }
-    void PhysicalMelee::dispatch(Services& api,bool gameReady) {
+    void PhysicalMelee::drawHits(Services& api,const rock::api::core::SnapshotV1& frame,std::uint64_t currentTime) {
+        if(!api.diagnostics)return;
+        if(!api.settings.master)_hitMarkers={};
+        std::array<rock::api::diagnostics::DebugOverlayLineV1,16*melee_visualization::Lines{}.size()> lines{};
+        std::size_t count=0;
+        for(auto& marker:_hitMarkers) {
+            if(!marker.submittedAt)continue;
+            if(currentTime<marker.submittedAt||currentTime-marker.submittedAt>=melee_visualization::kLifetimeMs||
+                marker.worldGeneration!=frame.worldGeneration||marker.skeletonGeneration!=frame.skeletonGeneration||
+                marker.providerGeneration!=frame.providerGeneration) {marker={};continue;}
+            const auto& contact=marker.contact;
+            auto actor=contact.actor.get();auto* root=actor?actor->Get3D():nullptr;
+            // Death alone does not retire a marker; detachment, root replacement
+            // or lost actor identity does. Never dereference a saved node address.
+            if(!actor||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(root)!=contact.root) {marker={};continue;}
+            auto* node=findNode(root,contact.node);
+            melee_visualization::Lines geometry{};
+            if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=contact.collision||
+                !melee_visualization::build(node->world,contact.localPoint,contact.localNormal,geometry)) {marker={};continue;}
+            std::copy(geometry.begin(),geometry.end(),lines.begin()+count);count+=geometry.size();
+        }
+        Status status=Status::Ok;
+        if(count) {
+            rock::api::diagnostics::DebugOverlayPublicationV1 publication{};
+            publication.lines=lines.data();publication.lineCount=static_cast<std::uint32_t>(count);
+            publication.worldGeneration=frame.worldGeneration;publication.skeletonGeneration=frame.skeletonGeneration;
+            publication.providerGeneration=frame.providerGeneration;publication.leaseFrames=2;
+            status=api.diagnostics->publishDebugOverlayV1(api.owner,&publication);
+            if(status==Status::Ok)_overlayPublished=true;
+        } else if(_overlayPublished) {
+            status=api.diagnostics->clearDebugOverlayV1(api.owner);
+            if(status==Status::Ok)_overlayPublished=false;
+        }
+        if(status!=Status::Ok&&status!=_lastVisualStatus)
+            spdlog::warn("Melee hit visualization publication failed: status={}",static_cast<unsigned>(status));
+        _lastVisualStatus=status;
+    }
+    void PhysicalMelee::dispatch(Services& api,const rock::api::core::SnapshotV1& frame) {
         native_melee::enable(api.settings.physicalMelee&&api.settings.collision);
         const auto currentTime=now();
-        if(!gameReady||!api.settings.physicalMelee||!api.settings.collision){_pendingCount=0;return;}
+        const bool gameReady=frame.providerReady&&frame.frikSkeletonReady&&!frame.menuBlocking&&!frame.configBlocking;
+        if(!gameReady||!api.settings.physicalMelee||!api.settings.collision) {
+            _pendingCount=0;_hitMarkers={};drawHits(api,frame,currentTime);return;
+        }
         for(std::size_t i=0;i<_pendingCount;++i) {
             const auto& pending=_pending[i];
             if(currentTime<pending.time||currentTime-pending.time>physical_melee::kMaximumContactAgeMs||pending.generation!=_generation)continue;
@@ -154,10 +196,15 @@ namespace redux {
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
             const bool submitted=native_melee::apply(strike);
+            if(submitted&&api.settings.master&&api.diagnostics) {
+                _hitMarkers[_nextHitMarker]={pending,currentTime,frame.worldGeneration,frame.skeletonGeneration,frame.providerGeneration};
+                _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
+            }
             spdlog::info("PHYSICAL_MELEE contact strike: submitted={} weapon={:08X} target={:08X} bone={} position=({:.2f},{:.2f},{:.2f})",
                 submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),strike.point.x,strike.point.y,strike.point.z);
         }
         _pendingCount=0;
+        drawHits(api,frame,currentTime);
         if(currentTime-_lastReport>=1000) {
             _lastReport=currentTime;native_melee::report();
             const auto dropped=_dropped.exchange(0),stationary=_stationary.exchange(0),outside=_outside.exchange(0);

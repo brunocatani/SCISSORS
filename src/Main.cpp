@@ -43,7 +43,7 @@ namespace redux {
             // Only game-thread policy callbacks read these values; native step
             // callbacks consume the state published by the next update.
             app._services.refreshSettings();
-            app._melee.dispatch(app._services,frame.providerReady&&frame.frikSkeletonReady&&!frame.menuBlocking&&!frame.configBlocking);
+            app._melee.dispatch(app._services,frame);
             if(app._registered)return;
             ni::Callbacks callbacks{};callbacks.context=&app;
             callbacks.update=[](const ni::Frame* frame,void* value) noexcept {auto& app=self(value);app.run([&]{app._npcs.update(app._services,*frame);});};
@@ -89,6 +89,8 @@ namespace redux {
                     spdlog::error("Required ROCK NativeInteraction 1.1/Core 1.0 interface is unavailable");_client.close();return;
                 }
                 _services.native=&_services.native11->v1;_services.owner=_client.owner();_services.configurationRevision=0;
+                const auto diagnosticsStatus=_client.acquire(static_cast<std::uint32_t>(rock::api::diagnostics::PermissionV1::Write),_services.diagnostics);
+                if(diagnosticsStatus!=Status::Ok)spdlog::warn("Melee hit visualization unavailable: Diagnostics binding status={}",static_cast<unsigned>(diagnosticsStatus));
                 if(_core->registerFrameCallbackForOwnerV1(_services.owner,&onFrame,this,&_frameCallback)!=Status::Ok){_client.close();_services.owner=0;spdlog::error("ROCK frame callback registration failed");return;}
                 spdlog::info("Connected to ROCK; waiting for its native interaction owner thread");
             });

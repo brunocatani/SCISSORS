@@ -1,6 +1,7 @@
 #pragma once
 #include <ROCK/Client.h>
 #include <ROCK/NativeInteractionV1_1.h>
+#include <ROCK/Diagnostics.h>
 #include "Configuration.h"
 #include <ROCK/TransformMath.h>
 #include <RE/NetImmerse/NiTransform.h>
@@ -14,6 +15,7 @@ namespace redux {
         rock::api::OwnerToken owner{};
         const ni::ApiV1* native{};
         const ni::v1_1::Api* native11{};
+        const rock::api::diagnostics::ApiV1* diagnostics{};
         Settings settings;
         std::uint64_t configurationRevision{};
         void refreshSettings();

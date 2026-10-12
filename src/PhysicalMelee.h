@@ -20,11 +20,20 @@ namespace redux {
             std::uint32_t weapon{};
             RE::NiPoint3 localPoint{},localNormal{},velocity{};
         };
+        struct HitMarker {
+            Pending contact{}; // Actor handle and identities only; no retained scene pointers.
+            std::uint64_t submittedAt{};
+            std::uint32_t worldGeneration{},skeletonGeneration{},providerGeneration{};
+        };
         std::atomic_flag _queueBusy=ATOMIC_FLAG_INIT;
         std::array<Contact,64> _contacts{};
         std::size_t _contactCount{};
         std::array<Pending,16> _pending{};
         std::size_t _pendingCount{};
+        std::array<HitMarker,16> _hitMarkers{};
+        std::size_t _nextHitMarker{};
+        bool _overlayPublished{};
+        Status _lastVisualStatus{Status::Ok};
         physical_melee::ContactEpisodes _episodes;
         bool _armed{},_previousValid{};
         std::uintptr_t _world{};
@@ -36,10 +45,11 @@ namespace redux {
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
         std::uint64_t _lastReport{};
         bool resolveBlade(Services&,const ni::WeaponFrame&);
+        void drawHits(Services&,const rock::api::core::SnapshotV1&,std::uint64_t currentTime);
     public:
         void contact(Services&,const ni::Contact&);
         void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
         void retire(); // Only inside the provider's drained lifecycle callbacks.
-        void dispatch(Services&,bool gameReady); // Core game callback, outside native mutation gate.
+        void dispatch(Services&,const rock::api::core::SnapshotV1&); // Core game callback, outside native mutation gate.
     };
 }
