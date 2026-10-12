@@ -108,8 +108,7 @@ namespace redux {
                 if(!source.animatedLimb()||limb.failed){limb.body.retire(api);limb.enabled=false;continue;}
                 if(!source.needsSupplement()||limb.body.valid()||!creates)continue;
                 --creates;
-                ni::BodyCreate request{};request.filter=kDisabledFilter;request.source=limb.source;request.pose=live.world;
-                std::snprintf(request.name,sizeof(request.name),"SCISSORS_Redux_Limb");
+                const auto request=npc::makeSupplementBodyRequest(live,kDisabledFilter);
                 if(!limb.body.create(api,request)){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);}
             }
         }

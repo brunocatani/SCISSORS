@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <ROCK/NativeInteraction.h>
 #include <ROCK/TransformMath.h>
+#include "NpcCollisionSource.h"
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -32,4 +33,41 @@ int main() {
     assert(before==after);
     const auto roundtrip=math::worldPointToLocal(restored,after);
     assert(std::abs(roundtrip.x-local.x)<0.0001f&&std::abs(roundtrip.y-local.y)<0.0001f&&std::abs(roundtrip.z-local.z)<0.0001f);
+
+    // Native BODY axes, including a quarter turn and a compound 30/60-degree
+    // rotation. Asymmetric local endpoints expose the actual displaced geometry;
+    // checking only body origins or an identity rotation cannot catch this bug.
+    constexpr float rootThreeOverTwo=0.866025403784f;
+    const float bodyAxes[][3][3]{
+        {{1,0,0},{0,1,0},{0,0,1}},
+        {{0,1,0},{-1,0,0},{0,0,1}},
+        {{0.5f,rootThreeOverTwo,0},{-0.75f,0.433012701892f,0.5f},{0.433012701892f,-0.25f,rootThreeOverTwo}}
+    };
+    const RE::NiPoint3 shapePoints[]{{2,3,17},{-4,11,-2},{0,5,0}};
+    unsigned exposedTransposes=0;
+    for(const auto& axes:bodyAxes) {
+        auto sourcePose=math::makeIdentityTransform<RE::NiTransform>();
+        sourcePose.translate={123,-47,81};
+        for(int r=0;r<3;++r)for(int c=0;c<3;++c)sourcePose.rotate.entry[r][c]=axes[r][c];
+        ni::BodySnapshot source{};source.world=ni::packTransform(sourcePose);
+        const auto request=redux::npc::makeSupplementBodyRequest(source,ni::kPassiveObstacleLayer|0x4000u);
+        auto copyPose=ni::unpackTransform<RE::NiTransform>(request.pose);
+        // Interpret the request using the public provider's two real conversion
+        // primitives, as both its placement and keyframe-drive paths do.
+        copyPose.rotate=request.poseBasis==ni::PoseBasis::BodyStoredAxes?
+            math::niStoredAxesToHknpBodyColumns(copyPose.rotate):math::niRowsToHavokColumns(copyPose.rotate);
+        assert(copyPose.translate==sourcePose.translate);
+        auto transposed=sourcePose;transposed.rotate=math::niRowsToHavokColumns(sourcePose.rotate);
+        for(const auto& point:shapePoints) {
+            const RE::NiPoint3 expected{
+                123+axes[0][0]*point.x+axes[1][0]*point.y+axes[2][0]*point.z,
+                -47+axes[0][1]*point.x+axes[1][1]*point.y+axes[2][1]*point.z,
+                81+axes[0][2]*point.x+axes[1][2]*point.y+axes[2][2]*point.z};
+            const auto placed=math::localPointToWorld(copyPose,point);
+            assert(std::abs(placed.x-expected.x)<0.0001f&&std::abs(placed.y-expected.y)<0.0001f&&std::abs(placed.z-expected.z)<0.0001f);
+            const auto wrong=math::localPointToWorld(transposed,point);
+            if(std::abs(wrong.x-expected.x)+std::abs(wrong.y-expected.y)+std::abs(wrong.z-expected.z)>1)++exposedTransposes;
+        }
+    }
+    assert(exposedTransposes>0);
 }
