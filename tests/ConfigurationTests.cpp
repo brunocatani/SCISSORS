@@ -23,17 +23,29 @@ namespace {
 int main(int argc,char** argv) {
     assert(argc==2);
     assert(!SCISSORS_Redux_GetConfiguration(2,0,sizeof(config::ApiV1)));
-    assert(!SCISSORS_Redux_GetConfiguration(1,1,sizeof(config::ApiV1)));
+    assert(!SCISSORS_Redux_GetConfiguration(1,2,sizeof(config::ApiV1)));
     assert(!SCISSORS_Redux_GetConfiguration(1,0,sizeof(config::ApiV1)-1));
     const auto* api=SCISSORS_Redux_GetConfiguration(1,0,sizeof(config::ApiV1));assert(api);
     config::SnapshotV1 missing;assert(api->snapshot(&missing)==config::Status::NotReady);
     assert(api->snapshot(nullptr)==config::Status::InvalidArgument);
     missing.structSize=0;assert(api->snapshot(&missing)==config::Status::InvalidArgument);
     assert(api->setValue(config::Setting::Collision,2,nullptr,0)==config::Status::InvalidArgument);
+    assert(api->setValue(config::v1_1::kPhysicalBladeMelee,1,nullptr,0)==config::Status::InvalidArgument);
+    const auto* currentApi=SCISSORS_Redux_GetConfiguration(1,1,sizeof(config::ApiV1));
+    assert(currentApi&&currentApi->minor==1&&api->minor==0);
+
 
     const auto directory=fs::temp_directory_path()/("Redux-config-"+std::to_string(GetCurrentProcessId()));
     assert(!fs::exists(directory));fs::create_directories(directory);
     const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
+    assert(redux::configuration().initialize(directory/"provider",false));
+    assert(currentApi->setValue(config::v1_1::kPhysicalBladeMelee,1,nullptr,0)==config::Status::Ok);
+    config::SnapshotV1 oldView,newView;
+    assert(api->snapshot(&oldView)==config::Status::Ok&&oldView.values==1);
+    assert(currentApi->snapshot(&newView)==config::Status::Ok&&newView.values==65);
+    assert(api->setValue(config::v1_1::kPhysicalBladeMelee,0,nullptr,0)==config::Status::InvalidArgument);
+    assert(currentApi->snapshot(&newView)==config::Status::Ok&&newView.values==65);
+
     {
         redux::Configuration owner;assert(owner.initialize(directory,false));
         assert(snapshot(owner).values==1);assert(fs::exists(consumer));assert(!fs::exists(developer));
@@ -52,6 +64,9 @@ int main(int argc,char** argv) {
         assert(read(developer)=="; preserved\n[One]\n[Two]\nunknown=keep\n");
         write(developer,"bDebugDrawNpcColliderLabels=true\n");assert(owner.reload());
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
+        assert(owner.setValue(config::v1_1::kPhysicalBladeMelee,1,error)==config::Status::Ok);
+        assert(snapshot(owner).values==65);
+        assert(owner.setValue(config::v1_1::kPhysicalBladeMelee,0,error)==config::Status::Ok&&!fs::exists(developer));
         const auto old=snapshot(owner);
         write(developer,"bDebugShowColliders=broken\n");assert(!owner.reload());
         assert(snapshot(owner).values==old.values&&snapshot(owner).revision==old.revision);
@@ -72,7 +87,7 @@ int main(int argc,char** argv) {
         // startup above created defaults without reading these files.
         const auto examples=fs::path(argv[1]);
         const auto c=read(examples/"SCISSORS_Redux_example.ini"),d=read(examples/"SCISSORS_Redux_Developer_example.ini");
-        for(const auto& setting:config::kSettings) {
+        for(const auto& setting:config::v1_1::kSettings) {
             const std::string key=std::string(setting.key)+" = ";
             const auto& own=setting.group==config::Group::Consumer?c:d;
             const auto& other=setting.group==config::Group::Consumer?d:c;

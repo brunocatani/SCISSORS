@@ -1,5 +1,5 @@
 #pragma once
-#include <SCISSORS_Redux/Configuration.h>
+#include <SCISSORS_Redux/ConfigurationV1_1.h>
 #include <atomic>
 #include <filesystem>
 #include <memory>
@@ -9,7 +9,7 @@
 namespace redux {
     namespace config = scissors::configuration;
     struct Settings {
-        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{};
+        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // All file access belongs to startup, explicit configuration calls and the

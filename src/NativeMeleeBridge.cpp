@@ -1,0 +1,165 @@
+#include "NativeMeleeBridge.h"
+#include "BladePolicy.h"
+#include "PhysicalMeleePolicy.h"
+#include <F4SE/F4SE.h>
+#include <REL/Relocation.h>
+#include <RE/Bethesda/Events.h>
+#include <RE/NetImmerse/NiCollisionObject.h>
+#include <RE/NetImmerse/NiNode.h>
+#include <Windows.h>
+#include <atomic>
+#include <cstring>
+#include <spdlog/spdlog.h>
+
+namespace redux::native_melee {
+    namespace {
+        using Hit=void(*)(RE::Actor*,RE::Actor*,std::uint32_t,void*);
+        using Impact=void(*)(RE::HitData*,void*);
+        // The native out-parameter at E5F8B0 constructs this exact pair. Its
+        // instance reference is released by BSTSmartPointer at scope exit.
+        struct Instance {RE::TESObjectWEAP* object{};RE::BSTSmartPointer<RE::TBO_InstanceData> data;};
+        static_assert(sizeof(Instance)==16);
+        using Equipped=Instance*(*)(RE::Actor*,Instance*,std::uint32_t);
+        using Limb=std::uint32_t(*)(RE::Actor*,RE::NiAVObject*);
+        using Parts=RE::BGSBodyPartData*(*)(RE::Actor*);
+        using LimbDamage=float(*)(RE::Actor*,RE::BGSBodyPart*,float,void*);
+        using Difficulty=float(*)(RE::Actor*,float);
+        Hit hit{};Impact impact{};Equipped equipped{};Limb limb{};Parts parts{};
+        LimbDamage limbDamage{};Difficulty difficulty{};
+        const std::uint32_t* defaultEquipIndex{};
+        std::atomic<bool> enabled{};
+        std::atomic<std::uint64_t> blocked{},failed{};
+        bool installed{};
+        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};};
+        thread_local Context* current{};
+        std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {
+            Instance instance;equipped(actor,&instance,index);
+            return instance.object?instance.object->GetFormID():0;
+        }
+        bool weaponClash(RE::Actor* target,RE::NiAVObject* node) {
+            Instance instance;equipped(target,&instance,*defaultEquipIndex);
+            if(!instance.object)return false;
+            const auto biped=target->GetBiped();if(!biped)return false;
+            // Same live BIPOBJECT owner/clone contract used by the existing
+            // equipped-weapon instance reader. Do not classify by node spelling
+            // or let an attachment's ancestor arm turn a gun hit into flesh.
+            for(const auto& part:biped->object)if(part.parent.object==instance.object&&
+                physical_melee::withinEquipmentTree(node,part.partClone.get()))return true;
+            return false;
+        }
+        void gate(RE::Actor* attacker,RE::Actor* target,std::uint32_t index,void* projectile) noexcept {
+            try {
+                const bool player=attacker&&attacker==RE::PlayerCharacter::GetSingleton();
+                const bool active=enabled.load(std::memory_order_acquire);
+                const bool supported=active&&player&&!projectile&&blade::family(weapon(attacker,index))!=blade::Family::None;
+                if(physical_melee::suppressesNative(active,player,supported,projectile!=nullptr)) {
+                    blocked.fetch_add(1,std::memory_order_relaxed);return;
+                }
+                hit(attacker,target,index,projectile);
+            }catch(...){failed.fetch_add(1,std::memory_order_relaxed);}
+        }
+        void fillImpact(RE::HitData* data,void* projectile) noexcept {
+            // Hook only the melee builder's impact-resolution call. Other
+            // attacks keep their original builder and every native side effect.
+            auto* context=current;
+            if(!context||projectile||!data||context->applied) {impact(data,projectile);return;}
+            const auto attacker=data->aggressor.get(),target=data->target.get();
+            if(attacker.get()!=RE::PlayerCharacter::GetSingleton()||target.get()!=context->strike->target) {
+                impact(data,projectile);return;
+            }
+            const auto& strike=*context->strike;
+            const auto copy=[](auto& output,const RE::NiPoint3& input){output.x=input.x;output.y=input.y;output.z=input.z;};
+            copy(data->impactData.location,strike.point);copy(data->impactData.normal,strike.normal);copy(data->impactData.velocity,strike.velocity);
+            // Native HitData owns +30. Its destructor at 141042530 releases a
+            // NiRefObject (+08 count); retain the ORIGINAL limb collision object,
+            // never the independently allocated supplemental body.
+            RE::NiCollisionObject* previous{};
+            static_assert(sizeof(data->impactData.colObj)==sizeof(previous));
+            std::memcpy(&previous,&data->impactData.colObj,sizeof(previous));
+            auto* collision=strike.node->collisionObject.get();
+            if(previous!=collision) {
+                if(collision)collision->IncRefCount();
+                std::memcpy(&data->impactData.colObj,&collision,sizeof(collision));
+                if(previous)previous->DecRefCount();
+            }
+            data->damageLimb=static_cast<RE::BGSBodyPartDefs::LIMB_ENUM>(context->part->data.type);
+            // Same limb formula/difficulty stage used at 141045942..141045979.
+            // The surrounding native builder still handles block/resistance,
+            // weapon mods, perks, criticals and final health damage.
+            data->targetedLimbDamage=difficulty(strike.target,
+                limbDamage(strike.target,context->part,data->physicalDamage,data->damageTypes));
+            context->applied=true;
+        }
+        struct CallSite {std::uintptr_t rva,target;std::array<std::uint8_t,5> before{};};
+        std::array sites{
+            CallSite{0xE54B91,0xE57EB0},CallSite{0xE5F77E,0xE57EB0},CallSite{0x10576CA,0xE57EB0},
+            CallSite{0xE56E0A,0xE57EB0},CallSite{0xE60F9E,0xE57EB0},CallSite{0x1042FB7,0x1044FF0}
+        };
+        template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
+            return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
+        }
+    }
+    bool install() {
+        if(installed)return true;
+        const auto base=REL::Module::get().base();
+        // FO4VR 1.2.72, binary/disassembly checked 2026-10-12. No address-library
+        // guesses, entry overwrite or copied prologue/relative branch trampoline.
+        if(!prefix(base,0xE57EB0,std::array<std::uint8_t,14>{0x48,0x85,0xd2,0x0f,0x84,0x89,0x08,0,0,0x44,0x89,0x44,0x24,0x18})||
+           !prefix(base,0x1044FF0,std::array<std::uint8_t,7>{0x48,0x8b,0xc4,0x55,0x53,0x41,0x55})||
+           !prefix(base,0xE5F8B0,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18})||
+           !prefix(base,0xDED720,std::array<std::uint8_t,9>{0x40,0x53,0x56,0x41,0x56,0x48,0x83,0xec,0x20})||
+           !prefix(base,0xDC06E0,std::array<std::uint8_t,6>{0x40,0x53,0x48,0x83,0xec,0x20})||
+           !prefix(base,0x64F080,std::array<std::uint8_t,9>{0x48,0x83,0xec,0x58,0x0f,0x29,0x74,0x24,0x30})||
+           !prefix(base,0xDDD8A0,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x30})||
+           !prefix(base,0xEFF8EA,std::array<std::uint8_t,6>{0x8b,0x15,0xd8,0x4b,0xa4,0x04})) {
+            spdlog::error("Physical melee binary preflight failed; no melee hooks installed");return false;
+        }
+        for(auto& site:sites) {
+            std::memcpy(site.before.data(),reinterpret_cast<void*>(base+site.rva),5);
+            std::int32_t offset{};std::memcpy(&offset,site.before.data()+1,4);
+            if(site.before[0]!=0xe8||base+site.rva+5+offset!=base+site.target) {
+                spdlog::error("Physical melee call-site mismatch at RVA {:X}; no hooks installed",site.rva);return false;
+            }
+        }
+        hit=reinterpret_cast<Hit>(base+0xE57EB0);impact=reinterpret_cast<Impact>(base+0x1044FF0);
+        equipped=reinterpret_cast<Equipped>(base+0xE5F8B0);limb=reinterpret_cast<Limb>(base+0xDED720);
+        parts=reinterpret_cast<Parts>(base+0xDC06E0);limbDamage=reinterpret_cast<LimbDamage>(base+0x64F080);
+        difficulty=reinterpret_cast<Difficulty>(base+0xDDD8A0);defaultEquipIndex=reinterpret_cast<const std::uint32_t*>(base+0x59444C8);
+        std::size_t patched=0;
+        try {
+            F4SE::AllocTrampoline(128);
+            for(auto& site:sites) {
+                F4SE::GetTrampoline().write_call<5>(base+site.rva,site.target==0xE57EB0?
+                    reinterpret_cast<std::uintptr_t>(&gate):reinterpret_cast<std::uintptr_t>(&fillImpact));++patched;
+            }
+            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+        }catch(...) {
+            for(std::size_t i=0;i<patched;++i)REL::safe_write(base+sites[i].rva,sites[i].before.data(),5);
+            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+            spdlog::error("Physical melee hook installation failed; original call sites restored");return false;
+        }
+        installed=true;spdlog::info("Physical melee hooks ready: five admission sites and native impact builder verified");return true;
+    }
+    void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
+    bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
+    bool apply(const Strike& strike) {
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
+            strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
+            weapon(player,*defaultEquipIndex)!=strike.weaponForm)return false;
+        if(isWeaponContact(strike.target,strike.node))return false;
+        const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
+        auto* part=data&&index<26?data->partArray[index]:nullptr;
+        if(!part||part->data.type>=26){spdlog::warn("PHYSICAL_MELEE rejected: unmapped limb target={:08X} node={}",strike.target->GetFormID(),strike.node->name.c_str());return false;}
+        Context context{&strike,part,false};
+        struct Scope {Context* old;Scope(Context* value):old(current){current=value;}~Scope(){current=old;}} scope(&context);
+        // This direct call bypasses only our admission gates. The native actor
+        // hit path itself is intact, including hit events and strike effects.
+        hit(player,strike.target,*defaultEquipIndex,nullptr);
+        return context.applied;
+    }
+    void report() {
+        const auto rejected=blocked.exchange(0,std::memory_order_relaxed),errors=failed.exchange(0,std::memory_order_relaxed);
+        if(rejected||errors)spdlog::info("PHYSICAL_MELEE native attempts suppressed={} boundaryErrors={}",rejected,errors);
+    }
+}

@@ -63,10 +63,10 @@ namespace redux {
         }
         std::uint32_t parse(const Document& document,config::Group group) {
             std::uint32_t bits{};
-            for(const auto& setting:config::kSettings)if(setting.group==group&&setting.defaultValue)bits|=config::bit(setting.id);
+            for(const auto& setting:config::v1_1::kSettings)if(setting.group==group&&setting.defaultValue)bits|=config::bit(setting.id);
             lines(document.text,[&](std::size_t,std::string_view line) {
                 const auto item=entry(line);if(!item)return;
-                for(const auto& setting:config::kSettings) {
+                for(const auto& setting:config::v1_1::kSettings) {
                     if(setting.group!=group||!equal(item->key,setting.key))continue;
                     const auto value=boolean(item->value);
                     if(!value)throw std::runtime_error(std::string("Invalid boolean: ")+setting.key);
@@ -167,7 +167,7 @@ namespace redux {
         }
     };
     Settings Settings::fromBits(std::uint32_t bits) noexcept {
-        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32)};
+        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32),bool(bits&64)};
     }
     Configuration::Configuration()=default;
     Configuration::~Configuration()=default;
@@ -180,7 +180,7 @@ namespace redux {
             _directory=directory;std::filesystem::create_directories(_directory);
             if(!std::filesystem::exists(path(config::Group::Consumer))) {
                 std::string defaults="; SCISSORS Redux NPC interactions. Changes apply live.\n[PhysicsInteraction]\n";
-                for(const auto& setting:config::kSettings)if(setting.group==config::Group::Consumer) {
+                for(const auto& setting:config::v1_1::kSettings)if(setting.group==config::Group::Consumer) {
                     defaults+="; ";defaults+=setting.description;defaults+='\n';defaults+=setting.key;defaults+=" = ";
                     defaults+=setting.defaultValue?"true\n":"false\n";
                 }
@@ -220,11 +220,11 @@ namespace redux {
         result->values=static_cast<std::uint32_t>(state);result->revision=state>>32;return config::Status::Ok;
     }
     config::Status Configuration::setValue(config::Setting id,std::uint32_t value,std::string& error) {
-        if(static_cast<std::uint32_t>(id)>=config::kSettings.size()||value>1)return config::Status::InvalidArgument;
+        if(static_cast<std::uint32_t>(id)>=config::v1_1::kSettings.size()||value>1)return config::Status::InvalidArgument;
         std::scoped_lock lock(_mutex);
         if(!_published.load(std::memory_order_acquire))return config::Status::NotReady;
         try {
-            const auto& setting=config::kSettings[static_cast<std::uint32_t>(id)];
+            const auto& setting=config::v1_1::kSettings[static_cast<std::uint32_t>(id)];
             const auto file=path(setting.group);const auto current=read(file);
             const auto updated=edit(current.text,setting,value!=0);
             // Validate before persistence; a malformed unrelated setting must
@@ -246,22 +246,34 @@ namespace redux {
         return std::filesystem::path(documents)/L"My Games/Fallout4VR";
     }
 }
+namespace {
+    using ConfigStatus=scissors::configuration::Status;
+    ConfigStatus setConfiguration(scissors::configuration::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
+        if(error&&capacity)error[0]='\0';
+        try {
+            std::string message;const auto status=redux::configuration().setValue(id,value,message);
+            if(error&&capacity) {
+                const auto count=(std::min)(message.size(),std::size_t{capacity-1});
+                std::copy_n(message.data(),count,error);error[count]='\0';
+            }
+            return status;
+        }catch(...){return ConfigStatus::InternalError;}
+    }
+}
 extern "C" __declspec(dllexport) const scissors::configuration::ApiV1* SCISSORS_Redux_GetConfiguration(
     std::uint32_t major,std::uint32_t minor,std::uint32_t size) noexcept {
     namespace config=scissors::configuration;
-    if(major!=1||minor!=0||size!=sizeof(config::ApiV1))return nullptr;
-    static const config::ApiV1 api{sizeof(config::ApiV1),1,0,0,
-        [](config::SnapshotV1* result) noexcept {return redux::configuration().snapshot(result);},
+    if(major!=1||minor>1||size!=sizeof(config::ApiV1))return nullptr;
+    static const config::ApiV1 legacy{sizeof(config::ApiV1),1,0,0,
+        [](config::SnapshotV1* result) noexcept {
+            const auto status=redux::configuration().snapshot(result);
+            if(status==config::Status::Ok)result->values&=63u;return status;
+        },
         [](config::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
-            if(error&&capacity)error[0]='\0';
-            try {
-                std::string message;const auto status=redux::configuration().setValue(id,value,message);
-                if(error&&capacity) {
-                    const auto count=(std::min)(message.size(),std::size_t{capacity-1});
-                    std::copy_n(message.data(),count,error);error[count]='\0';
-                }
-                return status;
-            }catch(...){return config::Status::InternalError;}
+            if(static_cast<std::uint32_t>(id)>=config::kSettings.size())return config::Status::InvalidArgument;
+            return setConfiguration(id,value,error,capacity);
         }};
-    return &api;
+    static const config::ApiV1 current{sizeof(config::ApiV1),1,1,0,
+        [](config::SnapshotV1* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration};
+    return minor==0?&legacy:&current;
 }

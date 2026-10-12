@@ -7,6 +7,14 @@
 #include <cstdio>
 
 namespace redux {
+    bool NpcCollision::resolveSupplement(Services& api,std::uint32_t body,RE::ActorHandle& actor,ni::BodyIdentity& source) const {
+        for(const auto& slot:_actors)for(const auto& limb:slot.limbs)if(slot.form&&limb.enabled&&limb.body.id==body) {
+            ni::BodySnapshot live{};
+            if(!api.read(limb.source.body,live)||live.identity!=limb.source)return false;
+            actor=slot.handle;source=limb.source;return true;
+        }
+        return false;
+    }
     namespace {
         constexpr float kDiscoverySeconds=0.25f,kReachGame=240.0f,kRetainGame=320.0f,kStaleSeconds=0.1f;
         constexpr std::uint32_t kFilter=(0x000Fu<<16)|ni::kPassiveObstacleLayer,kDisabledFilter=kFilter|0x4000;

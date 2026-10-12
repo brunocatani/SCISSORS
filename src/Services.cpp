@@ -9,7 +9,7 @@ namespace redux {
         }
         if(snapshot.revision==configurationRevision)return;
         settings=Settings::fromBits(snapshot.values);configurationRevision=snapshot.revision;
-        spdlog::info("Redux settings applied: collisions={} penetration={} visualizer={} native={} supplemental={} labels={}",
-            settings.collision,settings.penetration,settings.master,settings.nativeShapes,settings.copies,settings.labels);
+        spdlog::info("Redux settings applied: collisions={} penetration={} visualizer={} native={} supplemental={} labels={} physicalMelee={}",
+            settings.collision,settings.penetration,settings.master,settings.nativeShapes,settings.copies,settings.labels,settings.physicalMelee);
     }
 }

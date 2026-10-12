@@ -28,6 +28,7 @@ namespace redux {
         void discover(Services&,const ni::Frame&);
         void scan(Services&,Actor&,RE::NiAVObject*);
     public:
+        bool resolveSupplement(Services&,std::uint32_t,RE::ActorHandle&,ni::BodyIdentity&) const;
         void clear(Services&);
         void update(Services&,const ni::Frame&);
         void step(Services&,const ni::Frame&);
