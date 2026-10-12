@@ -1,7 +1,7 @@
 #pragma once
 #include <ROCK/Client.h>
 #include <ROCK/NativeInteraction.h>
-#include <ROCK/Configuration.h>
+#include "Configuration.h"
 #include <ROCK/TransformMath.h>
 #include <RE/NetImmerse/NiTransform.h>
 #include <cstring>
@@ -10,13 +10,9 @@ namespace redux {
     namespace ni=rock::api::native_interaction;
     namespace math=rock::transform_math;
     using Status=rock::api::Status;
-    struct Settings {
-        bool collision{true}, penetration{false}, master{false}, nativeShapes{false}, copies{false}, labels{false};
-    };
     struct Services {
         rock::api::OwnerToken owner{};
         const ni::ApiV1* native{};
-        const rock::api::configuration::ApiV1* configuration{};
         Settings settings;
         std::uint64_t configurationRevision{};
         void refreshSettings();

@@ -35,7 +35,7 @@ namespace redux {
                 app.disconnect();
                 return;
             }
-            // Configuration enumeration stays outside the native callback gate.
+            // Read only the atomically published Redux settings, never files.
             // Only game-thread policy callbacks read these values; native step
             // callbacks consume the state published by the next update.
             app._services.refreshSettings();
@@ -80,8 +80,8 @@ namespace redux {
                 const auto module=GetModuleHandleW(L"ROCK.dll");
                 const auto query=module?reinterpret_cast<rock::api::QueryInterfaceV1>(GetProcAddress(module,rock::api::kQueryExportName)):nullptr;
                 if(_client.connect(query,"SCISSORS_Redux")!=Status::Ok){spdlog::warn("ROCK provider unavailable; waiting for the next load event");return;}
-                if(_client.acquire(5,_core)!=Status::Ok||_client.acquire(3,_services.native)!=Status::Ok||_client.acquire(1,_services.configuration)!=Status::Ok) {
-                    spdlog::error("Required ROCK NativeInteraction 1.0/Core 1.0/Configuration 1.0 interface is unavailable");_client.close();return;
+                if(_client.acquire(5,_core)!=Status::Ok||_client.acquire(3,_services.native)!=Status::Ok) {
+                    spdlog::error("Required ROCK NativeInteraction 1.0/Core 1.0 interface is unavailable");_client.close();return;
                 }
                 _services.owner=_client.owner();_services.configurationRevision=0;
                 if(_core->registerFrameCallbackForOwnerV1(_services.owner,&onFrame,this,&_frameCallback)!=Status::Ok){_client.close();_services.owner=0;spdlog::error("ROCK frame callback registration failed");return;}
@@ -115,8 +115,9 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Query(const F4SE::Query
     try {
         if(!f4se||!info)return false;
         info->infoVersion=F4SE::PluginInfo::kVersion;info->name="SCISSORS_Redux";info->version=0x00000100;
-        auto directory=F4SE::log::log_directory();if(!directory)return false;*directory/="SCISSORS_Redux.log";
-        auto sink=std::make_shared<spdlog::sinks::rotating_file_sink_mt>(directory->string(),5*1024*1024,3,true);
+        auto directory=redux::gameDocuments();if(directory.empty())return false;directory/="F4SE";
+        std::filesystem::create_directories(directory);directory/="SCISSORS_Redux.log";
+        auto sink=std::make_shared<spdlog::sinks::rotating_file_sink_mt>(directory.string(),5*1024*1024,3,true);
         auto logger=std::make_shared<spdlog::logger>("SCISSORS_Redux",std::move(sink));
         logger->set_pattern("%Y-%m-%d %H:%M:%S.%e [%l] %v");logger->set_level(spdlog::level::info);logger->flush_on(spdlog::level::info);spdlog::set_default_logger(logger);
         if(f4se->IsEditor()||!REL::Module::IsVR()||REL::Module::get().version()!=F4SE::RUNTIME_VR_1_2_72){spdlog::error("Fallout4VR.exe 1.2.72 is required");return false;}
@@ -125,6 +126,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Query(const F4SE::Query
 }
 extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* f4se) noexcept {
     try {if(!f4se)return false;F4SE::Init(f4se,false);const auto* messages=F4SE::GetMessagingInterface();
+        const auto documents=redux::gameDocuments();
+        if(documents.empty()||!redux::configuration().initialize(documents/"Mods_Config/SCISSORS_Redux"))return false;
         if(!messages||!messages->RegisterListener(&redux::message))return false;
         spdlog::info("Loaded; NPC features require the independently negotiated ROCK NativeInteraction provider");return true;
     }catch(...){return false;}
