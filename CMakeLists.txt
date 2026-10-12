@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.25)
+project(SCISSORS_Redux VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(F4SE_SUPPORT_XBYAK ON CACHE BOOL "" FORCE)
+set(ENABLE_FALLOUT_NG OFF CACHE BOOL "" FORCE)
+set(ENABLE_FALLOUT_F4 OFF CACHE BOOL "" FORCE)
+set(ENABLE_FALLOUT_VR ON CACHE BOOL "" FORCE)
+set(COMMON_LIB_F4VR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../libraries_and_tools/CommonLibF4VR" CACHE PATH "FO4VR CommonLib")
+set(RPS_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../my_frameworks_and_sdks/RPS_SDK" CACHE PATH "Released RPS SDK")
+option(BUILD_REDUX_TESTS "Build targeted native-interaction tests" OFF)
+option(POST_BUILD_COPY_PLUGIN "Deploy development DLL and symbols" OFF)
+set(COPY_PLUGIN_BASE_PATH "D:/FO4/mods/SCISSORS_Redux" CACHE PATH "Redux-only deployment")
+
+add_subdirectory("${COMMON_LIB_F4VR_PATH}" "CommonLibF4")
+find_package(spdlog CONFIG REQUIRED)
+file(GLOB_RECURSE REDUX_SOURCES CONFIGURE_DEPENDS "src/*.cpp" "src/*.h")
+add_library(SCISSORS_Redux SHARED ${REDUX_SOURCES})
+target_include_directories(SCISSORS_Redux PRIVATE src "${RPS_SDK_ROOT}/SDK/ROCK/include")
+target_link_libraries(SCISSORS_Redux PRIVATE CommonLibF4::CommonLibF4 spdlog::spdlog)
+target_compile_options(SCISSORS_Redux PRIVATE /W4 /EHsc /MP /Zi /Zc:preprocessor /wd4324 /wd4715)
+target_link_options(SCISSORS_Redux PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
+target_compile_definitions(SCISSORS_Redux PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_precompile_headers(SCISSORS_Redux PRIVATE src/PCH.h)
+if(POST_BUILD_COPY_PLUGIN)
+  add_custom_command(TARGET SCISSORS_Redux POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_PDB_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
+    VERBATIM)
+endif()
+if(BUILD_REDUX_TESTS)
+  enable_testing()
+  find_package(mmio CONFIG REQUIRED)
+  find_package(xbyak CONFIG REQUIRED)
+  # Use the real engine arithmetic without linking CommonLib's loader globals
+  # into a standalone executable, where no Fallout4VR module is available.
+  add_library(ReduxTestMath STATIC
+    tests/StandaloneRuntime.cpp
+    "${COMMON_LIB_F4VR_PATH}/CommonLibF4/src/RE/NetImmerse/NiPoint.cpp"
+    "${COMMON_LIB_F4VR_PATH}/CommonLibF4/src/RE/NetImmerse/NiMatrix3.cpp")
+  target_include_directories(ReduxTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(ReduxTestMath PUBLIC ENABLE_FALLOUT_VR=1 F4SE_SUPPORT_XBYAK=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(ReduxTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_LINK_LIBRARIES>)
+  target_link_libraries(ReduxTestMath PUBLIC xbyak::xbyak)
+  target_precompile_headers(ReduxTestMath PRIVATE <F4SE/Impl/PCH.h>)
+  add_executable(ReduxNpcCollisionSourceTests tests/NpcCollisionSourceTests.cpp)
+  target_include_directories(ReduxNpcCollisionSourceTests PRIVATE src "${RPS_SDK_ROOT}/SDK/ROCK/include")
+  target_compile_options(ReduxNpcCollisionSourceTests PRIVATE /UNDEBUG)
+  add_test(NAME ReduxNpcCollisionSourceTests COMMAND ReduxNpcCollisionSourceTests)
+  foreach(test BladePenetrationPolicy NativeTransform)
+    add_executable(Redux${test}Tests tests/${test}Tests.cpp)
+    target_include_directories(Redux${test}Tests PRIVATE src "${RPS_SDK_ROOT}/SDK/ROCK/include")
+    target_link_libraries(Redux${test}Tests PRIVATE ReduxTestMath)
+    target_compile_options(Redux${test}Tests PRIVATE /UNDEBUG)
+    target_compile_definitions(Redux${test}Tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_test(NAME Redux${test}Tests COMMAND Redux${test}Tests)
+  endforeach()
+endif()

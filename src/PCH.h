@@ -1,0 +1,9 @@
+#pragma once
+#include <RE/Fallout.h>
+#include <F4SE/F4SE.h>
+#include <REL/Relocation.h>
+#include <spdlog/spdlog.h>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <cmath>

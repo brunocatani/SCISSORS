@@ -1,0 +1,16 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "base", "hidden": true,
+      "generator": "Visual Studio 17 2022", "architecture": "x64",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+      }
+    },
+    { "name": "custom-fast", "inherits": "base", "binaryDir": "${sourceDir}/build-fast", "cacheVariables": { "POST_BUILD_COPY_PLUGIN": true } },
+    { "name": "custom-tests", "inherits": "base", "binaryDir": "${sourceDir}/build-tests", "cacheVariables": { "BUILD_REDUX_TESTS": true, "POST_BUILD_COPY_PLUGIN": false } }
+  ]
+}

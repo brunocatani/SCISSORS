@@ -1,0 +1,6 @@
+/build*/
+/local/
+/CMakeUserPresets.json
+/task-temp/
+*.user
+*.suo
