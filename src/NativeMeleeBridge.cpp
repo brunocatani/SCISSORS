@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <spdlog/spdlog.h>
 
 namespace redux::native_melee {
@@ -41,6 +42,15 @@ namespace redux::native_melee {
         constexpr std::uint32_t kUnarmedEquipIndex=2;
         struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};float weapon{},limb{};};
         thread_local Context* current{};
+        struct Recent {Submitted strike{};std::uint64_t time{};};
+        std::mutex recentLock;
+        std::array<Recent,16> recent{};std::size_t nextRecent{};
+        constexpr std::uint64_t kRecentMs=500;
+        void remember(const Strike& strike) {
+            std::scoped_lock lock(recentLock);
+            recent[nextRecent]={{strike.target->GetFormID(),strike.point,strike.normal,strike.velocity,strike.unarmed,strike.stroke},GetTickCount64()};
+            nextRecent=(nextRecent+1)%recent.size();
+        }
         std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {
             Instance instance;equipped(actor,&instance,index);
             return instance.object?instance.object->GetFormID():0;
@@ -170,7 +180,18 @@ namespace redux::native_melee {
         return blade::family(weaponForm)!=blade::Family::None?Owner::Blade:Owner::Body;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
-    const Strike* activeStrike() noexcept {return current?current->strike:nullptr;}
+    bool submitted(std::uint32_t target,const RE::NiPoint3& location,Submitted& result) noexcept {
+        const auto now=GetTickCount64();
+        std::scoped_lock lock(recentLock);
+        const Recent* best{};
+        for(const auto& entry:recent) {
+            const auto dx=entry.strike.point.x-location.x,dy=entry.strike.point.y-location.y,dz=entry.strike.point.z-location.z;
+            if(!entry.time||entry.strike.target!=target||now-entry.time>kRecentMs||dx*dx+dy*dy+dz*dz>0.25f)continue;
+            if(!best||entry.time>=best->time)best=&entry;
+        }
+        if(best)result=best->strike;
+        return best!=nullptr;
+    }
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
     bool apply(const Strike& strike,Damage* damage) {
         auto* player=RE::PlayerCharacter::GetSingleton();
@@ -188,6 +209,8 @@ namespace redux::native_melee {
         auto* part=data&&index<26?data->partArray[index]:nullptr;
         if(!part||part->data.type>=26){spdlog::warn("PHYSICAL_MELEE rejected: unmapped limb target={:08X} node={}",strike.target->GetFormID(),strike.node->name.c_str());return false;}
         Context context{&strike,part,false};
+        // Before the hit: its processing may run inside hit() or later.
+        remember(strike);
         struct Scope {Context* old;Scope(Context* value):old(current){current=value;}~Scope(){current=old;}} scope(&context);
         // This direct call bypasses only our admission gates. The native actor
         // hit path itself is intact, including hit events and strike effects.

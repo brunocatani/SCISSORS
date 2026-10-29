@@ -29,8 +29,19 @@ namespace redux::native_melee {
     struct Damage { float weapon{}, limb{}; };
     bool apply(const Strike&, Damage* damage = nullptr);
     bool isWeaponContact(RE::Actor*,RE::NiAVObject*);
-    // The strike whose native hit is running on this thread, if any (the
-    // blood handler runs inside it).
-    const Strike* activeStrike() noexcept;
+    // A strike apply() submitted, without its borrowed pointers. The actor hit
+    // processing (140E526D0, where the blood handler runs) can run after
+    // apply() returns: wounds were logged 6-10 ms after their strikes
+    // (29 Oct 2026), when the submitting call is gone.
+    struct Submitted {
+        std::uint32_t target{};
+        RE::NiPoint3 point{},normal{},velocity{};
+        bool unarmed{};
+        blade::Stroke stroke{};
+    };
+    // Any thread: the latest strike on this actor whose point is the hit's
+    // impact location (the impact builder writes it from the strike), at most
+    // half a second old.
+    bool submitted(std::uint32_t target,const RE::NiPoint3& location,Submitted& result) noexcept;
     void report(); // Game thread only; consumes rate-limited atomic counters.
 }

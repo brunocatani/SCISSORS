@@ -34,4 +34,8 @@ namespace redux::decals {
     // Game thread, or the native hit thread inside the blood handler (the same
     // context the vanilla placement uses). Returns false when refused.
     bool place(const Placement& placement) noexcept;
+    // Game thread. While on, decals neither expire nor give way to newer ones
+    // (the engine's decal count, per-actor, per-frame and lifetime settings are
+    // overridden); off restores the values the INIs loaded.
+    void keepAll(bool on) noexcept;
 }

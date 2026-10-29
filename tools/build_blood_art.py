@@ -1,15 +1,19 @@
 """Imports decal libraries' single-texture blood art into Redux.
 
-Usage: python tools/build_blood_art.py <library catalogue.json> [<library catalogue.json> ...]
-(needs Pillow, and DirectXTex texconv on PATH or in the TEXCONV environment variable)
+Usage: python tools/build_blood_art.py <library> [<library> ...]
+(needs Pillow, NumPy, and DirectXTex texconv on PATH or in the TEXCONV environment variable)
 
 Each library's marks become variants of the same families, in argument order.
-Three catalogue layouts are read: the Codex expansion (an object with "entries",
-"canvas_projection_gu" and "intended_size_gu"), the Qwen batch (a list with
-"projection_width_gu"/"projection_height_gu", "resulting_visible_*_gu" and its
-own family names) and the NPC wound library (an object with "entries" whose
-singles give "dimensions_game_units"; their visible size is measured from the
-diffuse alpha). Textures are found under Data/Textures beside the catalogue.
+A library is a catalogue or a folder of processed PNGs:
+- the Codex expansion catalogue (an object with "entries", "canvas_projection_gu"
+  and "intended_size_gu");
+- the Qwen batch catalogue (a list with "projection_width_gu"/"projection_height_gu",
+  "resulting_visible_*_gu" and its own family names);
+  textures for both are under Data/Textures beside the catalogue;
+- a folder of Qwen's processed RGBA PNGs named <family>_<nn>_s<seed>.png: only
+  families with a PNG_VISIBLE size import, their visible size is measured from
+  the alpha and their normal and specular maps are derived from the colour.
+A library is named by its folder (the catalogue's parent).
 Writes:
   data/Textures/SCISSORS_Redux/Blood/<family>_<nn>_<d|n|s>.dds
   data/plugin/SCISSORS_Redux/TextureSets/ReduxBlood*.yaml (one TXST per variant,
@@ -20,12 +24,14 @@ Then rebuild data/SCISSORS_Redux.esp from data/plugin with Spriggit.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageFilter
 
 # Decal families Redux places, in table order. Pool and sprite art feed meshes,
 # not decal records.
@@ -33,23 +39,30 @@ FAMILIES = [
     "round_drop", "tailed_drop", "grazing_streak", "directional_cluster", "castoff_trail",
     "drip_head", "drip_segment", "blood_smear",
     "npc_exit", "npc_laceration", "npc_graze", "npc_blood_run", "npc_fist_bruise", "npc_fine_spatter",
-    "npc_stab",
+    "npc_stab", "npc_cut", "npc_entry",
 ]
 # The Qwen batch's names for the same marks.
 ALIASES = {
     "directional_spatter": "directional_cluster", "drip_trail": "drip_segment", "smear": "blood_smear",
-    "bullet_exit": "npc_exit", "laceration": "npc_laceration", "graze": "npc_graze",
+    "bullet_exit": "npc_exit", "bullet_entry": "npc_entry", "laceration": "npc_cut", "graze": "npc_graze",
     "blood_run_skin": "npc_blood_run", "fist_bruise": "npc_fist_bruise", "skin_fine_spatter": "npc_fine_spatter",
     "stab": "npc_stab", "stab_wound": "npc_stab",
 }
 # Marks a family borrows by (library family, variant), besides its own: a stab
-# is a short slit, so it takes Qwen's clean lacerations and the one slit among
-# the wound library's punctures (its others are impact bursts, as are its
-# bullets; review of 29 Oct 2026).
-BORROWED = {"npc_stab": {("laceration", 1), ("laceration", 2), ("laceration", 3), ("laceration", 4), ("puncture", 1)}}
+# is a short slit, so it takes Qwen's clean lacerations (cut art).
+BORROWED = {"npc_stab": {("laceration", 1), ("laceration", 2), ("laceration", 3), ("laceration", 4)}}
+# Libraries a family takes marks from, when not every library: blade and bullet
+# wounds use Qwen's art only (the Codex cuts, grazes and gunshots read as
+# impact bursts and claw marks in game; user review, 29 Oct 2026), and the
+# Codex ragged lacerations serve only skin split by blunt blows.
+SOURCES = {"npc_exit": {"art_v2"}, "npc_entry": {"art_v2"}, "npc_graze": {"Scissors_Art_Batch"},
+           "npc_laceration": {"expansion"}}
 # Visible ranges of families whose marks come from different kinds of art: a
 # stab slit is about a knife blade wide (Fallout4.esm knife blade 2.5 units).
-VISIBLE = {"npc_stab": {"width": [1.0, 2.0], "height": [3.0, 5.0]}}
+VISIBLE = {"npc_stab": {"width": [0.9, 1.6], "height": [3.0, 5.0]}}
+# Visible extent (largest axis, game units) of processed-PNG families: a
+# gunshot entry with its abrasion collar and seep, and a torn exit.
+PNG_VISIBLE = {"npc_entry": [2.5, 3.5], "npc_exit": [4.0, 7.0]}
 FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
 # Skinned decals are cubes: the engine reads one size for the texture square
 # and the projection depth (geometry decal constructor 14071EA10), and a hit
@@ -58,9 +71,9 @@ FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
 # projects MIN_SKIN_SIDE deep while the mark keeps its size.
 MIN_SKIN_SIDE = 24.0
 # The smallest placement Blood.cpp makes, as a multiple of the family's
-# minimum visible size: bullet entries use the exit art at kEntryScale, and
-# blood runs start at 8 units. Blood.cpp keeps skinned sides within 24-40.
-SKIN_MIN_SCALE = {"npc_exit": 0.55, "npc_blood_run": 8.0 / 3.5}
+# minimum visible size: blood runs start at 8 units. Blood.cpp keeps skinned
+# sides within 24-40.
+SKIN_MIN_SCALE = {"npc_blood_run": 8.0 / 3.5}
 TEXCONV = os.environ.get("TEXCONV", "texconv.exe")  # DirectXTex texconv, used to re-encode padded art
 FORMATS = {"d": "BC3_UNORM", "n": "BC5_UNORM", "s": "BC5_UNORM"}
 
@@ -78,39 +91,68 @@ def pascal(name):
     return "".join(part.capitalize() for part in name.split("_"))
 
 
-def measured(diffuse, canvas):
-    """Visible extent of a mark: the canvas scaled by its alpha bounding box."""
-    image = Image.open(diffuse)
-    box = image.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
-    fraction = ((box[2] - box[0]) / image.width, (box[3] - box[1]) / image.height)
-    return {"width": [v * fraction[0] for v in canvas["width"]], "height": [v * fraction[1] for v in canvas["height"]]}
+def png_marks(folder):
+    """Processed PNG marks whose families have a PNG_VISIBLE size."""
+    counts = {}
+    for png in sorted(folder.glob("*.png")):
+        match = re.fullmatch(r"(.+)_\d+_s\d+", png.stem)
+        family = ALIASES.get(match.group(1), match.group(1)) if match else None
+        if family not in PNG_VISIBLE:
+            continue
+        counts[family] = counts.get(family, 0) + 1
+        box = Image.open(png).getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+        size = Image.open(png).size
+        fraction = ((box[2] - box[0]) / size[0], (box[3] - box[1]) / size[1])
+        canvas = [v / max(fraction) for v in PNG_VISIBLE[family]]
+        yield [family], folder, {"variant": counts[family], "textures": {"d": png.name}, "png": True, "library": folder.name,
+                                 "canvas": {"width": canvas, "height": canvas},
+                                 "visible": {"width": [c * fraction[0] for c in canvas], "height": [c * fraction[1] for c in canvas]},
+                                 "motion": "None"}
 
 
 def marks(path):
     """(families, textures root, mark) for one library, in one layout."""
     path = pathlib.Path(path)
+    if path.is_dir():
+        yield from png_marks(path)
+        return
     data = json.loads(path.read_text(encoding="utf-8"))
     root = path.parent / "Data" / "Textures"
     for entry in (data["entries"] if isinstance(data, dict) else data):
-        if entry.get("layout", "single") != "single":
-            continue
-        raw = entry["family"]
-        variant = entry["variant"] if "variant" in entry else int(entry["id"].rsplit("_", 1)[1])
+        raw, variant = entry["family"], entry["variant"]
         families = [f for f in [ALIASES.get(raw, raw)] if f in FAMILIES]
         families += [f for f, picks in BORROWED.items() if (raw, variant) in picks]
         if not families:
             continue
         if "canvas_projection_gu" in entry:
             canvas, visible, motion = entry["canvas_projection_gu"], entry["intended_size_gu"], MOTION[entry["motion_direction"]]
-        elif "projection_width_gu" in entry:
+        else:
             canvas = {"width": entry["projection_width_gu"], "height": entry["projection_height_gu"]}
             visible = {"width": entry["resulting_visible_width_gu"], "height": entry["resulting_visible_height_gu"]}
             motion = MOTION[entry["direction"]]
-        else:
-            canvas = {axis: entry["dimensions_game_units"][axis] for axis in ("width", "height")}
-            visible, motion = measured(root / entry["textures"]["d"], canvas), "None"
         yield families, root, {"variant": variant, "textures": entry["textures"], "canvas": canvas,
-                               "visible": visible, "motion": motion}
+                               "visible": visible, "motion": motion, "library": path.parent.name}
+
+
+def derived_maps(diffuse, work):
+    """Diffuse, normal and specular sources for a processed PNG. Darker paint
+    reads as deeper (open wounds, holes); wet red blood is glossy."""
+    image = Image.open(diffuse).convert("RGBA")
+    rgba = np.asarray(image, dtype=np.float32) / 255
+    alpha = rgba[..., 3]
+    light = np.asarray(image.convert("L").filter(ImageFilter.GaussianBlur(1.5)), dtype=np.float32) / 255
+    gy, gx = np.gradient(light * alpha)
+    strength = 6.0  # DirectX tangent space, as the Qwen batch: Nx = -dH/dx, Ny = +dH/dy
+    normal = np.dstack([-gx * strength, gy * strength, np.ones_like(gx)])
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    wet = alpha * np.clip((rgba[..., 0] - np.maximum(rgba[..., 1], rgba[..., 2])) * 2.0, 0, 1)
+    specular = np.dstack([0.6 * wet, (0.25 + 0.5 * wet) * alpha, np.zeros_like(wet)])
+    def u8(array):
+        return np.uint8(np.clip(np.rint(array), 0, 255))
+    maps = {"d": diffuse, "n": work / f"{diffuse.stem}_src_n.png", "s": work / f"{diffuse.stem}_src_s.png"}
+    Image.fromarray(u8(normal * 127.5 + 127.5), "RGB").save(maps["n"])
+    Image.fromarray(u8(specular * 255), "RGB").resize((image.width // 2, image.height // 2), Image.LANCZOS).save(maps["s"])
+    return maps
 
 
 def pad(source, target, factor, work):
@@ -135,7 +177,8 @@ def main():
     for library in sys.argv[1:]:
         for families, root, mark in sorted(marks(library), key=lambda m: (m[0], m[2]["variant"])):
             for family in families:
-                grouped[family].append((root, mark))
+                if mark["library"] in SOURCES.get(family, {mark["library"]}):
+                    grouped[family].append((root, mark))
     textures = repo / "data" / "Textures" / "SCISSORS_Redux" / "Blood"
     records = repo / "data" / "plugin" / "SCISSORS_Redux" / "TextureSets"
     for old in textures.glob("*.dds"):
@@ -164,13 +207,16 @@ def main():
                 smallest = SKIN_MIN_SCALE.get(family, 1.0) * max(placed["width"][0] * canvas["width"][0] / visible["width"][0],
                                                                  placed["height"][0] * canvas["height"][0] / visible["height"][0])
                 factor = max(1.0, MIN_SKIN_SIDE / smallest)
-            for kind in ("d", "n", "s"):
-                source, target = root / mark["textures"][kind], textures / f"{stem}_{kind}.dds"
-                if factor > 1.0:
-                    with tempfile.TemporaryDirectory(dir=repo / "build-fast") as work:
-                        pad(source, target, factor, pathlib.Path(work))
-                else:
-                    shutil.copyfile(source, target)
+            with tempfile.TemporaryDirectory(dir=repo / "build-fast") as work:
+                work = pathlib.Path(work)
+                sources = (derived_maps(root / mark["textures"]["d"], work) if mark.get("png")
+                           else {kind: root / mark["textures"][kind] for kind in ("d", "n", "s")})
+                for kind in ("d", "n", "s"):
+                    target = textures / f"{stem}_{kind}.dds"
+                    if factor > 1.0 or mark.get("png"):
+                        pad(sources[kind], target, factor, work)  # PNG sources are always encoded
+                    else:
+                        shutil.copyfile(sources[kind], target)
             canvas = {axis: [value * factor for value in canvas[axis]] for axis in canvas}
             form = f"{first + offset:06X}"
             editor = f"ReduxBlood{pascal(family)}{offset + 1:02d}"

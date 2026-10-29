@@ -31,6 +31,30 @@ namespace redux::decals {
         // Degrees between surface and projection a world decal still covers;
         // the vanilla blood spray's impact data uses 85.
         constexpr float kWorldAngleThreshold=85.0f;
+        // A decal's lifetime (BSTempEffect +0x10, from the 14071C860 argument):
+        // past it a world decal fades for a second and a skinned one retires.
+        // About four months of play.
+        constexpr float kKeptSeconds=1.0e7f;
+        // INI settings the decal manager reads at each use; the value is at
+        // +8 of each Setting and its "name:section" pointer at +16.
+        struct Limit {std::uintptr_t value;const char* name;std::uint32_t kept;std::uint32_t loaded{};};
+        std::uint32_t bits(float value){std::uint32_t result{};std::memcpy(&result,&value,sizeof(result));return result;}
+        std::array limits{
+            // Lifetime of every skinned decal (188AF0 passes it to 71EA10).
+            Limit{0x36FEC30,"fDecalLifetime:Display",bits(kKeptSeconds)},
+            // Per-actor skinned decals before the oldest goes (187CB0 compares
+            // the decal node's 16-bit count).
+            Limit{0x36FEC00,"uMaxSkinDecalPerActor:Decals",0xFFFFu},
+            // Skinned decals in the world before the oldest goes (192C94).
+            Limit{0x36FEC18,"uMaxSkinDecals:Decals",0xFFFFFFFFu},
+            // World decal ring; 186F80 reserves its whole size up front.
+            Limit{0x36FEBE8,"uMaxDecals:Decals",16384u},
+            // Skinned decals built per frame; the pending queue holds 128.
+            Limit{0x36FEBD0,"iMaxSkinDecalsPerFrame:Display",128u},
+            // World decals added per frame (186D60).
+            Limit{0x36FEBB8,"iMaxDecalsPerFrame:Display",0x7FFFFFFFu},
+        };
+        bool kept{},limitsBroken{};
         // Set only around a synchronous AddDecal on this thread: the skinned
         // path constructs its geometry decal inside that call (188AF0 -> 71EA10).
         thread_local const float* rotation{};
@@ -72,6 +96,29 @@ namespace redux::decals {
         }catch(...) {spdlog::error("Decal rotation hook failed; blood decals disabled");return false;}
         installed=true;return true;
     }
+    void keepAll(bool on) noexcept {
+        if(on==kept||limitsBroken)return;
+        try {
+            const auto base=REL::Module::get().base();
+            if(on) {
+                for(const auto& limit:limits) {
+                    const char* name{};std::memcpy(&name,reinterpret_cast<void*>(base+limit.value+8),sizeof(name));
+                    if(!name||std::strcmp(name,limit.name)!=0) {
+                        limitsBroken=true;spdlog::error("Decal setting {} not found at RVA {:X}; decals keep the INI limits",limit.name,limit.value);return;
+                    }
+                }
+                for(auto& limit:limits) {
+                    auto* value=reinterpret_cast<std::uint32_t*>(base+limit.value);
+                    limit.loaded=*value;*value=limit.kept;
+                }
+                spdlog::info("Decals kept: no lifetime, count, per-actor or per-frame limit");
+            }else {
+                for(const auto& limit:limits)*reinterpret_cast<std::uint32_t*>(base+limit.value)=limit.loaded;
+                spdlog::info("Decal limits restored to the INI values");
+            }
+            kept=on;
+        }catch(...) {limitsBroken=true;}
+    }
     bool place(const Placement& p) noexcept {
         try {
             if(!installed||!p.textures||!p.cell||!*manager)return false;
@@ -106,7 +153,10 @@ namespace redux::decals {
             // Width spans row 0, length row 1; a skinned decal scales by +0x8C alone.
             record.set(0x8C,p.skin?p.length:p.width);record.set(0x90,p.length);record.set(0x94,p.depth);
             record.set(0x98,p.cell);record.set(0xA0,p.parallaxScale);record.set(0xB0,p.shininess);
-            if(!p.skin)record.set(0xB4,kWorldAngleThreshold);
+            if(!p.skin) {
+                record.set(0xB4,kWorldAngleThreshold);
+                record.set(0xDC,kKeptSeconds); // world decal lifetime (14018D200 passes it to 14071C860)
+            }
             record.set(0xB8,0.0f); // no merging with nearby decals: stains overlap
             record.set(0xBC,p.colour[0]);record.set(0xC0,p.colour[1]);record.set(0xC4,p.colour[2]);
             record.set(0xC8,p.bodyParts);record.set(0xCC,p.subTexture);

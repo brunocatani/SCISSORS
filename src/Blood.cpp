@@ -62,13 +62,13 @@ namespace redux::blood {
         };
 
         enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): two 2x2
-        // wound atlases (a random quarter each) and the single-texture families
+        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): the 2x2
+        // blunt atlas (a random quarter) and the single-texture families
         // of BloodArtCatalogue.h (No Subtextures, sub-texture 0xFF). Directional
         // art has its motion toward the top of the image.
         constexpr char kPlugin[]="SCISSORS_Redux.esp";
-        enum class Atlas : std::uint8_t {Slash,Blunt,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x811,0x813};
+        enum class Atlas : std::uint8_t {Blunt,Count};
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x813};
         using art::Family;
         // Written once on the main thread at game data ready, before any hit;
         // read-only afterwards. Hits use the art only once artBound is set.
@@ -99,7 +99,7 @@ namespace redux::blood {
             if(!unit(tangential,m.tangent))m.tangent=perpendicular(hit.outward);
             return m;
         }
-        Kind classify(const RE::HitData& data,const native_melee::Strike* strike,const Hit& hit) {
+        Kind classify(const RE::HitData& data,const native_melee::Submitted* strike,const Hit& hit) {
             if(data.ammo)return Kind::Bullet;
             if(strike&&strike->unarmed)return Kind::Punch;
             const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
@@ -147,6 +147,14 @@ namespace redux::blood {
             along=add(mul(base,std::cos(angle)),mul(side,std::sin(angle)));
             p.along=along;
         }
+        // Gunshot art bleeds toward the bottom of the image: it hangs upright,
+        // tilted a little at random.
+        void upright(decals::Placement& p,Random& random) {
+            Vec into{},up{};
+            if(!unit(p.into,into)||!unit(sub(Vec{0,0,1},mul(into,dot(Vec{0,0,1},into))),up)){spin(p,random);return;}
+            const float angle=(random.next()-0.5f)*0.35f;
+            p.along=add(mul(up,std::cos(angle)),mul(cross(into,up),std::sin(angle)));
+        }
         decals::Placement skinPlacement(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Vec& point,const Vec& into) {
             decals::Placement p{};
             // A skinned decal is a cube: the engine reads only the record's +0x8C
@@ -189,7 +197,6 @@ namespace redux::blood {
             p.along=mul(down,-1.0f); // the art flows toward its bottom
             if(!place(p,choice,side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
-        constexpr float kEntryScale=0.55f;
         // One line per wound, at most ten a second (hit threads share the window).
         void logWound(const Hit& hit,const decals::Placement& p,float side,bool placed) {
             static std::atomic<std::uint64_t> window{},count{};
@@ -234,7 +241,7 @@ namespace redux::blood {
             switch(hit.kind) {
             case Kind::Slash:
                 if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,choice,(m.across-1.0f)/5.0f);}
-                else{choice=atlas(Atlas::Slash,random);side=lerp({24.0f,40.0f},(m.across-1.0f)/4.0f);open=true;}
+                else{choice=single(Family::NpcCut,random);side=skinSide(Family::NpcCut,choice,(m.across-1.0f)/4.0f);open=true;}
                 break;
             case Kind::Stab:choice=single(Family::NpcStab,random);side=skinSide(Family::NpcStab,choice,(m.closing-1.0f)/3.0f);open=true;break;
             case Kind::Blunt:
@@ -243,11 +250,7 @@ namespace redux::blood {
                 else{choice=atlas(Atlas::Blunt,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/2.5f);spin(p,random);}
                 break;
             case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,choice,(m.closing-1.5f)/3.0f);spin(p,random);break;
-            default:
-                // Entry: the exit art at 55% of its size. The bullet
-                // atlas holds marks of 6-20% of their cells inside a wide spray,
-                // which wraps and streaks around a torso at any visible size.
-                choice=single(Family::NpcExit,random);side=skinSide(Family::NpcExit,choice,random.next())*kEntryScale;spin(p,random);open=true;break;
+            default:choice=single(Family::NpcEntry,random);side=skinSide(Family::NpcEntry,choice,random.next());upright(p,random);open=true;break;
             }
             const bool placed=place(p,choice,side);
             logWound(hit,p,side,placed);
@@ -270,8 +273,9 @@ namespace redux::blood {
                 const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
                 hit.point=copy(data->impactData.location);hit.velocity=copy(data->impactData.velocity);
                 Vec normal=copy(data->impactData.normal);
-                const auto* strike=native_melee::activeStrike();
-                if(strike&&strike->target==target){hit.point=strike->point;normal=strike->normal;hit.velocity=strike->velocity;}
+                native_melee::Submitted submitted{};
+                const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
+                if(strike){normal=strike->normal;hit.velocity=strike->velocity;}
                 if(!strike&&length(hit.velocity)<1.0f) {
                     // NPC melee publishes no velocity: the blow travels from the attacker.
                     const auto aggressor=data->aggressor.get();
@@ -379,7 +383,7 @@ namespace redux::blood {
             static Random random{0x6A09E667u};
             const Vec exit{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
             auto p=skinPlacement(skin,cell,exit,mul(m.direction,-1.0f));
-            spin(p,random);
+            upright(p,random);
             const auto choice=single(Family::NpcExit,random);
             if(place(p,choice,skinSide(Family::NpcExit,choice,random.next()))) {
                 wounds.fetch_add(1,std::memory_order_relaxed);
@@ -501,7 +505,10 @@ namespace redux::blood {
         }
         installed=true;spdlog::info("Blood hooks ready: hit handler and both vanilla decal placements verified");return true;
     }
-    void enable(bool value) noexcept {enabled.store(value&&installed,std::memory_order_release);}
+    void enable(bool value) noexcept {
+        enabled.store(value&&installed,std::memory_order_release);
+        decals::keepAll(value&&installed);
+    }
     void bindArt() noexcept {
         try {
             auto* data=RE::TESDataHandler::GetSingleton();

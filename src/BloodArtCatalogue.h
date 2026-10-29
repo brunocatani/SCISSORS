@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace redux::blood::art {
-    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcExit,NpcLaceration,NpcGraze,NpcBloodRun,NpcFistBruise,NpcFineSpatter,NpcStab,Count};
+    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcExit,NpcLaceration,NpcGraze,NpcBloodRun,NpcFistBruise,NpcFineSpatter,NpcStab,NpcCut,NpcEntry,Count};
     enum class Motion : std::uint8_t {None,Up,Down};
     // Records first..first+variants-1 in SCISSORS_Redux.esp, with canvas
     // ratios kVariants[firstVariant..]. Visible sizes are the family's mark
@@ -13,7 +13,7 @@ namespace redux::blood::art {
         float visibleWidth[2],visibleHeight[2];};
     // A decal spanning a variant's whole canvas is visible * canvasPerVisible.
     struct VariantInfo {float canvasPerVisibleWidth,canvasPerVisibleHeight;};
-    inline constexpr std::array<FamilyInfo,15> kFamilies{{
+    inline constexpr std::array<FamilyInfo,17> kFamilies{{
         {0x900,12,0,Motion::None,{0.7f,2.1f},{0.7f,2.1f}}, // RoundDrop
         {0x910,12,12,Motion::Up,{0.7f,2.1f},{1.4f,5.6f}}, // TailedDrop
         {0x920,8,24,Motion::Up,{0.21f,0.7f},{2.1f,10.5f}}, // GrazingStreak
@@ -22,15 +22,17 @@ namespace redux::blood::art {
         {0x950,8,48,Motion::Up,{0.21f,0.7f},{0.7f,2.8f}}, // DripHead
         {0x960,8,56,Motion::Up,{0.07f,0.35f},{3.5f,14.0f}}, // DripSegment
         {0x970,8,64,Motion::Up,{3.5f,14.0f},{7.0f,28.0f}}, // BloodSmear
-        {0x980,8,72,Motion::None,{8.4f,18.0f},{8.4f,18.0f}}, // NpcExit
-        {0x990,8,80,Motion::Up,{0.7f,3.5f},{3.5f,10.5f}}, // NpcLaceration
-        {0x9A0,8,88,Motion::Up,{0.35f,1.4f},{3.5f,14.0f}}, // NpcGraze
-        {0x9B0,8,96,Motion::Down,{0.21f,2.1f},{3.5f,17.5f}}, // NpcBloodRun
-        {0x9C0,8,104,Motion::None,{2.1f,5.6f},{2.1f,5.6f}}, // NpcFistBruise
-        {0x9D0,8,112,Motion::Up,{3.5f,14.0f},{3.5f,14.0f}}, // NpcFineSpatter
-        {0x9E0,5,120,Motion::Up,{1.0f,2.0f},{3.0f,5.0f}}, // NpcStab
+        {0x980,10,72,Motion::None,{3.46789f,6.06881f},{4.0f,7.0f}}, // NpcExit
+        {0x990,4,82,Motion::Up,{0.7f,3.5f},{3.5f,10.5f}}, // NpcLaceration
+        {0x9A0,4,86,Motion::Up,{0.59601f,2.38406f},{3.5f,14.0f}}, // NpcGraze
+        {0x9B0,8,90,Motion::Down,{0.21f,2.1f},{3.5f,17.5f}}, // NpcBloodRun
+        {0x9C0,8,98,Motion::None,{2.1f,5.6f},{2.1f,5.6f}}, // NpcFistBruise
+        {0x9D0,8,106,Motion::Up,{3.5f,14.0f},{3.5f,14.0f}}, // NpcFineSpatter
+        {0x9E0,4,114,Motion::Up,{0.9f,1.6f},{3.0f,5.0f}}, // NpcStab
+        {0x9F0,4,118,Motion::Up,{0.85998f,3.22491f},{2.8f,10.5f}}, // NpcCut
+        {0xA00,8,122,Motion::None,{2.35092f,3.29128f},{2.5f,3.5f}}, // NpcEntry
     }};
-    inline constexpr std::array<VariantInfo,125> kVariants{{
+    inline constexpr std::array<VariantInfo,130> kVariants{{
         {2.7826f,2.7826f}, // ReduxBloodRoundDrop01
         {1.5515f,1.5515f}, // ReduxBloodRoundDrop02
         {1.8156f,1.8156f}, // ReduxBloodRoundDrop03
@@ -103,30 +105,24 @@ namespace redux::blood::art {
         {3.1703f,1.2397f}, // ReduxBloodBloodSmear06
         {4.2667f,1.2367f}, // ReduxBloodBloodSmear07
         {2.4734f,1.2382f}, // ReduxBloodBloodSmear08
-        {4.8880f,5.1948f}, // ReduxBloodNpcExit01
-        {5.1948f,4.7645f}, // ReduxBloodNpcExit02
-        {5.0629f,5.1948f}, // ReduxBloodNpcExit03
-        {4.6786f,5.1948f}, // ReduxBloodNpcExit04
-        {5.1948f,5.1885f}, // ReduxBloodNpcExit05
-        {4.6357f,5.1948f}, // ReduxBloodNpcExit06
-        {5.1634f,5.1948f}, // ReduxBloodNpcExit07
-        {4.9176f,5.1948f}, // ReduxBloodNpcExit08
+        {6.9206f,6.0000f}, // ReduxBloodNpcExit01
+        {6.9206f,4.2570f}, // ReduxBloodNpcExit02
+        {6.9206f,3.3651f}, // ReduxBloodNpcExit03
+        {6.9206f,5.0630f}, // ReduxBloodNpcExit04
+        {6.4571f,6.0000f}, // ReduxBloodNpcExit05
+        {6.9206f,5.4583f}, // ReduxBloodNpcExit06
+        {6.9206f,5.4348f}, // ReduxBloodNpcExit07
+        {6.9206f,4.6138f}, // ReduxBloodNpcExit08
+        {6.9206f,5.8386f}, // ReduxBloodNpcExit09
+        {6.9206f,5.3058f}, // ReduxBloodNpcExit10
         {28.8485f,6.8571f}, // ReduxBloodNpcLaceration01
         {21.5030f,6.8571f}, // ReduxBloodNpcLaceration02
         {30.2585f,6.8571f}, // ReduxBloodNpcLaceration03
         {21.4805f,6.8571f}, // ReduxBloodNpcLaceration04
-        {22.3261f,6.8571f}, // ReduxBloodNpcLaceration05
-        {17.7215f,6.8571f}, // ReduxBloodNpcLaceration06
-        {18.8800f,6.8571f}, // ReduxBloodNpcLaceration07
-        {22.2451f,6.8571f}, // ReduxBloodNpcLaceration08
-        {11.7172f,6.8571f}, // ReduxBloodNpcGraze01
-        {40.1770f,6.8571f}, // ReduxBloodNpcGraze02
-        {36.2074f,6.8571f}, // ReduxBloodNpcGraze03
-        {38.3629f,6.8571f}, // ReduxBloodNpcGraze04
-        {40.2678f,6.8571f}, // ReduxBloodNpcGraze05
-        {39.6563f,6.8571f}, // ReduxBloodNpcGraze06
-        {24.0729f,6.8571f}, // ReduxBloodNpcGraze07
-        {50.0636f,6.8571f}, // ReduxBloodNpcGraze08
+        {40.2678f,6.8571f}, // ReduxBloodNpcGraze01
+        {39.6563f,6.8571f}, // ReduxBloodNpcGraze02
+        {24.0729f,6.8571f}, // ReduxBloodNpcGraze03
+        {40.2678f,5.5154f}, // ReduxBloodNpcGraze04
         {12.4179f,3.0000f}, // ReduxBloodNpcBloodRun01
         {11.6233f,3.0000f}, // ReduxBloodNpcBloodRun02
         {14.0393f,3.0000f}, // ReduxBloodNpcBloodRun03
@@ -151,10 +147,21 @@ namespace redux::blood::art {
         {6.6515f,6.8571f}, // ReduxBloodNpcFineSpatter06
         {6.8403f,6.8571f}, // ReduxBloodNpcFineSpatter07
         {6.8571f,6.4917f}, // ReduxBloodNpcFineSpatter08
-        {24.0000f,7.3713f}, // ReduxBloodNpcStab01
+        {26.0471f,8.0000f}, // ReduxBloodNpcStab01
         {20.6751f,8.0000f}, // ReduxBloodNpcStab02
         {22.0266f,8.0000f}, // ReduxBloodNpcStab03
-        {24.0000f,7.3981f}, // ReduxBloodNpcStab04
-        {14.3853f,8.0000f}, // ReduxBloodNpcStab05
+        {25.9527f,8.0000f}, // ReduxBloodNpcStab04
+        {27.9076f,8.5714f}, // ReduxBloodNpcCut01
+        {22.1519f,8.5714f}, // ReduxBloodNpcCut02
+        {23.6000f,8.5714f}, // ReduxBloodNpcCut03
+        {27.8064f,8.5714f}, // ReduxBloodNpcCut04
+        {10.2088f,9.6000f}, // ReduxBloodNpcEntry01
+        {9.0514f,9.6000f}, // ReduxBloodNpcEntry02
+        {10.2088f,9.2155f}, // ReduxBloodNpcEntry03
+        {9.8299f,9.6000f}, // ReduxBloodNpcEntry04
+        {9.9470f,9.6000f}, // ReduxBloodNpcEntry05
+        {9.6975f,9.6000f}, // ReduxBloodNpcEntry06
+        {9.4921f,9.6000f}, // ReduxBloodNpcEntry07
+        {10.2088f,8.8204f}, // ReduxBloodNpcEntry08
     }};
 }
