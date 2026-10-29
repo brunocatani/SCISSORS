@@ -1,0 +1,354 @@
+#include "Blood.h"
+#include "Decals.h"
+#include "NativeMeleeBridge.h"
+#include <F4SE/F4SE.h>
+#include <REL/Relocation.h>
+#include <RE/Bethesda/Actor.h>
+#include <RE/Bethesda/Events.h>
+#include <RE/Bethesda/TESBoundObjects.h>
+#include <RE/Bethesda/TESForms.h>
+#include <ROCK/Collision.h>
+#include <Windows.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <spdlog/spdlog.h>
+
+namespace redux::blood {
+    namespace {
+        namespace collision=rock::api::collision;
+        using Vec=RE::NiPoint3;
+        // FO4VR 1.2.72 raw disassembly, checked 29 Oct 2026.
+        constexpr std::uintptr_t kHitSite=0xE54376,kHandler=0xDF56F0;    // actor hit processing -> vanilla blood handler
+        constexpr std::uintptr_t kSkinSite=0xDF5F94,kCellDecal=0x3A1CE0; // handler: skinned blood decal on the target
+        constexpr std::uintptr_t kSpraySite=0xDF6AAC,kAddDecal=0x186D60; // handler: one spray decal on the surface behind
+        using Handler=void(*)(RE::Actor*,float,RE::HitData*);
+        using CellDecal=void(*)(void*,void*,bool);
+        using AddDecal=void(*)(void*,void*,bool,void*);
+        Handler handler{};CellDecal cellDecal{};AddDecal addDecal{};
+        bool installed{};
+        std::atomic<bool> enabled{};
+        thread_local bool suppressVanilla{};
+        constexpr float kGamePerMeter=69.99f;
+        constexpr float kGravity=9.81f*kGamePerMeter;
+        constexpr float kChordSeconds=0.08f,kMaximumFlightSeconds=1.2f;
+
+        Vec add(const Vec& a,const Vec& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
+        Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
+        Vec mul(const Vec& a,float s){return {a.x*s,a.y*s,a.z*s};}
+        float dot(const Vec& a,const Vec& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        Vec cross(const Vec& a,const Vec& b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+        float length(const Vec& a){return std::sqrt(dot(a,a));}
+        bool unit(const Vec& value,Vec& out) {
+            const float l=length(value);if(!std::isfinite(l)||l<1.0e-4f)return false;
+            out=mul(value,1.0f/l);return true;
+        }
+        Vec perpendicular(const Vec& n) {
+            Vec out{};unit(cross(std::abs(n.z)<0.9f?Vec{0,0,1}:Vec{1,0,0},n),out);return out;
+        }
+        // xorshift32: spatter shape only, never gameplay state.
+        struct Random {
+            std::uint32_t state{0x9E3779B9u};
+            float next(){state^=state<<13;state^=state>>17;state^=state<<5;return static_cast<float>(state>>8)*(1.0f/16777216.0f);}
+            float range(float a,float b){return a+(b-a)*next();}
+            std::uint8_t quarter(){return static_cast<std::uint8_t>(next()*4.0f)&3u;}
+        };
+
+        enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
+        const char* name(Kind kind) {
+            switch(kind){case Kind::Slash:return "slash";case Kind::Stab:return "stab";case Kind::Blunt:return "blunt";case Kind::Punch:return "punch";default:return "bullet";}
+        }
+        // Vanilla Fallout4.esm stand-ins until RPS_Decals.esp provides cut,
+        // puncture, contusion and drop-stain sets; only these forms change.
+        struct Art {std::uint32_t form;bool atlas,alphaBlend;float colour[3];};
+        constexpr Art kCut{0x0BA4B7,true,true,{1.0f,1.0f,1.0f}};               // DecalBloodSmear01
+        constexpr Art kPuncture{0x2402D0,true,false,{0.82f,0.33f,0.35f}};      // DecalBloodHit01Organic
+        constexpr Art kStain{0x03059C,true,true,{1.0f,1.0f,1.0f}};             // DecalBloodSplatMed
+        RE::BGSTextureSet* textures(const Art& art) {
+            auto* form=RE::TESForm::GetFormByID(art.form);return form?form->As<RE::BGSTextureSet>():nullptr;
+        }
+
+        // One hit, copied on the hit thread for the game thread. Velocity is the
+        // striker's (or projectile's) travel in game units per second.
+        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{};};
+        std::mutex queueLock;
+        std::array<Hit,32> queue{};std::size_t queued{};
+        std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
+
+        struct Motion {float speed,closing,across;Vec direction,tangent;};
+        Motion motion(const Hit& hit) {
+            Motion m{};m.speed=length(hit.velocity)/kGamePerMeter;
+            m.closing=std::max(0.0f,-dot(hit.velocity,hit.outward))/kGamePerMeter;
+            const Vec tangential=sub(hit.velocity,mul(hit.outward,dot(hit.velocity,hit.outward)));
+            m.across=length(tangential)/kGamePerMeter;
+            if(!unit(hit.velocity,m.direction))m.direction=mul(hit.outward,-1.0f);
+            if(!unit(tangential,m.tangent))m.tangent=perpendicular(hit.outward);
+            return m;
+        }
+        Kind classify(const RE::HitData& data,const native_melee::Strike* strike,const Hit& hit) {
+            if(data.ammo)return Kind::Bullet;
+            if(strike&&strike->unarmed)return Kind::Punch;
+            const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
+            if(!weapon)return Kind::Punch;
+            using Type=RE::WEAPON_TYPE;
+            const auto type=weapon->weaponData.type.get();
+            if(type==Type::kHandToHand)return Kind::Punch;
+            const bool edge=native_melee::classify(weapon->GetFormID())==native_melee::Owner::Blade||type==Type::kOneHandSword||
+                type==Type::kOneHandDagger||type==Type::kTwoHandSword||type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
+            if(!edge)return Kind::Blunt;
+            // An edge drawn across the surface cuts; one driven into it punctures.
+            const auto m=motion(hit);
+            return m.across>=m.closing?Kind::Slash:Kind::Stab;
+        }
+        void wound(RE::Actor& target,const Hit& hit) {
+            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
+            const Art& art=hit.kind==Kind::Slash?kCut:kPuncture;
+            auto* set=textures(art);
+            if(!skin||!cell||!set){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            const auto m=motion(hit);
+            static thread_local Random random{0x2545F491u};
+            decals::Placement p{};
+            p.position=hit.point;p.into=mul(hit.outward,-1.0f);p.along=m.tangent;
+            switch(hit.kind) {
+            case Kind::Slash:p.length=std::clamp(8.0f+m.across*5.0f,10.0f,30.0f);break;
+            case Kind::Stab:p.length=9.0f;break;
+            case Kind::Blunt:p.length=std::clamp(8.0f+m.closing*2.5f,9.0f,18.0f);break;
+            case Kind::Punch:p.length=8.0f;break;
+            default:p.length=6.0f;break;
+            }
+            // Shallow projection: deep enough for skin curvature, too shallow to
+            // print through to the far side of a limb.
+            p.width=p.length;p.depth=8.0f;
+            p.textures=set;p.subTexture=art.atlas?random.quarter():0xFF;
+            std::copy(std::begin(art.colour),std::end(art.colour),p.colour);
+            p.alphaBlend=art.alphaBlend;p.shininess=1.0f;p.parallaxScale=1.0f;
+            p.skin=skin;p.cell=cell;
+            // Every skin partition: the engine's limb bit (DED720 + 1, as DF56F0
+            // builds it) leaves head hits undecaled; the projection box keeps
+            // the wound local.
+            p.bodyParts=0xFFFFFFFEu;
+            // Only a cut has a direction; round wounds keep the engine's spin.
+            p.oriented=hit.kind==Kind::Slash;
+            if(decals::place(p))wounds.fetch_add(1,std::memory_order_relaxed);else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
+            const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
+            LARGE_INTEGER start{},middle{},end{};QueryPerformanceCounter(&start);
+            suppressVanilla=ours;
+            handler(target,damage,data);
+            suppressVanilla=false;
+            QueryPerformanceCounter(&middle);vanillaTicks.fetch_add(middle.QuadPart-start.QuadPart,std::memory_order_relaxed);
+            if(!ours)return;
+            try {
+                hits.fetch_add(1,std::memory_order_relaxed);
+                Hit hit{};
+                const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
+                hit.point=copy(data->impactData.location);hit.velocity=copy(data->impactData.velocity);
+                Vec normal=copy(data->impactData.normal);
+                const auto* strike=native_melee::activeStrike();
+                if(strike&&strike->target==target){hit.point=strike->point;normal=strike->normal;hit.velocity=strike->velocity;}
+                if(length(hit.velocity)<1.0f) {
+                    // NPC melee publishes no velocity: the blow travels from the attacker.
+                    const auto aggressor=data->aggressor.get();
+                    Vec toward{};
+                    if(aggressor&&unit(sub(target->GetPosition(),aggressor->GetPosition()),toward))hit.velocity=mul(toward,4.0f*kGamePerMeter);
+                }
+                if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
+                if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
+                hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();
+                wound(*target,hit);
+                {
+                    std::scoped_lock lock(queueLock);
+                    if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
+                }
+            }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
+            QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);
+        }
+        void vanillaSkinDecal(void* cell,void* record,bool force) noexcept {if(!suppressVanilla)cellDecal(cell,record,force);}
+        void vanillaSprayDecal(void* manager,void* record,bool force,void* out) noexcept {if(!suppressVanilla)addDecal(manager,record,force,out);}
+
+        // Game thread only below.
+        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};};
+        struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};};
+        std::array<Drop,192> drops{};std::size_t dropCount{};
+        std::array<Stain,256> stains{};std::size_t stainCount{};
+        Random spatter{};
+        std::uint64_t spawned{},casts{},castRefusals{},landed{},placed{},refusedStains{},lost{};
+        double lastReport{};
+        double seconds(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+        Vec at(const Drop& d,float t){return {d.origin.x+d.velocity.x*t,d.origin.y+d.velocity.y*t,d.origin.z+d.velocity.z*t-0.5f*kGravity*t*t};}
+        Vec velocityAt(const Drop& d,float t){return {d.velocity.x,d.velocity.y,d.velocity.z-kGravity*t};}
+        Vec cone(const Vec& axis,float degrees) {
+            const Vec u=perpendicular(axis),v=cross(axis,u);
+            const float angle=degrees*0.0174533f*std::sqrt(spatter.next()),turn=6.2831853f*spatter.next();
+            Vec out{};unit(add(mul(axis,std::cos(angle)),add(mul(u,std::sin(angle)*std::cos(turn)),mul(v,std::sin(angle)*std::sin(turn)))),out);return out;
+        }
+        void spawn(const Hit& hit,double now) {
+            auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
+            if(!actor)return;
+            const auto m=motion(hit);const Vec& n=hit.outward;
+            const auto emit=[&](int count,const Vec& axis,float minimum,float maximum,float spread,const Vec& offset,float small,float large) {
+                Vec direction{};if(!unit(axis,direction))return;
+                for(int i=0;i<count;++i) {
+                    if(dropCount==drops.size()){lost+=static_cast<std::uint64_t>(count-i);return;}
+                    drops[dropCount++]={add(hit.point,offset),mul(cone(direction,spread),spatter.range(minimum,maximum)*kGamePerMeter),0.0f,now,
+                        spatter.range(small,large),hit.target};
+                    ++spawned;
+                }
+            };
+            const float swing=std::min(m.speed,9.0f);
+            switch(hit.kind) {
+            case Kind::Slash:
+                // Cast-off along the cut, then a short outward release.
+                emit(std::min(18,static_cast<int>(8+m.across*2)),add(m.tangent,mul(n,0.35f)),0.5f*m.across,1.1f*m.across+0.5f,22.0f,
+                    add(mul(n,3.0f),mul(m.tangent,4.0f)),1.2f,3.5f);
+                emit(3,n,0.5f,1.5f,40.0f,mul(n,3.0f),1.0f,2.5f);
+                break;
+            case Kind::Stab:
+                emit(4,n,0.4f,1.6f,40.0f,mul(n,3.0f),1.2f,3.0f);
+                break;
+            case Kind::Blunt:
+                // Carried with the blow, plus radial back spatter from the impact.
+                emit(std::min(18,static_cast<int>(6+m.closing*3)),add(m.direction,mul(n,0.25f)),0.5f*swing,1.2f*swing+0.5f,25.0f,
+                    add(mul(n,3.0f),mul(m.tangent,5.0f)),1.0f,4.0f);
+                emit(std::min(6,static_cast<int>(3+m.closing)),n,0.8f,2.5f,50.0f,mul(n,3.0f),0.8f,2.0f);
+                break;
+            case Kind::Punch:
+                emit(std::min(6,static_cast<int>(2+m.closing)),add(m.direction,mul(n,0.4f)),0.4f*swing,0.9f*swing+0.3f,30.0f,mul(n,3.0f),1.0f,2.5f);
+                break;
+            default:
+                // Exit spatter forward of the wound, fine back spatter toward the shooter.
+                emit(8,m.direction,3.0f,7.0f,14.0f,mul(m.direction,16.0f),0.8f,2.5f);
+                emit(4,n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.6f);
+                break;
+            }
+        }
+        void castArcs(Services& services,const rock::api::core::Snapshot& frame) {
+            if(!services.collision)return;
+            std::uint32_t budget=collision::kMaxRaycastsPerOwnerPerFrame;
+            std::size_t i=0;
+            while(i<dropCount&&budget>0) {
+                Drop& d=drops[i];
+                const float t0=d.t,t1=d.t+kChordSeconds;
+                const Vec a=at(d,t0),b=at(d,t1);
+                collision::WorldRaycastRequest request{};
+                Vec direction{};const float distance=length(sub(b,a));
+                if(!unit(sub(b,a),direction)){d=drops[--dropCount];continue;}
+                request.startGame={a.x,a.y,a.z};request.directionGame={direction.x,direction.y,direction.z};
+                request.maxDistanceGame=std::min(distance,collision::kMaxRaycastDistanceGame);
+                request.worldGeneration=frame.sample.worldGeneration;request.skeletonGeneration=frame.sample.skeletonGeneration;
+                request.providerGeneration=frame.sample.providerGeneration;
+                // Drops pass actors, the victim included, and land only on the scene.
+                request.filter=collision::WorldRaycastFilter::Surfaces;
+                collision::WorldRaycastResult result{};
+                --budget;++casts;
+                if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;break;}
+                const bool normal=(result.flags&static_cast<std::uint32_t>(collision::WorldRaycastResultFlag::NormalValid))!=0;
+                if(result.hit&&normal) {
+                    const Vec p{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
+                    const float landing=t0+result.hitFraction*kChordSeconds;
+                    if(stainCount<stains.size()) {
+                        stains[stainCount++]={p,{result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z},velocityAt(d,landing),d.spawn+landing,d.size,d.victim};
+                        ++landed;
+                    }else ++lost;
+                    d=drops[--dropCount];continue;
+                }
+                d.t=t1;
+                if(d.t>kMaximumFlightSeconds){d=drops[--dropCount];++lost;continue;}
+                ++i;
+            }
+        }
+        // Forensic stain: a drop striking at angle a leaves an ellipse whose
+        // width/length = sin(a), its long axis along the drop's travel.
+        void placeStains(double now) {
+            auto* set=textures(kStain);
+            std::uint32_t budget=6;
+            for(std::size_t i=0;i<stainCount&&budget>0;) {
+                const Stain s=stains[i];
+                if(s.due>now){++i;continue;}
+                stains[i]=stains[--stainCount];--budget;
+                auto* form=RE::TESForm::GetFormByID(s.victim);auto* actor=form?form->As<RE::Actor>():nullptr;
+                auto* cell=actor?actor->GetParentCell():nullptr;
+                Vec normal{},incoming{};
+                if(!set||!cell||!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
+                const float sine=std::clamp(std::abs(dot(incoming,normal)),0.2f,1.0f);
+                decals::Placement p{};
+                p.position=s.point;p.into=mul(normal,-1.0f);p.along=incoming;
+                p.width=s.size;p.length=s.size/sine;p.depth=8.0f;
+                p.textures=set;p.subTexture=spatter.quarter();
+                std::copy(std::begin(kStain.colour),std::end(kStain.colour),p.colour);
+                p.alphaBlend=kStain.alphaBlend;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
+                if(decals::place(p))++placed;else ++refusedStains;
+            }
+        }
+        double ticksToMicroseconds(std::uint64_t ticks) {
+            static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
+            return static_cast<double>(ticks)*1.0e6/frequency;
+        }
+        void report(double now,double updateMicroseconds) {
+            static double updateTotal{};static std::uint64_t updates{};
+            updateTotal+=updateMicroseconds;++updates;
+            if(now-lastReport<5.0)return;
+            lastReport=now;
+            const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0);
+            const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0);
+            if(!h&&!spawned&&!placed&&!rw&&!f)return;
+            spdlog::info("BLOOD hits={} wounds={} refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+                "vanillaHandler={:.1f}us woundPlacement={:.1f}us update={:.1f}us/frame",
+                h,w,rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
+                updates?updateTotal/static_cast<double>(updates):0.0);
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=0;updates=0;
+        }
+    }
+    bool install() {
+        if(installed)return true;
+        const auto base=REL::Module::get().base();
+        struct Site {std::uintptr_t rva,target,hook;};
+        const std::array sites{
+            Site{kHitSite,kHandler,reinterpret_cast<std::uintptr_t>(&hook)},
+            Site{kSkinSite,kCellDecal,reinterpret_cast<std::uintptr_t>(&vanillaSkinDecal)},
+            Site{kSpraySite,kAddDecal,reinterpret_cast<std::uintptr_t>(&vanillaSprayDecal)},
+        };
+        for(const auto& site:sites) {
+            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site.rva),5);
+            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
+            if(bytes[0]!=0xE8||base+site.rva+5+offset!=base+site.target){spdlog::error("Blood call-site mismatch at RVA {:X}; blood effects disabled",site.rva);return false;}
+        }
+        if(std::memcmp(reinterpret_cast<void*>(base+kHandler),"\x48\x8b\xc4\x4c\x89\x40\x18\x55",8)!=0) {
+            spdlog::error("Blood handler preflight failed; blood effects disabled");return false;
+        }
+        handler=reinterpret_cast<Handler>(base+kHandler);cellDecal=reinterpret_cast<CellDecal>(base+kCellDecal);addDecal=reinterpret_cast<AddDecal>(base+kAddDecal);
+        std::size_t patched=0;std::array<std::array<std::uint8_t,5>,3> before{};
+        try {
+            for(const auto& site:sites) {
+                std::memcpy(before[patched].data(),reinterpret_cast<void*>(base+site.rva),5);
+                F4SE::GetTrampoline().write_call<5>(base+site.rva,site.hook);++patched;
+            }
+            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+        }catch(...) {
+            for(std::size_t i=0;i<patched;++i)REL::safe_write(base+sites[i].rva,before[i].data(),5);
+            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+            spdlog::error("Blood hook installation failed; original call sites restored");return false;
+        }
+        installed=true;spdlog::info("Blood hooks ready: hit handler and both vanilla decal placements verified");return true;
+    }
+    void enable(bool value) noexcept {enabled.store(value&&installed,std::memory_order_release);}
+    void update(Services& services,const rock::api::core::Snapshot& frame) noexcept {
+        try {
+            LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
+            const double now=seconds();
+            std::array<Hit,32> batch{};std::size_t count{};
+            {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
+            if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i)spawn(batch[i],now);
+            else {dropCount=0;stainCount=0;}
+            castArcs(services,frame);
+            placeStains(now);
+            QueryPerformanceCounter(&end);
+            report(now,ticksToMicroseconds(end.QuadPart-start.QuadPart));
+        }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
+    }
+}

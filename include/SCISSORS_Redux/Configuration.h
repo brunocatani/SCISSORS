@@ -19,6 +19,7 @@ namespace scissors::configuration {
         Labels = 5,
         PhysicalMelee = 6,
         TestbenchTelemetry = 7,
+        Blood = 8,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -46,6 +47,8 @@ namespace scissors::configuration {
             "Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires npcDynamicCollisions. Applies live."},
         Metadata{Setting::TestbenchTelemetry, Group::Developer, "bDebugTestbenchTelemetry", false,
             "Publishes every melee contact, strike and blade entry into the test bench's shared-memory ring (Local\\RPS_Telemetry_SCISSORS_Redux) for recordings and replays. No gameplay effect. Applies live."},
+        Metadata{Setting::Blood, Group::Consumer, "bBloodEffects", true,
+            "Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on. Replaces the game's blood decals. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

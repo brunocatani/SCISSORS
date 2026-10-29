@@ -27,5 +27,8 @@ namespace redux::native_melee {
     struct Damage { float weapon{}, limb{}; };
     bool apply(const Strike&, Damage* damage = nullptr);
     bool isWeaponContact(RE::Actor*,RE::NiAVObject*);
+    // The strike whose native hit is running on this thread, if any (the
+    // blood handler runs inside it).
+    const Strike* activeStrike() noexcept;
     void report(); // Game thread only; consumes rate-limited atomic counters.
 }

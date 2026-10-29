@@ -141,7 +141,6 @@ namespace redux::native_melee {
         difficulty=reinterpret_cast<Difficulty>(base+0xDDD8A0);defaultEquipIndex=reinterpret_cast<const std::uint32_t*>(base+0x59444C8);
         std::size_t patched=0;
         try {
-            F4SE::AllocTrampoline(128);
             for(auto& site:sites) {
                 F4SE::GetTrampoline().write_call<5>(base+site.rva,site.target==0xE57EB0?
                     reinterpret_cast<std::uintptr_t>(&gate):reinterpret_cast<std::uintptr_t>(&fillImpact));++patched;
@@ -171,6 +170,7 @@ namespace redux::native_melee {
         return blade::family(weaponForm)!=blade::Family::None?Owner::Blade:Owner::Body;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
+    const Strike* activeStrike() noexcept {return current?current->strike:nullptr;}
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
     bool apply(const Strike& strike,Damage* damage) {
         auto* player=RE::PlayerCharacter::GetSingleton();

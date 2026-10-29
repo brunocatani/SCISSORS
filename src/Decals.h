@@ -1,0 +1,36 @@
+#pragma once
+#include <RE/Bethesda/BGSTextureSet.h>
+#include <RE/Bethesda/TESForms.h>
+#include <RE/NetImmerse/NiAVObject.h>
+#include <cstdint>
+
+// The game's own decal placement (BGSDecalManager), driven with an explicit
+// frame instead of the vanilla random roll. Engine facts and offsets:
+// Docs/SCISSORS_Redux/docs/BloodAndWounds.md.
+namespace redux::decals {
+    // Load time. Verifies every native entry point and installs the skinned
+    // decal rotation override; place() refuses to run without it.
+    bool install();
+    struct Placement {
+        RE::NiPoint3 position{};
+        RE::NiPoint3 into{};    // unit projection direction, into the surface
+        RE::NiPoint3 along{};   // unit texture U axis on the surface (cut or travel direction)
+        float length{}, width{}, depth{}; // game units; skinned decals are square (length)
+        RE::BGSTextureSet* textures{};
+        std::uint8_t subTexture{0xFF}; // 0..3 for a 2x2 atlas, 0xFF for a whole texture
+        float colour[3]{1.0f,1.0f,1.0f};
+        bool alphaBlend{true}, alphaTest{}, parallax{}, multiplicative{};
+        float shininess{}, parallaxScale{};
+        std::uint8_t parallaxPasses{};
+        // Skinned decal on this subtree when set; world decal otherwise.
+        RE::NiAVObject* skin{};
+        std::uint32_t bodyParts{}; // skinned: bit (limb + 1) per hit limb
+        RE::TESObjectCELL* cell{};
+        // Skinned decals: keep the texture aligned with `along` instead of
+        // the engine's random spin.
+        bool oriented{true};
+    };
+    // Game thread, or the native hit thread inside the blood handler (the same
+    // context the vanilla placement uses). Returns false when refused.
+    bool place(const Placement& placement) noexcept;
+}

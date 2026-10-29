@@ -6,6 +6,8 @@
 #include "PhysicalMelee.h"
 #include "NativeMeleeBridge.h"
 #include "Telemetry.h"
+#include "Decals.h"
+#include "Blood.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -44,6 +46,8 @@ namespace redux {
             _services.refreshSettings();
             telemetry::sync(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
+            blood::enable(_services.settings.blood);
+            blood::update(_services,frame);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
             for(auto& fist:_fists)fist.dispatch(_services,frame);
@@ -141,6 +145,10 @@ namespace redux {
                         static_cast<unsigned>(nativeStatus),static_cast<unsigned>(handsStatus));
                     _client.close();_services.native=nullptr;_services.hands=nullptr;return;
                 }
+                // Blood spatter only; wounds and every other feature run without it.
+                if(const auto status=_client.acquire(static_cast<std::uint32_t>(rock::api::collision::Permission::Read),_services.collision);status!=Status::Ok){
+                    _services.collision=nullptr;spdlog::warn("ROCK Collision 2.0 unavailable (status={}); blood spatter disabled",static_cast<unsigned>(status));
+                }
                 _services.owner=_client.owner();_services.configurationRevision=0;
                 if(_core->registerFrameCallback(_services.owner,&onFrame,this,&_frameCallback)!=Status::Ok){_client.close();_services.owner=0;spdlog::error("ROCK frame callback registration failed");return;}
                 spdlog::info("Connected to ROCK; waiting for its native interaction owner thread");
@@ -149,10 +157,10 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);
+                native_melee::enable(false);blood::enable(false);
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
-                _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;
+                _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;
             },true);
         }
     };
@@ -187,7 +195,12 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
     try {if(!f4se)return false;F4SE::Init(f4se,false);const auto* messages=F4SE::GetMessagingInterface();
         const auto documents=redux::gameDocuments();
         if(documents.empty()||!redux::configuration().initialize(documents/"Mods_Config/SCISSORS_Redux"))return false;
+        // One trampoline for every call-site hook: a second allocation would
+        // release the first while its hooks still jump through it.
+        F4SE::AllocTrampoline(256);
         if(!redux::native_melee::install())return false;
+        // Blood is optional: a failed preflight leaves vanilla blood in place.
+        if(redux::decals::install())(void)redux::blood::install();
         redux::runtime().initialize();
         if(!messages||!messages->RegisterListener(&redux::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;

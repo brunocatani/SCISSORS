@@ -25,3 +25,11 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - Motion qualification and damage scale use closing speed along ROCK's oriented contact normal (-velocity.normal), never total speed, which admits grazes and withdrawals. The scale multiplies HitData health and physical damage in the impact-builder hook, where the engine applies an attack's own multiplier.
 - `bPhysicalMelee` is developer-only with compiled default false.
 - Never treat a raw proximity selection as physical contact or apply damage inside physics callbacks. Core dispatch revalidates copied identities and holds the node only during the native call, because native damage can dismember it.
+
+## Blood and wounds
+
+- Redux owns blood for every hit on an NPC (`bBloodEffects`, consumer, default on): it hooks the native blood handler's call site, suppresses only the handler's two vanilla decal placements and places its own wound and spatter through the engine's decal manager. Engine facts live in `Docs/SCISSORS_Redux/docs/BloodAndWounds.md`.
+- The wound decal is placed on the hit thread, in the same context as the vanilla placement; spatter is simulated and stained only on the game thread through ROCK's `Surfaces` raycast within its per-frame budget.
+- After AddDecal, release whatever the record's parent field (+0x68) holds, not the node you set: the skinned walk reassigns it per geometry.
+- Decal art is bound by texture-set record; replace the vanilla stand-ins with the decal library's records, never with hard-coded paths.
+- All Redux call-site hooks share one trampoline allocated once at load.

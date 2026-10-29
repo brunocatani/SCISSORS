@@ -42,31 +42,33 @@ int main(int argc,char** argv) {
     const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
     assert(redux::configuration().initialize(directory/"provider",false));
     assert(api->setValue(config::Setting::PhysicalMelee,1,nullptr,0)==config::Status::Ok);
+    // Blood defaults on, so it is set in every snapshot below unless a file turns it off.
+    constexpr std::uint32_t kBlood=config::bit(config::Setting::Blood);
     config::Snapshot view;
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==65);
+    assert(api->snapshot(&view)==config::Status::Ok&&view.values==(65|kBlood));
     assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==1);
+    assert(api->snapshot(&view)==config::Status::Ok&&view.values==(1|kBlood));
 
     {
         redux::Configuration owner;assert(owner.initialize(directory,false));
-        assert(snapshot(owner).values==1);assert(fs::exists(consumer));assert(!fs::exists(developer));
+        assert(snapshot(owner).values==(1|kBlood));assert(fs::exists(consumer));assert(!fs::exists(developer));
         const auto initial=read(consumer);std::string error;
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
         assert(read(consumer)==initial);
         // File ownership, labels and case cannot import another mod's settings.
         const std::string authored="\xef\xbb\xbf; user comment\r\n[Custom label]\r\nNPCDynamicCollisions = off ; keep\r\nunknown = retain\r\nbDebugShowColliders=true\r\n";
         write(consumer,authored);write(developer,"npcDynamicCollisions=true\nbBladePenetrationEnabled=true\n");
-        assert(owner.reload()&&snapshot(owner).values==0&&read(consumer)==authored);
+        assert(owner.reload()&&snapshot(owner).values==(0|kBlood)&&read(consumer)==authored);
         assert(owner.setValue(config::Setting::Collision,1,error)==config::Status::Ok);
         assert(read(consumer)=="\xef\xbb\xbf; user comment\r\n[Custom label]\r\nNPCDynamicCollisions = true ; keep\r\nunknown = retain\r\nbDebugShowColliders=true\r\n");
         write(developer,"; preserved\n[One]\nbDebugDrawNpcColliderLabels=false\n[Two]\nBDEBUGDRAWNPCCOLLIDERLABELS=true\nunknown=keep\n");
-        assert(owner.reload()&&snapshot(owner).values==33);
+        assert(owner.reload()&&snapshot(owner).values==(33|kBlood));
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok);
         assert(read(developer)=="; preserved\n[One]\n[Two]\nunknown=keep\n");
         write(developer,"bDebugDrawNpcColliderLabels=true\n");assert(owner.reload());
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
         assert(owner.setValue(config::Setting::PhysicalMelee,1,error)==config::Status::Ok);
-        assert(snapshot(owner).values==65);
+        assert(snapshot(owner).values==(65|kBlood));
         assert(owner.setValue(config::Setting::PhysicalMelee,0,error)==config::Status::Ok&&!fs::exists(developer));
         const auto old=snapshot(owner);
         write(developer,"bDebugShowColliders=broken\n");assert(!owner.reload());
@@ -77,13 +79,13 @@ int main(int argc,char** argv) {
         auto a=std::async(std::launch::async,[&]{std::string e;return owner.setValue(config::Setting::NativeShapes,1,e);});
         auto b=std::async(std::launch::async,[&]{std::string e;return owner.setValue(config::Setting::Supplements,1,e);});
         assert(a.get()==config::Status::Ok&&b.get()==config::Status::Ok);
-        assert(snapshot(owner).values==25);
+        assert(snapshot(owner).values==(25|kBlood));
         const auto before=snapshot(owner).revision;assert(owner.reload()&&snapshot(owner).revision==before);
         assert(owner.setValue(static_cast<config::Setting>(99),1,error)==config::Status::InvalidArgument);
         // A failed save leaves both the current INI and published snapshot intact.
         fs::create_directory(developer.wstring()+L".tmp");
         assert(owner.setValue(config::Setting::Labels,1,error)==config::Status::IoError);
-        assert(snapshot(owner).values==25);
+        assert(snapshot(owner).values==(25|kBlood));
         // Human references cover the whole disjoint compiled catalog; runtime
         // startup above created defaults without reading these files.
         const auto examples=fs::path(argv[1]);
@@ -95,18 +97,18 @@ int main(int argc,char** argv) {
             assert(own.find(key+(setting.defaultValue?"true":"false"))!=std::string::npos);
             assert(other.find(key)==std::string::npos);
         }
-        write(consumer,c);write(developer,d);assert(owner.reload()&&snapshot(owner).values==1);
+        write(consumer,c);write(developer,d);assert(owner.reload()&&snapshot(owner).values==(1|kBlood));
     }
     {
         redux::Configuration owner;assert(owner.initialize(directory,true));
         // Real directory notifications, including replacement/removal. No frame
         // polling or explicit reload is used to make these observations pass.
-        write(developer,"bDebugShowColliders=true\nbDebugDrawNpcNativeColliders=true\n");waitFor(owner,13);
+        write(developer,"bDebugShowColliders=true\nbDebugDrawNpcNativeColliders=true\n");waitFor(owner,13|kBlood);
         const auto replacement=directory/"edit.ini";write(replacement,"bDebugDrawNpcColliderLabels=true\n");
-        assert(MoveFileExW(replacement.c_str(),developer.c_str(),MOVEFILE_REPLACE_EXISTING));waitFor(owner,33);
-        fs::remove(developer);waitFor(owner,1);
-        write(developer,"bDebugDrawNpcSupplementColliders=true\n");waitFor(owner,17);
-        fs::remove(developer);waitFor(owner,1);
+        assert(MoveFileExW(replacement.c_str(),developer.c_str(),MOVEFILE_REPLACE_EXISTING));waitFor(owner,33|kBlood);
+        fs::remove(developer);waitFor(owner,1|kBlood);
+        write(developer,"bDebugDrawNpcSupplementColliders=true\n");waitFor(owner,17|kBlood);
+        fs::remove(developer);waitFor(owner,1|kBlood);
         assert(!fs::exists(developer));
     } // Joins watcher before fixtures are removed.
     assert(fs::equivalent(directory.parent_path(),root)&&directory.filename().string().starts_with("Redux-config-"));

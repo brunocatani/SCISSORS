@@ -1,5 +1,6 @@
 #pragma once
 #include <ROCK/Client.h>
+#include <ROCK/Collision.h>
 #include <ROCK/Hands.h>
 #include <ROCK/NativeInteraction.h>
 #include <ROCK/TransformMath.h>
@@ -18,6 +19,7 @@ namespace redux {
         rock::api::OwnerToken owner{};
         const ni::Api* native{};
         const rock::api::hands::Api* hands{}; // Tracked hand poses and weapon roles for unarmed strikes.
+        const rock::api::collision::Api* collision{}; // World raycasts for blood spatter; optional.
         havok::Runtime havok;
         WorldDraw draw;
         Settings settings;
