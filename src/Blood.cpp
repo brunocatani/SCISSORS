@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "BloodArtCatalogue.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include <F4SE/F4SE.h>
@@ -60,24 +61,22 @@ namespace redux::blood {
         };
 
         enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        // Wound texture sets in SCISSORS_Redux.esp: one 2x2 atlas per family,
-        // four variants, long axis vertical (data/plugin/SCISSORS_Redux). The
-        // decal paths sample one quarter; whole textures render blurred.
+        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): four 2x2
+        // wound atlases (a random quarter each) and the single-texture families
+        // of BloodArtCatalogue.h (No Subtextures, sub-texture 0xFF). Directional
+        // art has its motion toward the top of the image.
         constexpr char kPlugin[]="SCISSORS_Redux.esp";
-        enum class Family : std::uint8_t {Bullet,Slash,Puncture,Blunt,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Family::Count)> kAtlas{0x810,0x811,0x812,0x813};
+        enum class Atlas : std::uint8_t {Bullet,Slash,Puncture,Blunt,Count};
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x810,0x811,0x812,0x813};
+        using art::Family;
         // Written once on the main thread at game data ready, before any hit;
-        // read-only afterwards.
-        std::array<RE::BGSTextureSet*,static_cast<std::size_t>(Family::Count)> woundSets{};
-        std::atomic<bool> woundArt{};
-        Family family(Kind kind) {
-            switch(kind){case Kind::Slash:return Family::Slash;case Kind::Stab:return Family::Puncture;case Kind::Bullet:return Family::Bullet;default:return Family::Blunt;}
-        }
-        // World stains keep the vanilla splatter atlas until stain art exists.
-        constexpr std::uint32_t kStainForm=0x03059C; // Fallout4.esm DecalBloodSplatMed, 2x2 atlas
-        RE::BGSTextureSet* stainTextures() {
-            auto* form=RE::TESForm::GetFormByID(kStainForm);return form?form->As<RE::BGSTextureSet>():nullptr;
-        }
+        // read-only afterwards. Hits use the art only once artBound is set.
+        std::array<RE::BGSTextureSet*,static_cast<std::size_t>(Atlas::Count)> atlases{};
+        std::array<std::array<RE::BGSTextureSet*,16>,art::kFamilies.size()> singles{};
+        std::atomic<bool> artBound{};
+        struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};};
+        const art::FamilyInfo& info(Family family){return art::kFamilies[static_cast<std::size_t>(family)];}
+        float lerp(const float (&range)[2],float t){return range[0]+(range[1]-range[0])*std::clamp(t,0.0f,1.0f);}
 
         // One hit, copied on the hit thread for the game thread. Velocity is the
         // striker's (or projectile's) travel in game units per second.
@@ -113,38 +112,73 @@ namespace redux::blood {
             const auto m=motion(hit);
             return m.across>=m.closing?Kind::Slash:Kind::Stab;
         }
-        void wound(RE::Actor& target,const Hit& hit) {
-            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
-            static thread_local Random random{0x2545F491u};
-            auto* set=woundArt.load(std::memory_order_acquire)?woundSets[static_cast<std::size_t>(family(hit.kind))]:nullptr;
-            if(!skin||!cell||!set){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
-            const auto m=motion(hit);
+        Choice atlas(Atlas which,Random& random){return {atlases[static_cast<std::size_t>(which)],random.quarter()};}
+        Choice single(Family family,Random& random) {
+            const auto& i=info(family);
+            const auto variant=std::min<std::size_t>(i.variants-1u,static_cast<std::size_t>(random.next()*static_cast<float>(i.variants)));
+            return {singles[static_cast<std::size_t>(family)][variant],0xFF};
+        }
+        // Side of a square skinned decal whose canvas holds a single-texture mark
+        // at fraction t of its family's visible size range.
+        float skinSide(Family family,float t) {
+            const auto& i=info(family);
+            return std::max(lerp(i.visibleHeight,t)*i.canvasPerVisibleHeight,lerp(i.visibleWidth,t)*i.canvasPerVisibleWidth);
+        }
+        // Downhill direction on a surface with outward normal n; false when the
+        // surface is too flat for blood to run.
+        bool downhill(const Vec& n,Vec& out){return std::abs(n.z)<0.85f&&unit(Vec{n.x*n.z,n.y*n.z,n.z*n.z-1.0f},out);}
+        decals::Placement skinPlacement(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Vec& point,const Vec& into) {
             decals::Placement p{};
-            p.position=hit.point;p.into=mul(hit.outward,-1.0f);p.along=m.tangent;
-            // Whole-texture sizes within each record's authored height range
-            // (the marks fill 20-75% of their textures), scaled by the stroke.
-            const auto range=[](float minimum,float maximum,float t){return minimum+(maximum-minimum)*std::clamp(t,0.0f,1.0f);};
-            switch(hit.kind) {
-            case Kind::Slash:p.length=range(24.0f,40.0f,(m.across-1.0f)/4.0f);break;
-            case Kind::Stab:p.length=range(12.0f,20.0f,(m.closing-1.0f)/3.0f);break;
-            case Kind::Blunt:p.length=range(16.0f,28.0f,(m.closing-1.0f)/4.0f);break;
-            case Kind::Punch:p.length=range(12.0f,18.0f,(m.closing-1.5f)/3.0f);break;
-            default:p.length=range(16.0f,24.0f,random.next());break;
-            }
+            p.position=point;p.into=into;p.skin=skin;p.cell=cell;
             // Shallow projection: deep enough for skin curvature, too shallow to
             // print through to the far side of a limb.
-            p.width=p.length;p.depth=8.0f;
-            // The wound records' decal data: no blend flags; a random variant.
-            p.textures=set;p.subTexture=random.quarter();p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
-            p.skin=skin;p.cell=cell;
+            p.depth=8.0f;p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
             // Every skin partition: the engine's limb bit (DED720 + 1, as DF56F0
             // builds it) leaves head hits undecaled; the projection box keeps
             // the wound local.
             p.bodyParts=0xFFFFFFFEu;
-            // Cuts and punctures lie along the stroke; round wounds keep the engine's spin.
-            p.oriented=hit.kind==Kind::Slash||hit.kind==Kind::Stab;
-            if(decals::place(p)) {
+            return p;
+        }
+        bool place(decals::Placement& p,const Choice& choice,float side) {
+            p.textures=choice.set;p.subTexture=choice.subTexture;p.length=side;p.width=side;
+            return decals::place(p);
+        }
+        // Blood running down from an open wound, its source at the wound.
+        void bloodRun(decals::Placement p,const Vec& outward,float strength,Random& random) {
+            Vec down{};if(!downhill(outward,down))return;
+            const float side=skinSide(Family::NpcBloodRun,strength);
+            p.position=add(p.position,mul(down,lerp(info(Family::NpcBloodRun).visibleHeight,strength)*0.45f));
+            p.along=mul(down,-1.0f); // the art flows toward its bottom
+            p.oriented=true;
+            if(!place(p,single(Family::NpcBloodRun,random),side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        void wound(RE::Actor& target,const Hit& hit) {
+            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
+            static thread_local Random random{0x2545F491u};
+            if(!skin||!cell||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            const auto m=motion(hit);
+            auto p=skinPlacement(skin,cell,hit.point,mul(hit.outward,-1.0f));
+            p.along=m.tangent;
+            // Atlas sizes span each record's authored range (the marks fill
+            // 20-75% of their cells); singles size from the catalogue.
+            Choice choice{};float side{};bool open=false;
+            switch(hit.kind) {
+            case Kind::Slash:
+                if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,(m.across-1.0f)/5.0f);}
+                else{choice=atlas(Atlas::Slash,random);side=lerp({24.0f,40.0f},(m.across-1.0f)/4.0f);open=true;}
+                p.oriented=true;break;
+            case Kind::Stab:choice=atlas(Atlas::Puncture,random);side=lerp({12.0f,20.0f},(m.closing-1.0f)/3.0f);p.oriented=true;open=true;break;
+            case Kind::Blunt:
+                // A heavy blow splits the skin; a lighter one bruises and bleeds.
+                if(m.closing>=3.5f){choice=single(Family::NpcLaceration,random);side=skinSide(Family::NpcLaceration,(m.closing-3.5f)/4.0f);p.oriented=true;open=true;}
+                else{choice=atlas(Atlas::Blunt,random);side=lerp({16.0f,28.0f},(m.closing-1.0f)/2.5f);p.oriented=false;}
+                break;
+            case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,(m.closing-1.5f)/3.0f);p.oriented=false;break;
+            default:choice=atlas(Atlas::Bullet,random);side=lerp({16.0f,24.0f},random.next());p.oriented=false;open=true;break;
+            }
+            if(place(p,choice,side)) {
                 wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.kind)].fetch_add(1,std::memory_order_relaxed);
+                if(open)bloodRun(p,hit.outward,random.next(),random);
             }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
@@ -184,8 +218,10 @@ namespace redux::blood {
         void vanillaSprayDecal(void* manager,void* record,bool force,void* out) noexcept {if(!suppressVanilla)addDecal(manager,record,force,out);}
 
         // Game thread only below.
-        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};};
-        struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};};
+        // A cluster drop is the bulk of a heavy blow and stains as a directional
+        // spatter cluster instead of a single drop.
+        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};};
+        struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};};
         std::array<Drop,192> drops{};std::size_t dropCount{};
         std::array<Stain,256> stains{};std::size_t stainCount{};
         Random spatter{};
@@ -213,6 +249,8 @@ namespace redux::blood {
                 }
             };
             const float swing=std::min(m.speed,9.0f);
+            const std::size_t first=dropCount;
+            const bool heavy=(hit.kind==Kind::Blunt&&m.closing>=3.0f)||(hit.kind==Kind::Punch&&m.closing>=4.0f)||hit.kind==Kind::Bullet;
             switch(hit.kind) {
             case Kind::Slash:
                 // Cast-off along the cut, then a short outward release.
@@ -238,24 +276,50 @@ namespace redux::blood {
                 emit(4,n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.6f);
                 break;
             }
+            if(heavy&&first<dropCount){drops[first].cluster=true;drops[first].size=std::min(1.0f,m.closing/6.0f+0.3f);}
         }
-        void castArcs(Services& services,const rock::api::core::Snapshot& frame) {
-            if(!services.collision)return;
-            std::uint32_t budget=collision::kMaxRaycastsPerOwnerPerFrame;
+        collision::WorldRaycastRequest ray(const Vec& start,const Vec& direction,float distance,const rock::api::core::Snapshot& frame,collision::WorldRaycastFilter filter) {
+            collision::WorldRaycastRequest request{};
+            request.startGame={start.x,start.y,start.z};request.directionGame={direction.x,direction.y,direction.z};
+            request.maxDistanceGame=std::min(distance,collision::kMaxRaycastDistanceGame);
+            request.worldGeneration=frame.sample.worldGeneration;request.skeletonGeneration=frame.sample.skeletonGeneration;
+            request.providerGeneration=frame.sample.providerGeneration;
+            request.filter=filter;
+            return request;
+        }
+        // Exit wound of a bullet: cast back along its path from beyond the body;
+        // the pick ray stops on the first body, the far side of the victim.
+        void exitWound(Services& services,const rock::api::core::Snapshot& frame,const Hit& hit,std::uint32_t& budget) {
+            constexpr float kProbe=45.0f; // game units behind the entry; wider than a torso
+            if(!budget||!artBound.load(std::memory_order_acquire))return;
+            auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
+            auto* skin=actor?actor->Get3D():nullptr;auto* cell=actor?actor->GetParentCell():nullptr;
+            const auto m=motion(hit);
+            if(!skin||!cell)return;
+            auto request=ray(add(hit.point,mul(m.direction,kProbe)),mul(m.direction,-1.0f),kProbe-2.0f,frame,collision::WorldRaycastFilter::Selection);
+            collision::WorldRaycastResult result{};
+            --budget;++casts;
+            if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;return;}
+            if(!result.hit)return;
+            static Random random{0x6A09E667u};
+            const Vec exit{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
+            auto p=skinPlacement(skin,cell,exit,mul(m.direction,-1.0f));
+            p.oriented=false;
+            if(place(p,single(Family::NpcExit,random),skinSide(Family::NpcExit,random.next()))) {
+                wounds.fetch_add(1,std::memory_order_relaxed);
+                bloodRun(p,m.direction,random.next(),random);
+            }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
             std::size_t i=0;
             while(i<dropCount&&budget>0) {
                 Drop& d=drops[i];
                 const float t0=d.t,t1=d.t+kChordSeconds;
                 const Vec a=at(d,t0),b=at(d,t1);
-                collision::WorldRaycastRequest request{};
                 Vec direction{};const float distance=length(sub(b,a));
                 if(!unit(sub(b,a),direction)){d=drops[--dropCount];continue;}
-                request.startGame={a.x,a.y,a.z};request.directionGame={direction.x,direction.y,direction.z};
-                request.maxDistanceGame=std::min(distance,collision::kMaxRaycastDistanceGame);
-                request.worldGeneration=frame.sample.worldGeneration;request.skeletonGeneration=frame.sample.skeletonGeneration;
-                request.providerGeneration=frame.sample.providerGeneration;
                 // Drops pass actors, the victim included, and land only on the scene.
-                request.filter=collision::WorldRaycastFilter::Surfaces;
+                auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
                 collision::WorldRaycastResult result{};
                 --budget;++casts;
                 if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;break;}
@@ -264,7 +328,7 @@ namespace redux::blood {
                     const Vec p{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
                     const float landing=t0+result.hitFraction*kChordSeconds;
                     if(stainCount<stains.size()) {
-                        stains[stainCount++]={p,{result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z},velocityAt(d,landing),d.spawn+landing,d.size,d.victim};
+                        stains[stainCount++]={p,{result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z},velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster};
                         ++landed;
                     }else ++lost;
                     d=drops[--dropCount];continue;
@@ -275,9 +339,11 @@ namespace redux::blood {
             }
         }
         // Forensic stain: a drop striking at angle a leaves an ellipse whose
-        // width/length = sin(a), its long axis along the drop's travel.
+        // width/length = sin(a), its long axis and tail along the drop's travel.
+        // Near-perpendicular drops leave round stains, oblique ones tailed
+        // drops, grazing ones streaks.
         void placeStains(double now) {
-            auto* set=stainTextures();
+            const bool bound=artBound.load(std::memory_order_acquire);
             std::uint32_t budget=6;
             for(std::size_t i=0;i<stainCount&&budget>0;) {
                 const Stain s=stains[i];
@@ -286,12 +352,24 @@ namespace redux::blood {
                 auto* form=RE::TESForm::GetFormByID(s.victim);auto* actor=form?form->As<RE::Actor>():nullptr;
                 auto* cell=actor?actor->GetParentCell():nullptr;
                 Vec normal{},incoming{};
-                if(!set||!cell||!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
-                const float sine=std::clamp(std::abs(dot(incoming,normal)),0.2f,1.0f);
+                if(!bound||!cell||!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
+                const float sine=std::clamp(std::abs(dot(incoming,normal)),0.05f,1.0f);
+                Family family{};float width{},length{};
+                if(s.cluster) {
+                    family=Family::DirectionalCluster;
+                    const auto& cluster=info(family);length=lerp(cluster.visibleHeight,s.size);width=lerp(cluster.visibleWidth,s.size);
+                }else {
+                    family=sine>=0.8f?Family::RoundDrop:sine>=0.3f?Family::TailedDrop:Family::GrazingStreak;
+                    const auto& drop=info(family);
+                    width=std::clamp(s.size*0.6f,drop.visibleWidth[0],drop.visibleWidth[1]);
+                    length=family==Family::RoundDrop?width:std::clamp(width/sine,drop.visibleHeight[0],drop.visibleHeight[1]);
+                }
+                const auto& chosen=info(family);
                 decals::Placement p{};
                 p.position=s.point;p.into=mul(normal,-1.0f);p.along=incoming;
-                p.width=s.size;p.length=s.size/sine;p.depth=8.0f;
-                p.textures=set;p.subTexture=spatter.quarter();
+                p.width=width*chosen.canvasPerVisibleWidth;p.length=length*chosen.canvasPerVisibleHeight;p.depth=48.0f; // as the vanilla spray: covers the surface's relief
+                const auto choice=single(family,spatter);
+                p.textures=choice.set;p.subTexture=choice.subTexture;
                 p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
                 if(decals::place(p))++placed;else ++refusedStains;
             }
@@ -353,14 +431,19 @@ namespace redux::blood {
         try {
             auto* data=RE::TESDataHandler::GetSingleton();
             bool complete=data&&data->LookupModByName(kPlugin);
-            for(std::size_t f=0;complete&&f<woundSets.size();++f) {
-                woundSets[f]=data->LookupForm<RE::BGSTextureSet>(kAtlas[f],kPlugin);
-                complete=complete&&woundSets[f];
-            }
-            woundArt.store(complete,std::memory_order_release);
-            if(complete)spdlog::info("Wound decals bound: {} atlases from {}",woundSets.size(),kPlugin);
-            else spdlog::error("{} is not active or incomplete; wounds disabled (spatter continues)",kPlugin);
-        }catch(...){woundArt.store(false,std::memory_order_release);}
+            std::size_t bound=0;
+            const auto lookup=[&](std::uint32_t id) {
+                auto* set=complete?data->LookupForm<RE::BGSTextureSet>(id,kPlugin):nullptr;
+                if(!set&&complete){spdlog::error("{}: texture set {:06X} missing",kPlugin,id);complete=false;}
+                bound+=set?1:0;return set;
+            };
+            for(std::size_t a=0;a<atlases.size();++a)atlases[a]=lookup(kAtlas[a]);
+            for(std::size_t f=0;f<art::kFamilies.size();++f)
+                for(std::uint32_t v=0;v<art::kFamilies[f].variants;++v)singles[f][v]=lookup(art::kFamilies[f].first+v);
+            artBound.store(complete,std::memory_order_release);
+            if(complete)spdlog::info("Blood art bound: {} texture sets from {}",bound,kPlugin);
+            else spdlog::error("{} is not active or incomplete; wounds and stains disabled",kPlugin);
+        }catch(...){artBound.store(false,std::memory_order_release);}
     }
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept {
         try {
@@ -368,9 +451,13 @@ namespace redux::blood {
             const double now=seconds();
             std::array<Hit,32> batch{};std::size_t count{};
             {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
-            if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i)spawn(batch[i],now);
+            std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
+            if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i) {
+                spawn(batch[i],now);
+                if(batch[i].kind==Kind::Bullet)exitWound(services,frame,batch[i],budget);
+            }
             else {dropCount=0;stainCount=0;}
-            castArcs(services,frame);
+            castArcs(services,frame,budget);
             placeStains(now);
             QueryPerformanceCounter(&end);
             report(now,ticksToMicroseconds(end.QuadPart-start.QuadPart));

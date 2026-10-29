@@ -1,0 +1,18 @@
+FormKey: 0009C1:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcFistBruise02
+Diffuse: SCISSORS_Redux/Blood/npc_fist_bruise_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_fist_bruise_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_fist_bruise_02_s.dds
+Decal:
+  MinWidth: 2.6581
+  MaxWidth: 7.08826
+  MinHeight: 3.05455
+  MaxHeight: 8.14545
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

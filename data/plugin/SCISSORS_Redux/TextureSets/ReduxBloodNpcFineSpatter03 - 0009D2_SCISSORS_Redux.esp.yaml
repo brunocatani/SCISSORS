@@ -1,0 +1,18 @@
+FormKey: 0009D2:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcFineSpatter03
+Diffuse: SCISSORS_Redux/Blood/npc_fine_spatter_03_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_fine_spatter_03_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_fine_spatter_03_s.dds
+Decal:
+  MinWidth: 4.31807
+  MaxWidth: 17.2723
+  MinHeight: 4.43016
+  MaxHeight: 17.7206
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

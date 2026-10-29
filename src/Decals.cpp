@@ -28,6 +28,9 @@ namespace redux::decals {
         using Random=float(*)();
         Construct construct{};Add add{};Random random{};void** manager{};
         bool installed{};
+        // Degrees between surface and projection a world decal still covers;
+        // the vanilla blood spray's impact data uses 85.
+        constexpr float kWorldAngleThreshold=85.0f;
         // Set only around a synchronous AddDecal on this thread: the skinned
         // path constructs its geometry decal inside that call (188AF0 -> 71EA10).
         thread_local const float* rotation{};
@@ -80,17 +83,23 @@ namespace redux::decals {
                 if(!unit(cross(helper,into),along))return false;
             }
             Record record;construct(&record);
-            // Row 2 is the projection axis (into the surface), row 0 the texture's
-            // horizontal and row 1 = cross(row0,row2) its vertical, here -along.
-            // The sign matters: the same frame with rows 0 and 1 negated (row 1 =
-            // +along) leaves skinned decals invisible (bench, 29 Oct 2026).
-            const RE::NiPoint3 across=cross(along,into);
-            record.vector(0x00,across);record.vector(0x10,cross(across,into));record.vector(0x20,into);
+            // Row 2 is the projection axis (into the surface), row 1 the texture's
+            // vertical. World (screen-space) decals need the right-handed frame
+            // the engine builds (row0 x row1 = row2, record dumps of the vanilla
+            // spray); skinned decals render only with the left-handed one below
+            // (bench, 29 Oct 2026).
+            if(p.skin) {
+                const RE::NiPoint3 across=cross(along,into);
+                record.vector(0x00,across);record.vector(0x10,cross(across,into));record.vector(0x20,into);
+            }else {
+                record.vector(0x00,cross(along,into));record.vector(0x10,along);record.vector(0x20,into);
+            }
             record.vector(0x30,p.position);record.vector(0x40,into);
             record.set(0x78,p.textures);
             // Width spans row 0, length row 1; a skinned decal scales by +0x8C alone.
             record.set(0x8C,p.skin?p.length:p.width);record.set(0x90,p.length);record.set(0x94,p.depth);
             record.set(0x98,p.cell);record.set(0xA0,p.parallaxScale);record.set(0xB0,p.shininess);
+            if(!p.skin)record.set(0xB4,kWorldAngleThreshold);
             record.set(0xB8,0.0f); // no merging with nearby decals: stains overlap
             record.set(0xBC,p.colour[0]);record.set(0xC0,p.colour[1]);record.set(0xC4,p.colour[2]);
             record.set(0xC8,p.bodyParts);record.set(0xCC,p.subTexture);

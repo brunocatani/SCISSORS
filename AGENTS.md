@@ -5,7 +5,7 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 ## Identity and paths
 
 - Build target, F4SE registration, DLL and log identity: `SCISSORS_Redux`.
-- Deploys `SCISSORS_Redux.dll` and `.pdb` only to `F4SE\Plugins` under the mod folder set by `COPY_PLUGIN_BASE_PATH` in `CMakeUserPresets.json`, with the auto-deploying `custom-fast` preset, `Release`.
+- Deploys `SCISSORS_Redux.dll` and `.pdb` to `F4SE\Plugins`, and `SCISSORS_Redux.esp` and `Textures\SCISSORS_Redux` (the blood art) to the root of the mod folder set by `COPY_PLUGIN_BASE_PATH` in `CMakeUserPresets.json`, with the auto-deploying `custom-fast` preset, `Release`. The deploy copies but never deletes: remove renamed textures from the mod folder by hand.
 - Config: `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS_Redux\SCISSORS_Redux.ini` and optional `SCISSORS_Redux_Developer.ini`.
 
 ## Rules
@@ -31,5 +31,6 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - Redux owns blood for every hit on an NPC (`bBloodEffects`, consumer, default on): it hooks the native blood handler's call site, suppresses only the handler's two vanilla decal placements and places its own wound and spatter through the engine's decal manager. Engine facts live in `Docs/SCISSORS_Redux/docs/BloodAndWounds.md`.
 - The wound decal is placed on the hit thread, in the same context as the vanilla placement; spatter is simulated and stained only on the game thread through ROCK's `Surfaces` raycast within its per-frame budget.
 - After AddDecal, release whatever the record's parent field (+0x68) holds, not the node you set: the skinned walk reassigns it per geometry.
-- Decal art is bound by texture-set record; replace the vanilla stand-ins with the decal library's records, never with hard-coded paths.
+- Blood art is bound by texture-set record in `SCISSORS_Redux.esp`. `tools/build_blood_art.py` imports single-texture families from a decal library catalogue (textures, `data/plugin` records, `src/BloodArtCatalogue.h`); rebuild the plugin from `data/plugin` with Spriggit. Directional art has its motion toward the top of the image.
+- Skinned decals need the left-handed record frame and world (screen-space) decals the right-handed one; a world decal also needs the vanilla spray's depth and angle threshold. Facts and evidence: `BloodAndWounds.md`.
 - All Redux call-site hooks share one trampoline allocated once at load.
