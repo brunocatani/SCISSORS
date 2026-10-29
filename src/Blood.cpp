@@ -62,13 +62,13 @@ namespace redux::blood {
         };
 
         enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): four 2x2
+        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): two 2x2
         // wound atlases (a random quarter each) and the single-texture families
         // of BloodArtCatalogue.h (No Subtextures, sub-texture 0xFF). Directional
         // art has its motion toward the top of the image.
         constexpr char kPlugin[]="SCISSORS_Redux.esp";
-        enum class Atlas : std::uint8_t {Bullet,Slash,Puncture,Blunt,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x810,0x811,0x812,0x813};
+        enum class Atlas : std::uint8_t {Slash,Blunt,Count};
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x811,0x813};
         using art::Family;
         // Written once on the main thread at game data ready, before any hit;
         // read-only afterwards. Hits use the art only once artBound is set.
@@ -236,7 +236,7 @@ namespace redux::blood {
                 if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,choice,(m.across-1.0f)/5.0f);}
                 else{choice=atlas(Atlas::Slash,random);side=lerp({24.0f,40.0f},(m.across-1.0f)/4.0f);open=true;}
                 break;
-            case Kind::Stab:choice=atlas(Atlas::Puncture,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/3.0f);open=true;break;
+            case Kind::Stab:choice=single(Family::NpcStab,random);side=skinSide(Family::NpcStab,choice,(m.closing-1.0f)/3.0f);open=true;break;
             case Kind::Blunt:
                 // A heavy blow splits the skin; a lighter one bruises and bleeds.
                 if(m.closing>=3.5f){choice=single(Family::NpcLaceration,random);side=skinSide(Family::NpcLaceration,choice,(m.closing-3.5f)/4.0f);open=true;}

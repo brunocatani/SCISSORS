@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace redux::blood::art {
-    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcExit,NpcLaceration,NpcGraze,NpcBloodRun,NpcFistBruise,NpcFineSpatter,Count};
+    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcExit,NpcLaceration,NpcGraze,NpcBloodRun,NpcFistBruise,NpcFineSpatter,NpcStab,Count};
     enum class Motion : std::uint8_t {None,Up,Down};
     // Records first..first+variants-1 in SCISSORS_Redux.esp, with canvas
     // ratios kVariants[firstVariant..]. Visible sizes are the family's mark
@@ -13,7 +13,7 @@ namespace redux::blood::art {
         float visibleWidth[2],visibleHeight[2];};
     // A decal spanning a variant's whole canvas is visible * canvasPerVisible.
     struct VariantInfo {float canvasPerVisibleWidth,canvasPerVisibleHeight;};
-    inline constexpr std::array<FamilyInfo,14> kFamilies{{
+    inline constexpr std::array<FamilyInfo,15> kFamilies{{
         {0x900,12,0,Motion::None,{0.7f,2.1f},{0.7f,2.1f}}, // RoundDrop
         {0x910,12,12,Motion::Up,{0.7f,2.1f},{1.4f,5.6f}}, // TailedDrop
         {0x920,8,24,Motion::Up,{0.21f,0.7f},{2.1f,10.5f}}, // GrazingStreak
@@ -28,8 +28,9 @@ namespace redux::blood::art {
         {0x9B0,8,96,Motion::Down,{0.21f,2.1f},{3.5f,17.5f}}, // NpcBloodRun
         {0x9C0,8,104,Motion::None,{2.1f,5.6f},{2.1f,5.6f}}, // NpcFistBruise
         {0x9D0,8,112,Motion::Up,{3.5f,14.0f},{3.5f,14.0f}}, // NpcFineSpatter
+        {0x9E0,5,120,Motion::Up,{1.0f,2.0f},{3.0f,5.0f}}, // NpcStab
     }};
-    inline constexpr std::array<VariantInfo,120> kVariants{{
+    inline constexpr std::array<VariantInfo,125> kVariants{{
         {2.7826f,2.7826f}, // ReduxBloodRoundDrop01
         {1.5515f,1.5515f}, // ReduxBloodRoundDrop02
         {1.8156f,1.8156f}, // ReduxBloodRoundDrop03
@@ -150,5 +151,10 @@ namespace redux::blood::art {
         {6.6515f,6.8571f}, // ReduxBloodNpcFineSpatter06
         {6.8403f,6.8571f}, // ReduxBloodNpcFineSpatter07
         {6.8571f,6.4917f}, // ReduxBloodNpcFineSpatter08
+        {24.0000f,7.3713f}, // ReduxBloodNpcStab01
+        {20.6751f,8.0000f}, // ReduxBloodNpcStab02
+        {22.0266f,8.0000f}, // ReduxBloodNpcStab03
+        {24.0000f,7.3981f}, // ReduxBloodNpcStab04
+        {14.3853f,8.0000f}, // ReduxBloodNpcStab05
     }};
 }

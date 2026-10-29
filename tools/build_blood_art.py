@@ -4,10 +4,12 @@ Usage: python tools/build_blood_art.py <library catalogue.json> [<library catalo
 (needs Pillow, and DirectXTex texconv on PATH or in the TEXCONV environment variable)
 
 Each library's marks become variants of the same families, in argument order.
-Two catalogue layouts are read: the Codex expansion (an object with "entries",
-"canvas_projection_gu" and "intended_size_gu") and the Qwen batch (a list with
+Three catalogue layouts are read: the Codex expansion (an object with "entries",
+"canvas_projection_gu" and "intended_size_gu"), the Qwen batch (a list with
 "projection_width_gu"/"projection_height_gu", "resulting_visible_*_gu" and its
-own family names). Textures are found under Data/Textures beside the catalogue.
+own family names) and the NPC wound library (an object with "entries" whose
+singles give "dimensions_game_units"; their visible size is measured from the
+diffuse alpha). Textures are found under Data/Textures beside the catalogue.
 Writes:
   data/Textures/SCISSORS_Redux/Blood/<family>_<nn>_<d|n|s>.dds
   data/plugin/SCISSORS_Redux/TextureSets/ReduxBlood*.yaml (one TXST per variant,
@@ -31,13 +33,23 @@ FAMILIES = [
     "round_drop", "tailed_drop", "grazing_streak", "directional_cluster", "castoff_trail",
     "drip_head", "drip_segment", "blood_smear",
     "npc_exit", "npc_laceration", "npc_graze", "npc_blood_run", "npc_fist_bruise", "npc_fine_spatter",
+    "npc_stab",
 ]
 # The Qwen batch's names for the same marks.
 ALIASES = {
     "directional_spatter": "directional_cluster", "drip_trail": "drip_segment", "smear": "blood_smear",
     "bullet_exit": "npc_exit", "laceration": "npc_laceration", "graze": "npc_graze",
     "blood_run_skin": "npc_blood_run", "fist_bruise": "npc_fist_bruise", "skin_fine_spatter": "npc_fine_spatter",
+    "stab": "npc_stab", "stab_wound": "npc_stab",
 }
+# Marks a family borrows by (library family, variant), besides its own: a stab
+# is a short slit, so it takes Qwen's clean lacerations and the one slit among
+# the wound library's punctures (its others are impact bursts, as are its
+# bullets; review of 29 Oct 2026).
+BORROWED = {"npc_stab": {("laceration", 1), ("laceration", 2), ("laceration", 3), ("laceration", 4), ("puncture", 1)}}
+# Visible ranges of families whose marks come from different kinds of art: a
+# stab slit is about a knife blade wide (Fallout4.esm knife blade 2.5 units).
+VISIBLE = {"npc_stab": {"width": [1.0, 2.0], "height": [3.0, 5.0]}}
 FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
 # Skinned decals are cubes: the engine reads one size for the texture square
 # and the projection depth (geometry decal constructor 14071EA10), and a hit
@@ -66,23 +78,39 @@ def pascal(name):
     return "".join(part.capitalize() for part in name.split("_"))
 
 
+def measured(diffuse, canvas):
+    """Visible extent of a mark: the canvas scaled by its alpha bounding box."""
+    image = Image.open(diffuse)
+    box = image.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+    fraction = ((box[2] - box[0]) / image.width, (box[3] - box[1]) / image.height)
+    return {"width": [v * fraction[0] for v in canvas["width"]], "height": [v * fraction[1] for v in canvas["height"]]}
+
+
 def marks(path):
-    """(family, textures root, mark) for one library, in one layout."""
+    """(families, textures root, mark) for one library, in one layout."""
     path = pathlib.Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
     root = path.parent / "Data" / "Textures"
     for entry in (data["entries"] if isinstance(data, dict) else data):
-        family = ALIASES.get(entry["family"], entry["family"])
-        if family not in FAMILIES:
+        if entry.get("layout", "single") != "single":
+            continue
+        raw = entry["family"]
+        variant = entry["variant"] if "variant" in entry else int(entry["id"].rsplit("_", 1)[1])
+        families = [f for f in [ALIASES.get(raw, raw)] if f in FAMILIES]
+        families += [f for f, picks in BORROWED.items() if (raw, variant) in picks]
+        if not families:
             continue
         if "canvas_projection_gu" in entry:
-            canvas, visible, motion = entry["canvas_projection_gu"], entry["intended_size_gu"], entry["motion_direction"]
-        else:
+            canvas, visible, motion = entry["canvas_projection_gu"], entry["intended_size_gu"], MOTION[entry["motion_direction"]]
+        elif "projection_width_gu" in entry:
             canvas = {"width": entry["projection_width_gu"], "height": entry["projection_height_gu"]}
             visible = {"width": entry["resulting_visible_width_gu"], "height": entry["resulting_visible_height_gu"]}
-            motion = entry["direction"]
-        yield family, root, {"variant": entry["variant"], "textures": entry["textures"], "canvas": canvas,
-                             "visible": visible, "motion": MOTION[motion]}
+            motion = MOTION[entry["direction"]]
+        else:
+            canvas = {axis: entry["dimensions_game_units"][axis] for axis in ("width", "height")}
+            visible, motion = measured(root / entry["textures"]["d"], canvas), "None"
+        yield families, root, {"variant": variant, "textures": entry["textures"], "canvas": canvas,
+                               "visible": visible, "motion": motion}
 
 
 def pad(source, target, factor, work):
@@ -105,8 +133,9 @@ def main():
     repo = pathlib.Path(__file__).resolve().parent.parent
     grouped = {family: [] for family in FAMILIES}
     for library in sys.argv[1:]:
-        for family, root, mark in sorted(marks(library), key=lambda m: (m[0], m[2]["variant"])):
-            grouped[family].append((root, mark))
+        for families, root, mark in sorted(marks(library), key=lambda m: (m[0], m[2]["variant"])):
+            for family in families:
+                grouped[family].append((root, mark))
     textures = repo / "data" / "Textures" / "SCISSORS_Redux" / "Blood"
     records = repo / "data" / "plugin" / "SCISSORS_Redux" / "TextureSets"
     for old in textures.glob("*.dds"):
@@ -126,7 +155,7 @@ def main():
         if len(motions) != 1:
             raise SystemExit(f"{family}: libraries disagree on motion {motions}")
         first = FIRST_FORM + 0x10 * index
-        placed = group[0][1]["visible"]  # the family's visible range (the first library's)
+        placed = VISIBLE.get(family, group[0][1]["visible"])  # the family's visible range (else the first library's)
         for offset, (root, mark) in enumerate(group):
             stem = f"{family}_{offset + 1:02d}"
             canvas, visible = mark["canvas"], mark["visible"]
@@ -160,7 +189,7 @@ def main():
                 "  Color: '#00FFFFFF'\n",
                 encoding="utf-8")
             variants.append((canvas["width"][0] / visible["width"][0], canvas["height"][0] / visible["height"][0], editor))
-        visible = group[0][1]["visible"]
+        visible = placed
         families.append((pascal(family), first, len(group), len(variants) - len(group), motions.pop(),
                          visible["width"], visible["height"]))
 
