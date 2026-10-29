@@ -5,6 +5,7 @@
 #include "ActorEffects.h"
 #include "PhysicalMelee.h"
 #include "NativeMeleeBridge.h"
+#include "TestTargets.h"
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
@@ -47,6 +48,7 @@ namespace redux {
             telemetry::sync(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
+            test_targets::enable(_services.settings.invincibleNpcs);
             blood::update(_services,frame);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
@@ -159,7 +161,7 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);
+                native_melee::enable(false);blood::enable(false);test_targets::enable(false);
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
                 _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;
@@ -199,10 +201,12 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(documents.empty()||!redux::configuration().initialize(documents/"Mods_Config/SCISSORS_Redux"))return false;
         // One trampoline for every call-site hook: a second allocation would
         // release the first while its hooks still jump through it.
-        F4SE::AllocTrampoline(256);
+        F4SE::AllocTrampoline(512);
         if(!redux::native_melee::install())return false;
         // Blood is optional: a failed preflight leaves vanilla blood in place.
         if(redux::decals::install())(void)redux::blood::install();
+        // Optional developer test mode; a failed preflight leaves hits native.
+        (void)redux::test_targets::install();
         redux::runtime().initialize();
         if(!messages||!messages->RegisterListener(&redux::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;

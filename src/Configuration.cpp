@@ -167,7 +167,7 @@ namespace redux {
         }
     };
     Settings Settings::fromBits(std::uint32_t bits) noexcept {
-        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32),bool(bits&64),bool(bits&128),bool(bits&256)};
+        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32),bool(bits&64),bool(bits&128),bool(bits&256),bool(bits&512)};
     }
     Configuration::Configuration()=default;
     Configuration::~Configuration()=default;
