@@ -1,0 +1,17 @@
+FormKey: 000810:SCISSORS_Redux.esp
+EditorID: ReduxWoundBullet
+Diffuse: SCISSORS_Redux/Wounds/bullet_d.dds
+NormalOrGloss: SCISSORS_Redux/Wounds/bullet_n.dds
+SmoothSpec: SCISSORS_Redux/Wounds/bullet_s.dds
+Decal:
+  MinWidth: 16
+  MaxWidth: 24
+  MinHeight: 16
+  MaxHeight: 24
+  Depth: 38
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags: []
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -60,15 +60,15 @@ namespace redux::blood {
         };
 
         enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        // Wound texture sets in SCISSORS_Redux.esp: four variants per family,
-        // whole textures, long axis vertical (data/plugin/SCISSORS_Redux).
+        // Wound texture sets in SCISSORS_Redux.esp: one 2x2 atlas per family,
+        // four variants, long axis vertical (data/plugin/SCISSORS_Redux). The
+        // decal paths sample one quarter; whole textures render blurred.
         constexpr char kPlugin[]="SCISSORS_Redux.esp";
         enum class Family : std::uint8_t {Bullet,Slash,Puncture,Blunt,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Family::Count)> kFirstVariant{0x800,0x804,0x808,0x80C};
-        constexpr std::size_t kVariants=4;
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Family::Count)> kAtlas{0x810,0x811,0x812,0x813};
         // Written once on the main thread at game data ready, before any hit;
         // read-only afterwards.
-        std::array<std::array<RE::BGSTextureSet*,kVariants>,static_cast<std::size_t>(Family::Count)> woundSets{};
+        std::array<RE::BGSTextureSet*,static_cast<std::size_t>(Family::Count)> woundSets{};
         std::atomic<bool> woundArt{};
         Family family(Kind kind) {
             switch(kind){case Kind::Slash:return Family::Slash;case Kind::Stab:return Family::Puncture;case Kind::Bullet:return Family::Bullet;default:return Family::Blunt;}
@@ -85,6 +85,8 @@ namespace redux::blood {
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
+        // Placed wounds per Kind (Slash, Stab, Blunt, Punch, Bullet).
+        std::array<std::atomic<std::uint64_t>,5> kinds{};
 
         struct Motion {float speed,closing,across;Vec direction,tangent;};
         Motion motion(const Hit& hit) {
@@ -114,24 +116,26 @@ namespace redux::blood {
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             static thread_local Random random{0x2545F491u};
-            auto* set=woundArt.load(std::memory_order_acquire)?
-                woundSets[static_cast<std::size_t>(family(hit.kind))][static_cast<std::size_t>(random.next()*kVariants)%kVariants]:nullptr;
+            auto* set=woundArt.load(std::memory_order_acquire)?woundSets[static_cast<std::size_t>(family(hit.kind))]:nullptr;
             if(!skin||!cell||!set){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const auto m=motion(hit);
             decals::Placement p{};
             p.position=hit.point;p.into=mul(hit.outward,-1.0f);p.along=m.tangent;
+            // Whole-texture sizes within each record's authored height range
+            // (the marks fill 20-75% of their textures), scaled by the stroke.
+            const auto range=[](float minimum,float maximum,float t){return minimum+(maximum-minimum)*std::clamp(t,0.0f,1.0f);};
             switch(hit.kind) {
-            case Kind::Slash:p.length=std::clamp(8.0f+m.across*5.0f,10.0f,30.0f);break;
-            case Kind::Stab:p.length=9.0f;break;
-            case Kind::Blunt:p.length=std::clamp(8.0f+m.closing*2.5f,9.0f,18.0f);break;
-            case Kind::Punch:p.length=10.0f;break;
-            default:p.length=10.0f;break; // the entry hole fills about a third of its texture
+            case Kind::Slash:p.length=range(24.0f,40.0f,(m.across-1.0f)/4.0f);break;
+            case Kind::Stab:p.length=range(12.0f,20.0f,(m.closing-1.0f)/3.0f);break;
+            case Kind::Blunt:p.length=range(16.0f,28.0f,(m.closing-1.0f)/4.0f);break;
+            case Kind::Punch:p.length=range(12.0f,18.0f,(m.closing-1.5f)/3.0f);break;
+            default:p.length=range(16.0f,24.0f,random.next());break;
             }
             // Shallow projection: deep enough for skin curvature, too shallow to
             // print through to the far side of a limb.
             p.width=p.length;p.depth=8.0f;
-            // The wound records' decal data: whole textures, no blend flags.
-            p.textures=set;p.subTexture=0xFF;p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
+            // The wound records' decal data: no blend flags; a random variant.
+            p.textures=set;p.subTexture=random.quarter();p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
             p.skin=skin;p.cell=cell;
             // Every skin partition: the engine's limb bit (DED720 + 1, as DF56F0
             // builds it) leaves head hits undecaled; the projection box keeps
@@ -139,7 +143,9 @@ namespace redux::blood {
             p.bodyParts=0xFFFFFFFEu;
             // Cuts and punctures lie along the stroke; round wounds keep the engine's spin.
             p.oriented=hit.kind==Kind::Slash||hit.kind==Kind::Stab;
-            if(decals::place(p))wounds.fetch_add(1,std::memory_order_relaxed);else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(decals::place(p)) {
+                wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.kind)].fetch_add(1,std::memory_order_relaxed);
+            }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
@@ -302,9 +308,10 @@ namespace redux::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0);
             if(!h&&!spawned&&!placed&&!rw&&!f)return;
-            spdlog::info("BLOOD hits={} wounds={} refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+            const auto k=[](std::size_t i){return kinds[i].exchange(0);};
+            spdlog::info("BLOOD hits={} wounds={} (slash={} stab={} blunt={} punch={} bullet={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                 "vanillaHandler={:.1f}us woundPlacement={:.1f}us update={:.1f}us/frame",
-                h,w,rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
+                h,w,k(0),k(1),k(2),k(3),k(4),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
                 updates?updateTotal/static_cast<double>(updates):0.0);
             spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=0;updates=0;
         }
@@ -346,12 +353,12 @@ namespace redux::blood {
         try {
             auto* data=RE::TESDataHandler::GetSingleton();
             bool complete=data&&data->LookupModByName(kPlugin);
-            for(std::size_t f=0;complete&&f<woundSets.size();++f)for(std::size_t v=0;v<kVariants;++v) {
-                woundSets[f][v]=data->LookupForm<RE::BGSTextureSet>(kFirstVariant[f]+static_cast<std::uint32_t>(v),kPlugin);
-                complete=complete&&woundSets[f][v];
+            for(std::size_t f=0;complete&&f<woundSets.size();++f) {
+                woundSets[f]=data->LookupForm<RE::BGSTextureSet>(kAtlas[f],kPlugin);
+                complete=complete&&woundSets[f];
             }
             woundArt.store(complete,std::memory_order_release);
-            if(complete)spdlog::info("Wound decals bound: {} families x {} variants from {}",woundSets.size(),kVariants,kPlugin);
+            if(complete)spdlog::info("Wound decals bound: {} atlases from {}",woundSets.size(),kPlugin);
             else spdlog::error("{} is not active or incomplete; wounds disabled (spatter continues)",kPlugin);
         }catch(...){woundArt.store(false,std::memory_order_release);}
     }

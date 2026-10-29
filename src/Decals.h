@@ -19,7 +19,9 @@ namespace redux::decals {
         RE::NiPoint3 along{};
         float length{}, width{}, depth{}; // length along `along`; skinned decals are square (length)
         RE::BGSTextureSet* textures{};
-        std::uint8_t subTexture{0xFF}; // 0..3 for a 2x2 atlas, 0xFF for a whole texture
+        // Quarter of a 2x2 atlas, 0..3; 0xFF for a record flagged No
+        // Subtextures (as the vanilla handler sets it).
+        std::uint8_t subTexture{};
         float colour[3]{1.0f,1.0f,1.0f};
         bool alphaBlend{true}, alphaTest{}, parallax{}, multiplicative{};
         float shininess{}, parallaxScale{};

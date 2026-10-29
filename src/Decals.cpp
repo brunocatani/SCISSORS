@@ -80,10 +80,12 @@ namespace redux::decals {
                 if(!unit(cross(helper,into),along))return false;
             }
             Record record;construct(&record);
-            // Rows as 141D13BC0 builds them for the vanilla impacts: row 2 is the
-            // projection axis (into the surface) and cross(row0,row1) = -row2.
-            // Row 1 is the texture's vertical axis.
-            record.vector(0x00,cross(into,along));record.vector(0x10,along);record.vector(0x20,into);
+            // Row 2 is the projection axis (into the surface), row 0 the texture's
+            // horizontal and row 1 = cross(row0,row2) its vertical, here -along.
+            // The sign matters: the same frame with rows 0 and 1 negated (row 1 =
+            // +along) leaves skinned decals invisible (bench, 29 Oct 2026).
+            const RE::NiPoint3 across=cross(along,into);
+            record.vector(0x00,across);record.vector(0x10,cross(across,into));record.vector(0x20,into);
             record.vector(0x30,p.position);record.vector(0x40,into);
             record.set(0x78,p.textures);
             // Width spans row 0, length row 1; a skinned decal scales by +0x8C alone.
