@@ -20,7 +20,7 @@ namespace redux {
             std::uintptr_t world{};
             std::uint64_t generation{},frame{},time{};
             RE::NiPoint3 point{},normal{},velocity{};
-            float speed{};
+            float speed{},closing{}; // m/s; closing is NaN without a contact normal.
             telemetry::Surface surface{};
             std::uint32_t layer{};
             bool rejected{}; // Recorded only for telemetry; never strikes.
@@ -32,7 +32,7 @@ namespace redux {
             std::uint64_t time{},generation{};
             std::uint32_t weapon{};
             RE::NiPoint3 localPoint{},localNormal{},velocity{};
-            float speed{};
+            float speed{},closing{};
             std::uint32_t body{},layer{};
             telemetry::Surface surface{};
         };

@@ -6,6 +6,7 @@
 #include <RE/NetImmerse/NiNode.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
 #include <chrono>
+#include <limits>
 #include <spdlog/spdlog.h>
 
 namespace redux {
@@ -102,8 +103,11 @@ namespace redux {
             (requested.y-previous.y-_hmdDelta.y)/_delta,(requested.z-previous.z-_hmdDelta.z)/_delta};
         if(!physics_math::isFinitePoint(velocity))return;
         const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
-        if(blade::dot(normal,velocity)>0)normal={-normal.x,-normal.y,-normal.z};
-        Contact sample{target.identity,world,_generation,frame,now(),point,normal,velocity,speed,surface,layer,rejected,reason};
+        // ROCK orients the normal from the target toward the striker; its sign
+        // is what separates a stroke into the body from a withdrawal.
+        RE::NiPoint3 unit{};
+        const float closing=blade::normalized(normal,unit)?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
+        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,rejected,reason};
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
         if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
         _queueBusy.clear(std::memory_order_release);
@@ -150,7 +154,7 @@ namespace redux {
     void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
         // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
-        const float minimumSpeed=_striker==Striker::Hand?physical_melee::kMinimumHandSpeedMeters:physical_melee::kMinimumSpeedMeters;
+        const float minimumClosing=_striker==Striker::Hand?physical_melee::kMinimumHandClosingSpeedMeters:physical_melee::kMinimumClosingSpeedMeters;
         using Outcome=telemetry::Outcome;
         for(std::size_t i=0;i<count;++i) {
             const auto& contact=_contacts[i];
@@ -182,7 +186,8 @@ namespace redux {
             if(native_melee::isWeaponContact(actor.get(),node)) {
                 _weaponClashes.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
             }
-            const bool qualified=physical_melee::accepts({true,true,true,true,contact.speed,currentTime-contact.time,minimumSpeed});
+            if(!std::isfinite(contact.closing)){emit(frameIndex,contact,Outcome::NoNormal,actor->GetFormID(),bone);continue;}
+            const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,minimumClosing});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
             if(!_episodes.visit(actor->GetFormID(),frameIndex,qualified)) {
                 emit(frameIndex,contact,qualified?Outcome::Latched:Outcome::Slow,actor->GetFormID(),bone);continue;
@@ -193,7 +198,8 @@ namespace redux {
             emit(frameIndex,contact,Outcome::Struck,actor->GetFormID(),bone);
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
-                math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.body.body,contact.layer,contact.surface};
+                math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.closing,contact.body.body,contact.layer,
+                contact.surface};
         }
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
@@ -258,7 +264,8 @@ namespace redux {
             // Keep it alive only for this synchronous dispatch and its log.
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
-                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand};
+                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
+                physical_melee::damageScale(pending.closing)};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
@@ -279,9 +286,10 @@ namespace redux {
                 _hitMarkers[_nextHitMarker]={pending,currentTime,frame.sample.worldGeneration,frame.sample.skeletonGeneration,frame.sample.providerGeneration};
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
-            spdlog::info("PHYSICAL_MELEE contact strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f})",
+            spdlog::info("PHYSICAL_MELEE contact strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
                 label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),
-                std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z);
+                std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z,
+                pending.closing,strike.damageScale,damage.weapon,damage.limb);
         }
         _pendingCount=0;
         drawHits(api,frame,currentTime);

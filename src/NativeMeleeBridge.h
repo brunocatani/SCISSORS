@@ -17,11 +17,13 @@ namespace redux::native_melee {
         std::uint32_t weaponForm{};
         std::uint32_t weaponSlot{}; // ROCK weapon slot: 0 primary (right), 1 secondary (left)
         bool unarmed{}; // A free hand: the race's unarmed weapon, not an equipped one.
+        float damageScale{1}; // physical_melee::damageScale of the stroke's closing speed.
     };
     bool install();
     void enable(bool);
-    // Damage the native HitData held when the impact builder ran: before the
-    // target's resistances, after weapon, perk and limb scaling.
+    // Damage the native HitData held when the impact builder ran, after the
+    // stroke's damage scale: before the target's resistances, after weapon,
+    // perk and limb scaling.
     struct Damage { float weapon{}, limb{}; };
     bool apply(const Strike&, Damage* damage = nullptr);
     bool isWeaponContact(RE::Actor*,RE::NiAVObject*);

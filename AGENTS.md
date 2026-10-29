@@ -22,5 +22,6 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 
 - Strikers are each ROCK weapon slot and each hand that holds no weapon grip (ROCK Hands roles). Profiled blades strike only with the blade surface; every other weapon strikes with its whole body (a gun as a native bash); a free hand strikes with palm or fingers as the race's unarmed weapon. Automatic melee and thrown weapons stay native.
 - Redux owns admission, striking-surface and motion qualification, contact episodes, actor and limb mapping, NPC weapon-clash exclusion, and the native actor-hit and impact-builder call-site hooks. ROCK owns only the contact publications, including the manifold normal (NativeInteraction `Contact` and `HandContact`).
+- Motion qualification and damage scale use closing speed along ROCK's oriented contact normal (-velocity.normal), never total speed, which admits grazes and withdrawals. The scale multiplies HitData health and physical damage in the impact-builder hook, where the engine applies an attack's own multiplier.
 - `bPhysicalMelee` is developer-only with compiled default false.
 - Never treat a raw proximity selection as physical contact or apply damage inside physics callbacks. Core dispatch revalidates copied identities and holds the node only during the native call, because native damage can dismember it.

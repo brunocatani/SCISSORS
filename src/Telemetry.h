@@ -19,14 +19,16 @@
  * any thread, so physics callbacks can skip work while the ring is closed.
  */
 namespace redux::telemetry {
-    inline constexpr std::uint32_t kSchemaVersion = 1;
+    // 2: the contact normal keeps ROCK's orientation (target toward striker),
+    // so -velocity.normal is the closing speed admission uses; NoNormal added.
+    inline constexpr std::uint32_t kSchemaVersion = 2;
 
     enum class Event : std::uint16_t { Contact = 1, Strike = 2, BladeEnter = 3, BladeRelease = 4 };
     enum class Striker : std::uint8_t { Weapon = 0, Hand = 1 };
     // What happened to one contact. Struck = it opened a strike (a Strike event follows).
     enum class Outcome : std::uint8_t {
         Struck = 0,
-        Slow = 1,        // below the striker's minimum tracked speed
+        Slow = 1,        // closing speed below the striker's minimum (sliding, withdrawing or too slow)
         Latched = 2,     // this actor was already struck in the current contact episode
         OffSurface = 3,  // a blade's guard or handle, not its edge
         Forearm = 4,     // a hand's forearm only blocks
@@ -34,6 +36,7 @@ namespace redux::telemetry {
         Unresolved = 6,  // no live actor, limb node or body identity
         Stale = 7,       // the contact outlived its world, weapon generation or age
         Overflow = 8,    // the strike queue was full
+        NoNormal = 9,    // the manifold had no usable normal, so no closing speed
     };
     enum class Surface : std::uint8_t { None = 0, Blade = 1, Body = 2, Palm = 10, Finger = 11, Forearm = 12 };
 
@@ -56,7 +59,8 @@ namespace redux::telemetry {
         float velocity[3]{};
         float speed{};
         // Strike: weapon and limb damage in the HitData when the native impact
-        // builder ran (before the target's resistances). BladeEnter: maximum depth (game units).
+        // builder ran, after the stroke's damage scale (before the target's
+        // resistances). BladeEnter: maximum depth (game units).
         float value[2]{};
         char label[24]{}; // Contact/Strike: limb node name. BladeRelease: reason.
     };

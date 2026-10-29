@@ -15,21 +15,39 @@ namespace redux::physical_melee {
         return false;
     }
     // Motion qualifies a stroke; it never substitutes for a current manifold.
-    // A hand must move faster than a weapon: gentle touches and pushes are
-    // not punches.
-    inline constexpr float kMinimumSpeedMeters=1.0f;
-    inline constexpr float kMinimumHandSpeedMeters=2.0f;
+    // The motion that counts is the closing speed: the striker's tracked
+    // velocity into the struck surface along the contact normal (-v.n, n from
+    // the target toward the striker). Total speed let a weapon sliding along a
+    // body, or pulled out of it, strike: replays of the user's melee captures
+    // (29 Oct 2026) had admitted contacts at 82-86 degrees to the surface
+    // closing at 0.06-0.31 m/s, while every deliberate swing closed at
+    // 0.93 m/s or more (median 2.2). A hand must close faster than a weapon:
+    // pushes and touches are not punches.
+    inline constexpr float kMinimumClosingSpeedMeters=0.8f;
+    inline constexpr float kMinimumHandClosingSpeedMeters=1.5f;
     inline constexpr std::uint64_t kMaximumContactAgeMs=100;
     struct Admission {
         bool contact{},strikingSurface{},identityCurrent{},worldCurrent{};
-        float speedMeters{};
+        float closingSpeedMeters{};
         std::uint64_t ageMs{};
-        float minimumSpeedMeters{kMinimumSpeedMeters};
+        float minimumClosingSpeedMeters{kMinimumClosingSpeedMeters};
     };
     inline bool accepts(const Admission& a) {
         return a.contact&&a.strikingSurface&&a.identityCurrent&&a.worldCurrent&&
-            a.ageMs<=kMaximumContactAgeMs&&std::isfinite(a.speedMeters)&&
-            a.speedMeters>=a.minimumSpeedMeters;
+            a.ageMs<=kMaximumContactAgeMs&&std::isfinite(a.closingSpeedMeters)&&
+            a.closingSpeedMeters>=a.minimumClosingSpeedMeters;
+    }
+    // The native damage multiplier of a stroke, applied where the engine
+    // applies an attack's own damage multiplier (HitData health and physical
+    // damage before resistances, perks and criticals). Full native damage at
+    // the closing speed of a firm deliberate swing; a tap at the admission
+    // floor does about a third, a hard swing up to half again.
+    inline constexpr float kFullDamageClosingSpeedMeters=2.5f;
+    inline constexpr float kMaximumDamageScale=1.5f;
+    inline float damageScale(float closingSpeedMeters) {
+        if(!std::isfinite(closingSpeedMeters)||closingSpeedMeters<=0)return 0;
+        const float scale=closingSpeedMeters/kFullDamageClosingSpeedMeters;
+        return scale<kMaximumDamageScale?scale:kMaximumDamageScale;
     }
     // Latch the actor, not each bone. Compound/duplicate callbacks cannot turn
     // a single continuous contact into repeated health or limb damage.

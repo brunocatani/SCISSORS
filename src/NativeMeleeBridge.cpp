@@ -10,6 +10,7 @@
 #include <RE/NetImmerse/NiNode.h>
 #include <Windows.h>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <spdlog/spdlog.h>
 
@@ -90,6 +91,10 @@ namespace redux::native_melee {
                 std::memcpy(&data->impactData.colObj,&collision,sizeof(collision));
                 if(previous)previous->DecRefCount();
             }
+            // The stroke's damage scale, where 1042950 applies the attack's own
+            // multiplier (attackData+0x18 onto +0x90 and +0x98 just before this
+            // call); every later stage reads these fields.
+            data->healthDamage*=strike.damageScale;data->physicalDamage*=strike.damageScale;
             data->damageLimb=static_cast<RE::BGSBodyPartDefs::LIMB_ENUM>(context->part->data.type);
             // Same limb formula/difficulty stage used at 141045942..141045979.
             // The surrounding native builder still handles block/resistance,
@@ -171,7 +176,7 @@ namespace redux::native_melee {
         auto* player=RE::PlayerCharacter::GetSingleton();
         if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
             strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
-            (!strike.unarmed&&strike.weaponSlot>1))return false;
+            (!strike.unarmed&&strike.weaponSlot>1)||!std::isfinite(strike.damageScale)||strike.damageScale<=0)return false;
         // Native equip index of the strike: the engine default for the primary,
         // 1 for the second weapon. E57EB0 passes it through E5F8B0/E50A40 to
         // E803D0, which matches it by value against each equipped item's
