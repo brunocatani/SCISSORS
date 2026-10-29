@@ -153,9 +153,15 @@ namespace redux::native_melee {
         const auto* form=RE::TESForm::GetFormByID(weaponForm);
         const auto* weapon=form?form->As<RE::TESObjectWEAP>():nullptr;
         if(!weapon)return Owner::Native;
-        const auto& data=weapon->weaponData;
-        if(weapon->IsThrownWeapon())return Owner::Native;
-        if((weapon->IsMeleeWeapon()||data.type==RE::WEAPON_TYPE::kHandToHand)&&data.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
+        // The weapon type is a value (+0x2CF, compared with 9 for guns in
+        // E57EB0 and 1042950). CommonLib's IsMeleeWeapon/IsThrownWeapon test it
+        // as a bit set and misclassify daggers and guns, so compare values.
+        using Type=RE::WEAPON_TYPE;
+        const auto type=weapon->weaponData.type.get();
+        if(type==Type::kGrenade||type==Type::kMine)return Owner::Native;
+        const bool melee=type==Type::kHandToHand||type==Type::kOneHandSword||type==Type::kOneHandDagger||type==Type::kOneHandAxe||
+            type==Type::kOneHandMace||type==Type::kTwoHandSword||type==Type::kTwoHandAxe;
+        if(melee&&weapon->weaponData.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
         return blade::family(weaponForm)!=blade::Family::None?Owner::Blade:Owner::Body;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
