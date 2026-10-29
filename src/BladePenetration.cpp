@@ -1,4 +1,5 @@
 #include "BladePenetration.h"
+#include "Telemetry.h"
 #include <RE/Bethesda/Actor.h>
 #include <RPS/Runtime/Shape.h>
 #include <RPS/Runtime/WorldAccess.h>
@@ -61,6 +62,12 @@ namespace redux {
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             if(!guard.active()||!api.havok.constraints.retire(guard,_slider))_slider={};
             spdlog::info("BLADE released: slot={} target={} reason={}",_slot,_contact.target.body,reason);
+            if(telemetry::active()) {
+                telemetry::Payload p{};p.event=telemetry::Event::BladeRelease;p.index=static_cast<std::uint8_t>(_slot);
+                p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.targetBody=_contact.target.body;p.value[0]=_depth;
+                std::snprintf(p.label,sizeof(p.label),"%s",reason);
+                telemetry::write(_frameIndex,p);
+            }
         }
         _depth=0;
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
@@ -73,6 +80,7 @@ namespace redux {
     void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output) {
         // Leaving penetration hands the weapon back to ROCK's own drive this frame.
         const auto abandon=[&](const char* reason){spdlog::warn("BLADE abandoned: slot={} {}",_slot,reason);release(api,reason);};
+        _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
         const bool active=_slider.valid();
         if(!api.settings.penetration||!api.settings.collision||!api.havok.ready()) {
             if(active){abandon("disabled");return;}
@@ -142,6 +150,13 @@ namespace redux {
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;
             _physicsFailed.store(false,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
             spdlog::info("BLADE entered: slot={} weapon={} target={} maximumDepth={}gu",_slot,_weapon,_contact.target.body,depth);
+            if(telemetry::active()) {
+                telemetry::Payload p{};p.event=telemetry::Event::BladeEnter;p.index=static_cast<std::uint8_t>(_slot);
+                p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.actorForm=reference->GetFormID();
+                p.targetBody=_contact.target.body;p.targetLayer=33;p.value[0]=depth;
+                for(int i=0;i<3;++i)p.point[i]=(&point.x)[i];
+                telemetry::write(_frameIndex,p);
+            }
         } else if(!target(api,targetBody)){abandon("target-lost");return;}
         const auto& targetPose=targetBody.world;
         const auto command=blade::guide(_blade,_entry,targetPose,requested,depth);

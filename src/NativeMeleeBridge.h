@@ -20,7 +20,10 @@ namespace redux::native_melee {
     };
     bool install();
     void enable(bool);
-    bool apply(const Strike&);
+    // Damage the native HitData held when the impact builder ran: before the
+    // target's resistances, after weapon, perk and limb scaling.
+    struct Damage { float weapon{}, limb{}; };
+    bool apply(const Strike&, Damage* damage = nullptr);
     bool isWeaponContact(RE::Actor*,RE::NiAVObject*);
     void report(); // Game thread only; consumes rate-limited atomic counters.
 }

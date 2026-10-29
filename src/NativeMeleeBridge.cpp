@@ -38,7 +38,7 @@ namespace redux::native_melee {
         // default unarmed form), and the HitData builder (1042950) reads the
         // weapon only from that instance. apply() checks the index is free.
         constexpr std::uint32_t kUnarmedEquipIndex=2;
-        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};};
+        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};float weapon{},limb{};};
         thread_local Context* current{};
         std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {
             Instance instance;equipped(actor,&instance,index);
@@ -96,6 +96,7 @@ namespace redux::native_melee {
             // weapon mods, perks, criticals and final health damage.
             data->targetedLimbDamage=difficulty(strike.target,
                 limbDamage(strike.target,context->part,data->physicalDamage,data->damageTypes));
+            context->weapon=data->physicalDamage;context->limb=data->targetedLimbDamage;
             context->applied=true;
         }
         struct CallSite {std::uintptr_t rva,target;std::array<std::uint8_t,5> before{};};
@@ -166,7 +167,7 @@ namespace redux::native_melee {
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
-    bool apply(const Strike& strike) {
+    bool apply(const Strike& strike,Damage* damage) {
         auto* player=RE::PlayerCharacter::GetSingleton();
         if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
             strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
@@ -186,6 +187,7 @@ namespace redux::native_melee {
         // This direct call bypasses only our admission gates. The native actor
         // hit path itself is intact, including hit events and strike effects.
         hit(player,strike.target,equipIndex,nullptr);
+        if(damage)*damage={context.weapon,context.limb};
         return context.applied;
     }
     void report() {

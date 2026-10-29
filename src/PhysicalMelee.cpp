@@ -82,8 +82,20 @@ namespace redux {
         _previousValid=sampleValid;
         _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=recoveryDistance;
     }
+    void PhysicalMelee::emit(std::uint64_t frameIndex,const Contact& contact,telemetry::Outcome outcome,std::uint32_t actor,const char* bone) const {
+        if(!telemetry::active())return;
+        telemetry::Payload p{};
+        p.event=telemetry::Event::Contact;p.striker=_striker==Striker::Weapon?telemetry::Striker::Weapon:telemetry::Striker::Hand;
+        p.index=static_cast<std::uint8_t>(_index);p.outcome=outcome;p.surface=contact.surface;
+        p.weaponForm=_striker==Striker::Weapon?_form:0u;p.actorForm=actor;p.targetBody=contact.body.body;p.targetLayer=contact.layer;
+        const float perMeter=_gamePerMeter>0?_gamePerMeter:1;
+        for(int i=0;i<3;++i){p.point[i]=(&contact.point.x)[i];p.normal[i]=(&contact.normal.x)[i];p.velocity[i]=(&contact.velocity.x)[i]/perMeter;}
+        p.speed=contact.speed;
+        if(bone)std::snprintf(p.label,sizeof(p.label),"%s",bone);
+        telemetry::write(frameIndex,p);
+    }
     void PhysicalMelee::record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
-        RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest) {
+        RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,bool rejected,telemetry::Outcome reason) {
         const auto previous=math::localPointToWorld(_previousRequest,pointInRequest);
         const auto requested=math::localPointToWorld(_request,pointInRequest);
         const RE::NiPoint3 velocity{(requested.x-previous.x-_hmdDelta.x)/_delta,
@@ -91,7 +103,7 @@ namespace redux {
         if(!physics_math::isFinitePoint(velocity))return;
         const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
         if(blade::dot(normal,velocity)>0)normal={-normal.x,-normal.y,-normal.z};
-        Contact sample{target.identity,world,_generation,frame,now(),point,normal,velocity,speed};
+        Contact sample{target.identity,world,_generation,frame,now(),point,normal,velocity,speed,surface,layer,rejected,reason};
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
         if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
         _queueBusy.clear(std::memory_order_release);
@@ -112,52 +124,76 @@ namespace redux {
             constexpr float boundary=blade::kTipContactRadiusGame;
             if(local.x<_minimum.x-boundary||local.x>_maximum.x+boundary||local.y<_minimum.y-boundary||
                 local.y>_maximum.y+boundary||local.z<_minimum.z-boundary||local.z>_maximum.z+boundary) {
-                _outside.fetch_add(1,std::memory_order_relaxed);return;
+                _outside.fetch_add(1,std::memory_order_relaxed);
+                if(telemetry::active())record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,
+                    event.targetLayer,telemetry::Surface::Blade,true,telemetry::Outcome::OffSurface);
+                return;
             }
         }
-        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon);
+        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,event.targetLayer,
+            _surface==Surface::Blade?telemetry::Surface::Blade:telemetry::Surface::Body);
     }
     void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
         if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
             (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
         // Palm and fingers strike; the forearm only blocks.
-        if(event.part==ni::HandPart::Forearm){_outside.fetch_add(1,std::memory_order_relaxed);return;}
+        const bool forearm=event.part==ni::HandPart::Forearm;
+        if(forearm){_outside.fetch_add(1,std::memory_order_relaxed);if(!telemetry::active())return;}
         havok::BodySample body{};
         if(!api.read(event.target,body))return;
         const auto point=fromApi(event.pointWorld);
         if(!physics_math::isFinitePoint(point))return;
-        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point));
+        const auto surface=forearm?telemetry::Surface::Forearm:event.part==ni::HandPart::Palm?telemetry::Surface::Palm:telemetry::Surface::Finger;
+        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point),
+            event.targetLayer,surface,forearm,telemetry::Outcome::Forearm);
     }
     void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
         // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
         const float minimumSpeed=_striker==Striker::Hand?physical_melee::kMinimumHandSpeedMeters:physical_melee::kMinimumSpeedMeters;
+        using Outcome=telemetry::Outcome;
         for(std::size_t i=0;i<count;++i) {
             const auto& contact=_contacts[i];
-            if(contact.world!=_world||contact.generation!=_generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs)continue;
-            havok::BodySample live{};if(!api.read(contact.body.body,live)||live.identity!=contact.body)continue;
+            if(contact.world!=_world||contact.generation!=_generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs) {
+                emit(frameIndex,contact,Outcome::Stale,0,nullptr);continue;
+            }
+            havok::BodySample live{};
+            if(!api.read(contact.body.body,live)||live.identity!=contact.body){emit(frameIndex,contact,Outcome::Unresolved,0,nullptr);continue;}
             RE::ActorHandle handle{};ni::BodyIdentity source=contact.body;
             if((live.filter&0x7f)==ni::kPassiveObstacleLayer) {
-                if(!npcs.resolveSupplement(api,contact.body.body,handle,source))continue;
+                if(!npcs.resolveSupplement(api,contact.body.body,handle,source)){emit(frameIndex,contact,Outcome::Unresolved,0,nullptr);continue;}
             } else {
                 auto* ref=api.havok.reference(live);
-                if(!ref||ref->GetFormType()!=RE::ENUM_FORM_ID::kACHR)continue;
+                if(!ref||ref->GetFormType()!=RE::ENUM_FORM_ID::kACHR){emit(frameIndex,contact,Outcome::Unresolved,0,nullptr);continue;}
                 handle=static_cast<RE::Actor*>(ref);
             }
             auto actor=handle.get();auto* root=actor?actor->Get3D():nullptr;
-            if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDead(false)||actor->IsDeleted()||actor->IsDisabled()||!root)continue;
+            if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDead(false)||actor->IsDeleted()||actor->IsDisabled()||!root) {
+                emit(frameIndex,contact,Outcome::Unresolved,actor?actor->GetFormID():0u,nullptr);continue;
+            }
             auto* node=findNode(root,source.ownerNode);
-            if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=source.collisionObject||!physics_math::isFiniteTransform(node->world))continue;
+            if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=source.collisionObject||!physics_math::isFiniteTransform(node->world)) {
+                emit(frameIndex,contact,Outcome::Unresolved,actor->GetFormID(),nullptr);continue;
+            }
+            const auto* bone=node->name.c_str();
+            if(contact.rejected){emit(frameIndex,contact,contact.reason,actor->GetFormID(),bone);continue;}
             // A blocked weapon clash must not consume the actor's flesh-hit
             // latch: the striker can subsequently slide onto an actual limb.
-            if(native_melee::isWeaponContact(actor.get(),node)){_weaponClashes.fetch_add(1,std::memory_order_relaxed);continue;}
+            if(native_melee::isWeaponContact(actor.get(),node)) {
+                _weaponClashes.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
+            }
             const bool qualified=physical_melee::accepts({true,true,true,true,contact.speed,currentTime-contact.time,minimumSpeed});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
-            if(!_episodes.visit(actor->GetFormID(),frameIndex,qualified))continue;
-            if(_pendingCount==_pending.size()){_dropped.fetch_add(1,std::memory_order_relaxed);continue;}
+            if(!_episodes.visit(actor->GetFormID(),frameIndex,qualified)) {
+                emit(frameIndex,contact,qualified?Outcome::Latched:Outcome::Slow,actor->GetFormID(),bone);continue;
+            }
+            if(_pendingCount==_pending.size()) {
+                _dropped.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::Overflow,actor->GetFormID(),bone);continue;
+            }
+            emit(frameIndex,contact,Outcome::Struck,actor->GetFormID(),bone);
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
-                math::worldVectorToLocal(node->world,contact.normal),contact.velocity};
+                math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.body.body,contact.layer,contact.surface};
         }
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
@@ -226,7 +262,19 @@ namespace redux {
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
-            const bool submitted=native_melee::apply(strike);
+            native_melee::Damage damage{};
+            const bool submitted=native_melee::apply(strike,&damage);
+            if(telemetry::active()) {
+                telemetry::Payload p{};
+                p.event=telemetry::Event::Strike;p.striker=_striker==Striker::Weapon?telemetry::Striker::Weapon:telemetry::Striker::Hand;
+                p.index=static_cast<std::uint8_t>(_index);p.surface=pending.surface;p.submitted=submitted;
+                p.weaponForm=pending.weapon;p.actorForm=actor->GetFormID();p.targetBody=pending.body;p.targetLayer=pending.layer;
+                const float perMeter=_gamePerMeter>0?_gamePerMeter:1;
+                for(int axis=0;axis<3;++axis){p.point[axis]=(&strike.point.x)[axis];p.normal[axis]=(&strike.normal.x)[axis];p.velocity[axis]=(&pending.velocity.x)[axis]/perMeter;}
+                p.speed=pending.speed;p.value[0]=damage.weapon;p.value[1]=damage.limb;
+                std::snprintf(p.label,sizeof(p.label),"%s",node->name.c_str());
+                telemetry::write(frame.sample.frameIndex,p);
+            }
             if(submitted&&api.settings.master) {
                 _hitMarkers[_nextHitMarker]={pending,currentTime,frame.sample.worldGeneration,frame.sample.skeletonGeneration,frame.sample.providerGeneration};
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();

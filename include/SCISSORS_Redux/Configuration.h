@@ -18,6 +18,7 @@ namespace scissors::configuration {
         Supplements = 4,
         Labels = 5,
         PhysicalMelee = 6,
+        TestbenchTelemetry = 7,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -43,6 +44,8 @@ namespace scissors::configuration {
             "Adds NPC/bone/body labels and dimensions to selected shapes. Sphere radius, capsule radius/total length and AABB extents use game units."},
         Metadata{Setting::PhysicalMelee, Group::Developer, "bPhysicalMelee", false,
             "Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires npcDynamicCollisions. Applies live."},
+        Metadata{Setting::TestbenchTelemetry, Group::Developer, "bDebugTestbenchTelemetry", false,
+            "Publishes every melee contact, strike and blade entry into the test bench's shared-memory ring (Local\\RPS_Telemetry_SCISSORS_Redux) for recordings and replays. No gameplay effect. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

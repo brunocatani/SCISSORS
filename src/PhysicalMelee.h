@@ -2,6 +2,7 @@
 #include "Services.h"
 #include "NpcCollision.h"
 #include "PhysicalMeleePolicy.h"
+#include "Telemetry.h"
 #include <atomic>
 
 namespace redux {
@@ -20,6 +21,10 @@ namespace redux {
             std::uint64_t generation{},frame{},time{};
             RE::NiPoint3 point{},normal{},velocity{};
             float speed{};
+            telemetry::Surface surface{};
+            std::uint32_t layer{};
+            bool rejected{}; // Recorded only for telemetry; never strikes.
+            telemetry::Outcome reason{};
         };
         struct Pending {
             RE::ActorHandle actor{};
@@ -27,6 +32,9 @@ namespace redux {
             std::uint64_t time{},generation{};
             std::uint32_t weapon{};
             RE::NiPoint3 localPoint{},localNormal{},velocity{};
+            float speed{};
+            std::uint32_t body{},layer{};
+            telemetry::Surface surface{};
         };
         struct HitMarker {
             Pending contact{}; // Actor handle and identities only; no retained scene pointers.
@@ -57,7 +65,9 @@ namespace redux {
         Surface resolveSurface(Services&,const ni::WeaponFrame&);
         void track(bool valid,const RE::NiTransform& requested,const RE::NiPoint3& hmd,float delta,float gamePerMeter,float recoveryDistance);
         void record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
-            RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest);
+            RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,
+            bool rejected=false,telemetry::Outcome reason={});
+        void emit(std::uint64_t frameIndex,const Contact&,telemetry::Outcome,std::uint32_t actor,const char* bone) const;
         void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
         void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
     public:

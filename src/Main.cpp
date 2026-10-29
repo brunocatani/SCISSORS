@@ -5,6 +5,7 @@
 #include "ActorEffects.h"
 #include "PhysicalMelee.h"
 #include "NativeMeleeBridge.h"
+#include "Telemetry.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -41,6 +42,7 @@ namespace redux {
             // Only atomically published Redux settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
+            telemetry::sync(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);

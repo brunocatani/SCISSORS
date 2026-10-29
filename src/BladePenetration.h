@@ -23,7 +23,8 @@ namespace redux {
             void clear(){value={};}
         } _contacts;
         std::uint32_t _slot{};
-        std::uint64_t _generation{};
+        std::uint64_t _generation{},_frameIndex{};
+        std::uint32_t _form{};
         std::uint32_t _source{ni::kInvalidBody},_weapon{ni::kInvalidBody};
         RE::NiPoint3 _sourceTip{},_center{};
         blade::Blade _blade{};
