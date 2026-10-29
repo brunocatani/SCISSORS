@@ -1,0 +1,18 @@
+FormKey: 000A25:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcBoneGash06
+Diffuse: SCISSORS_Redux/Blood/npc_bone_gash_06_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_bone_gash_06_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_bone_gash_06_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 42
+  MinHeight: 24
+  MaxHeight: 42
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

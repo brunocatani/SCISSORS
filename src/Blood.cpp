@@ -82,7 +82,9 @@ namespace redux::blood {
 
         // One hit, copied on the hit thread for the game thread. Velocity is the
         // striker's (or projectile's) travel in game units per second.
-        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{};};
+        // heavy: a long or heavy edge (machete, sword, Shishkebab, axe) that
+        // chops where a knife only cuts.
+        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{};bool heavy{};};
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
@@ -120,6 +122,16 @@ namespace redux::blood {
             // Otherwise an edge drawn across the surface cuts; one driven into it punctures.
             const auto m=motion(hit);
             return m.across>=m.closing?Kind::Slash:Kind::Stab;
+        }
+        bool heavyEdge(const RE::HitData& data) {
+            const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
+            if(!weapon)return false;
+            using Type=RE::WEAPON_TYPE;
+            const auto type=weapon->weaponData.type.get();
+            const auto family=blade::family(weapon->GetFormID());
+            if(family==blade::Family::Knife||family==blade::Family::Switchblade||type==Type::kOneHandDagger)return false;
+            return family!=blade::Family::None||type==Type::kOneHandSword||type==Type::kTwoHandSword||
+                type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
         }
         Choice atlas(Atlas which,Random& random){return {atlases[static_cast<std::size_t>(which)],random.quarter()};}
         Choice single(Family family,Random& random) {
@@ -241,6 +253,9 @@ namespace redux::blood {
             switch(hit.kind) {
             case Kind::Slash:
                 if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,choice,(m.across-1.0f)/5.0f);}
+                // A heavy edge driven hard chops open, harder still to the bone.
+                else if(hit.heavy&&m.closing>=4.5f){choice=single(Family::NpcBoneGash,random);side=skinSide(Family::NpcBoneGash,choice,(m.closing-4.5f)/2.0f);open=true;}
+                else if(hit.heavy&&m.closing>=2.5f){choice=single(Family::NpcChop,random);side=skinSide(Family::NpcChop,choice,(m.closing-2.5f)/2.0f);open=true;}
                 else{choice=single(Family::NpcCut,random);side=skinSide(Family::NpcCut,choice,(m.across-1.0f)/4.0f);open=true;}
                 break;
             case Kind::Stab:choice=single(Family::NpcStab,random);side=skinSide(Family::NpcStab,choice,(m.closing-1.0f)/3.0f);open=true;break;
@@ -284,7 +299,7 @@ namespace redux::blood {
                 }
                 if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
                 if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
-                hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();
+                hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
                 wound(*target,hit);
                 {
                     std::scoped_lock lock(queueLock);

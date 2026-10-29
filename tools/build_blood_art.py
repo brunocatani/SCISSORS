@@ -39,30 +39,29 @@ FAMILIES = [
     "round_drop", "tailed_drop", "grazing_streak", "directional_cluster", "castoff_trail",
     "drip_head", "drip_segment", "blood_smear",
     "npc_exit", "npc_laceration", "npc_graze", "npc_blood_run", "npc_fist_bruise", "npc_fine_spatter",
-    "npc_stab", "npc_cut", "npc_entry",
+    "npc_stab", "npc_cut", "npc_entry", "npc_chop", "npc_bone_gash",
 ]
 # The Qwen batch's names for the same marks.
 ALIASES = {
     "directional_spatter": "directional_cluster", "drip_trail": "drip_segment", "smear": "blood_smear",
-    "bullet_exit": "npc_exit", "bullet_entry": "npc_entry", "laceration": "npc_cut", "graze": "npc_graze",
+    "bullet_exit": "npc_exit", "bullet_entry": "npc_entry", "graze": "npc_graze",
+    "incision": "npc_cut", "chop": "npc_chop", "bone_gash": "npc_bone_gash",
     "blood_run_skin": "npc_blood_run", "fist_bruise": "npc_fist_bruise", "skin_fine_spatter": "npc_fine_spatter",
     "stab": "npc_stab", "stab_wound": "npc_stab",
 }
-# Marks a family borrows by (library family, variant), besides its own: a stab
-# is a short slit, so it takes Qwen's clean lacerations (cut art).
-BORROWED = {"npc_stab": {("laceration", 1), ("laceration", 2), ("laceration", 3), ("laceration", 4)}}
-# Libraries a family takes marks from, when not every library: blade and bullet
-# wounds use Qwen's art only (the Codex cuts, grazes and gunshots read as
-# impact bursts and claw marks in game; user review, 29 Oct 2026), and the
-# Codex ragged lacerations serve only skin split by blunt blows.
-SOURCES = {"npc_exit": {"art_v2"}, "npc_entry": {"art_v2"}, "npc_graze": {"Scissors_Art_Batch"},
-           "npc_laceration": {"expansion"}}
-# Visible ranges of families whose marks come from different kinds of art: a
-# stab slit is about a knife blade wide (Fallout4.esm knife blade 2.5 units).
-VISIBLE = {"npc_stab": {"width": [0.9, 1.6], "height": [3.0, 5.0]}}
+# Libraries a family takes marks from, when not every library: gunshots and
+# grazes use Qwen's art only (the Codex marks read as impact bursts and claw
+# marks in game; user review, 29 Oct 2026).
+SOURCES = {"npc_exit": {"art_v2"}, "npc_graze": {"Scissors_Art_Batch"}}
 # Visible extent (largest axis, game units) of processed-PNG families: a
-# gunshot entry with its abrasion collar and seep, and a torn exit.
-PNG_VISIBLE = {"npc_entry": [2.5, 3.5], "npc_exit": [4.0, 7.0]}
+# gunshot entry with its abrasion collar and seep, a torn exit, a knife's slit
+# (about the 2.5-unit knife blade wide) and cut, a heavy blade's chop and a
+# wound open to the bone.
+PNG_VISIBLE = {"npc_entry": [2.5, 3.5], "npc_exit": [4.0, 7.0], "npc_stab": [3.0, 5.0], "npc_cut": [3.0, 9.0],
+               "npc_chop": [6.0, 12.0], "npc_bone_gash": [8.0, 14.0]}
+# Processed PNGs left out: stab 03 is a round hole and stab 04 a three-pointed
+# tear, which read as a gunshot and a claw mark rather than a blade.
+PNG_EXCLUDED = ("stab_03_", "stab_04_")
 FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
 # Skinned decals are cubes: the engine reads one size for the texture square
 # and the projection depth (geometry decal constructor 14071EA10), and a hit
@@ -97,7 +96,7 @@ def png_marks(folder):
     for png in sorted(folder.glob("*.png")):
         match = re.fullmatch(r"(.+)_\d+_s\d+", png.stem)
         family = ALIASES.get(match.group(1), match.group(1)) if match else None
-        if family not in PNG_VISIBLE:
+        if family not in PNG_VISIBLE or png.name.startswith(PNG_EXCLUDED):
             continue
         counts[family] = counts.get(family, 0) + 1
         box = Image.open(png).getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
@@ -121,7 +120,6 @@ def marks(path):
     for entry in (data["entries"] if isinstance(data, dict) else data):
         raw, variant = entry["family"], entry["variant"]
         families = [f for f in [ALIASES.get(raw, raw)] if f in FAMILIES]
-        families += [f for f, picks in BORROWED.items() if (raw, variant) in picks]
         if not families:
             continue
         if "canvas_projection_gu" in entry:
@@ -198,7 +196,7 @@ def main():
         if len(motions) != 1:
             raise SystemExit(f"{family}: libraries disagree on motion {motions}")
         first = FIRST_FORM + 0x10 * index
-        placed = VISIBLE.get(family, group[0][1]["visible"])  # the family's visible range (else the first library's)
+        placed = group[0][1]["visible"]  # the family's visible range: its first mark's
         for offset, (root, mark) in enumerate(group):
             stem = f"{family}_{offset + 1:02d}"
             canvas, visible = mark["canvas"], mark["visible"]
