@@ -8,8 +8,8 @@
 
 namespace redux {
     bool NpcCollision::resolveSupplement(Services& api,std::uint32_t body,RE::ActorHandle& actor,ni::BodyIdentity& source) const {
-        for(const auto& slot:_actors)for(const auto& limb:slot.limbs)if(slot.form&&limb.enabled&&limb.body.id==body) {
-            ni::BodySnapshot live{};
+        for(const auto& slot:_actors)for(const auto& limb:slot.limbs)if(slot.form&&limb.enabled&&limb.body.id()==body) {
+            havok::BodySample live{};
             if(!api.read(limb.source.body,live)||live.identity!=limb.source)return false;
             actor=slot.handle;source=limb.source;return true;
         }
@@ -21,13 +21,14 @@ namespace redux {
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b){const auto d=a-fromApi(b);return d.x*d.x+d.y*d.y+d.z*d.z;}
     }
     void NpcCollision::release(Services& api,Actor& actor) {
-        for(auto& limb:actor.limbs){limb.body.retire(api);limb={};}
+        for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
         actor.handle={};actor.form=0;actor.root=0;
     }
-    void NpcCollision::clear(Services& api) {
+    void NpcCollision::clear(Services& api,bool inUpdate) {
         for(auto& actor:_actors)release(api,actor);
-        _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;
-        api.native->setDynamicObstacleLayers(api.owner,0);
+        _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;_view.reset();
+        // Outside Update ROCK refuses the call; its own retirement already drops the mask.
+        if(inUpdate)api.native->setDynamicObstacleLayers(api.owner,0);
     }
     void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root) {
         for(auto& limb:actor.limbs)limb.seen=false;
@@ -36,9 +37,9 @@ namespace redux {
         while(cursor<queued) {
             auto* node=nodes[cursor++];
             if(auto* collision=node->collisionObject.get()) {
-                std::uint32_t id=ni::kInvalidBody;ni::BodySnapshot sample{};
-                if(api.native->resolveCollisionBody(api.owner,reinterpret_cast<std::uintptr_t>(collision),&id)==Status::Ok&&
-                    api.read(id,sample)&&npc::SourceState::from(sample).animatedLimb()) {
+                havok::BodySample sample{};
+                const auto id=api.havok.resolve(collision);
+                if(id!=havok::kInvalidBody&&api.read(id,sample)&&npc::SourceState::from(sample).animatedLimb()) {
                     Limb* found=nullptr;Limb* empty=nullptr;
                     for(auto& limb:actor.limbs){if(limb.source==sample.identity){found=&limb;break;}if(!npc::valid(limb.source)&&!empty)empty=&limb;}
                     if(!found){found=empty;if(found){found->source=sample.identity;const auto* name=node->name.c_str();std::snprintf(found->name.data(),found->name.size(),"%s",name?name:"unnamed");}}
@@ -53,7 +54,7 @@ namespace redux {
                 }
             }
         }
-        for(auto& limb:actor.limbs)if(!limb.seen){limb.body.retire(api);limb={};}
+        for(auto& limb:actor.limbs)if(!limb.seen){limb.body.retire(api.havok);limb={};}
         if(truncated&&_logInterval<=0)spdlog::warn("NPC discovery truncated: actor={:08X} nodes={}",actor.form,cursor);
     }
     void NpcCollision::discover(Services& api,const ni::Frame& frame) {
@@ -89,11 +90,11 @@ namespace redux {
     }
     void NpcCollision::update(Services& api,const ni::Frame& frame) {
         const bool visualize=api.settings.master&&(api.settings.nativeShapes||api.settings.copies);
-        if((!api.settings.collision&&!visualize)||!frame.worldReady||!frame.hmdValid||frame.menuBlocked){clear(api);return;}
-        if(_world&&_world!=frame.world)clear(api);
+        if((!api.settings.collision&&!visualize)||!frame.worldReady||!frame.hmdValid||frame.menuBlocked||!api.havok.ready()){clear(api,true);return;}
+        if(_world&&_world!=frame.world)clear(api,true);
         _world=frame.world;_sourceAge=0;
         const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer):0;
-        if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api);return;}
+        if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         _logInterval-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         _discovery-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
@@ -106,18 +107,23 @@ namespace redux {
                 reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root||!std::isfinite(distance)||distance>kRetainGame*kRetainGame){release(api,slot);continue;}
             for(auto& limb:slot.limbs) {
                 if(!npc::valid(limb.source))continue;
-                if(!api.settings.collision){limb.body.retire(api);limb.enabled=limb.failed=false;continue;}
-                ni::BodySnapshot live{};
+                if(!api.settings.collision){limb.body.retire(api.havok);limb.enabled=limb.failed=false;continue;}
+                havok::BodySample live{};
                 if(!api.read(limb.source.body,live)||live.identity!=limb.source) {
-                    if(_logInterval<=0)spdlog::warn("NPC source lost: actor={:08X} body={} stage={}",slot.form,limb.source.body,static_cast<unsigned>(live.stage));
-                    limb.body.retire(api);limb={};continue;
+                    if(_logInterval<=0)spdlog::warn("NPC source lost: actor={:08X} body={}",slot.form,limb.source.body);
+                    limb.body.retire(api.havok);limb={};continue;
                 }
                 const auto source=npc::SourceState::from(live);
-                if(!source.animatedLimb()||limb.failed){limb.body.retire(api);limb.enabled=false;continue;}
+                if(!source.animatedLimb()||limb.failed){limb.body.retire(api.havok);limb.enabled=false;continue;}
                 if(!source.needsSupplement()||limb.body.valid()||!creates)continue;
                 --creates;
-                const auto request=npc::makeSupplementBodyRequest(live,kDisabledFilter);
-                if(!limb.body.create(api,request)){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);}
+                // A passive copy of the native limb: same retained shape and
+                // material, placed at the native BODY transform, collision off
+                // until the substep drive confirms it can follow the source.
+                const auto* shape=api.havok.retainShape(live.identity);
+                const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,"SCISSORS_Redux_Limb");
+                havok::Runtime::releaseShape(shape);
+                if(!created){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);}
             }
         }
         std::size_t active=0,pooled=0;for(const auto& slot:_actors)for(const auto& limb:slot.limbs){active+=limb.enabled;pooled+=limb.body.valid();}
@@ -131,38 +137,41 @@ namespace redux {
         if(timed)_sourceAge+=frame.substepSeconds;
         const bool fresh=timed&&_sourceAge<=kStaleSeconds;
         for(auto& actor:_actors)for(auto& limb:actor.limbs)if(limb.body.valid()) {
-            ni::BodySnapshot source{};
+            havok::BodySample source{};
             if(!fresh||limb.failed||!api.read(limb.source.body,source)||!npc::SourceState::from(source).canDrive(limb.source)) {
-                if(limb.enabled){if(!fresh)++_staleSuppressions;if(!limb.body.filter(api,kDisabledFilter))limb.failed=true;limb.enabled=false;}continue;
+                if(limb.enabled){if(!fresh)++_staleSuppressions;if(!limb.body.filter(api.havok,kDisabledFilter))limb.failed=true;limb.enabled=false;}continue;
             }
-            const bool driven=limb.enabled?limb.body.drive(api,source.world,frame.substepSeconds):limb.body.place(api,fromApi(source.world));
-            if(!driven){limb.body.filter(api,kDisabledFilter);limb.enabled=false;limb.failed=true;++_driveFailures;continue;}
-            if(!limb.enabled){limb.enabled=limb.body.filter(api,kFilter);if(!limb.enabled){limb.failed=true;++_driveFailures;}}
+            // The copy follows the native BODY transform verbatim, in Havok form.
+            const bool driven=limb.enabled?limb.body.drive(api.havok,source.raw,frame.substepSeconds):limb.body.place(api.havok,source.raw);
+            if(!driven){limb.body.filter(api.havok,kDisabledFilter);limb.enabled=false;limb.failed=true;++_driveFailures;continue;}
+            if(!limb.enabled){limb.enabled=limb.body.filter(api.havok,kFilter);if(!limb.enabled){limb.failed=true;++_driveFailures;}}
         }
     }
-    void NpcCollision::draw(Services& api,const ni::Frame& frame) {
-        if(!api.settings.master||(!api.settings.nativeShapes&&!api.settings.copies)||frame.world!=_world)return;
-        constexpr std::array<std::array<float,4>,4> colors{{{0.05f,1,0.95f,0.85f},{0.2f,0.4f,1,0.45f},{1,0.1f,0.75f,0.95f},{0.6f,0.6f,0.6f,0.35f}}};
-        std::uint32_t count=0;
+    void NpcCollision::draw(Services& api) {
+        if(!api.settings.master||(!api.settings.nativeShapes&&!api.settings.copies)||!_world||!api.havok.ready()||
+            reinterpret_cast<std::uintptr_t>(api.havok.world())!=_world)return;
+        constexpr std::array<ShapeView::Color,4> colors{{{0.05f,1,0.95f,0.85f},{0.2f,0.4f,1,0.45f},{1,0.1f,0.75f,0.95f},{0.6f,0.6f,0.6f,0.35f}}};
+        // Each read takes its own guard; never nest a reader guard (a queued
+        // native writer would deadlock it). Shapes stay alive with their bodies.
         for(const auto& actor:_actors)for(const auto& limb:actor.limbs)if(actor.form&&npc::valid(limb.source)) {
-            ni::BodySnapshot source{};if(!api.read(limb.source.body,source)||source.identity!=limb.source)continue;
-            const auto add=[&](const ni::BodySnapshot& sample,unsigned color,const char* tag) {
-                if(count>=_visuals.size())return;
-                auto& value=_visuals[count++];value={};value.identity=sample.identity;
-                value.labelOffsetY=color<2?-16.0f:0.0f;
-                if(color==1)value.flags|=static_cast<unsigned>(ni::VisualFlag::InactiveSource);
-                std::copy(colors[color].begin(),colors[color].end(),value.color);
-                if(api.settings.labels){value.flags|=static_cast<unsigned>(ni::VisualFlag::Dimensions);
-                    std::snprintf(value.label,sizeof(value.label),"%08X %.22s %s #%u L%u",actor.form,limb.name.data(),tag,sample.identity.body,sample.filter&0x7F);}
+            havok::BodySample source{};if(!api.read(limb.source.body,source)||source.identity!=limb.source)continue;
+            const auto add=[&](const havok::BodySample& sample,unsigned color,const char* tag) {
+                _view.add(api.havok,sample,colors[color],api.draw);
+                if(!api.settings.labels)return;
+                WorldDraw::Text text{};
+                std::snprintf(text.text,sizeof(text.text),"%08X %.22s %s #%u L%u %s",actor.form,limb.name.data(),tag,sample.identity.body,sample.filter&0x7F,_view.dimensions());
+                text.anchor[0]=sample.world.translate.x;text.anchor[1]=sample.world.translate.y;text.anchor[2]=sample.world.translate.z;
+                text.offsetPixels[1]=color<2?-16.0f:0.0f;
+                std::copy(colors[color].begin(),colors[color].end(),text.color);
+                api.draw.texts.push_back(text);
             };
             const auto nativePresent=npc::SourceState::from(source).hasNativePresence();
             if(api.settings.nativeShapes)add(source,nativePresent?0:1,nativePresent?"N+":"N-");
-            ni::BodySnapshot copy{};
-            if(api.settings.copies&&limb.body.valid()&&api.read(limb.body.id,copy)&&copy.identity.shape==limb.source.shape) {
+            havok::BodySample copy{};
+            if(api.settings.copies&&limb.body.valid()&&api.read(limb.body.id(),copy)&&copy.identity.shape==limb.source.shape) {
                 const bool active=limb.enabled&&!(copy.filter&0x4000)&&npc::SourceState::from(copy).hasNativePresence();
                 add(copy,active?2:3,active?"R+":"R-");
             }
         }
-        api.native->publishVisuals(api.owner,_visuals.data(),count);
     }
 }

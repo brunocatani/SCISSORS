@@ -109,12 +109,4 @@ namespace redux::actor_effects {
         actor->HandleHealthDamage(player,query.authoredDamage);result.targetForm=actor->GetFormID();
         spdlog::info("Loose impact throwable applied direct authored weapon damage: target={:08X} damage={:.1f}",result.targetForm,query.authoredDamage);
     }
-    ni::PushKind classifyPush(Services& api,const ni::SelectionQuery& query) {
-        auto* reference=reinterpret_cast<RE::TESObjectREFR*>(query.reference);
-        auto* base=reference?reference->GetObjectReference():nullptr;
-        ni::BodySnapshot body{};
-        if(!api.read(query.body,body))return ni::PushKind::Blocked;
-        if((base&&base->Is(RE::ENUM_FORM_ID::kNPC_))||(body.filter&0x7F)==32)return ni::PushKind::PointOnly;
-        return ni::PushKind::Unhandled;
-    }
 }

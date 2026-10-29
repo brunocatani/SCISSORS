@@ -146,7 +146,11 @@ namespace redux::native_melee {
         auto* player=RE::PlayerCharacter::GetSingleton();
         if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
             strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
-            weapon(player,*defaultEquipIndex)!=strike.weaponForm)return false;
+            strike.weaponSlot>1)return false;
+        // Native equip index of the slot: the engine default for the primary,
+        // 1 for the secondary (ROCK's akimbo equip layout).
+        const auto equipIndex=strike.weaponSlot==0?*defaultEquipIndex:1u;
+        if(weapon(player,equipIndex)!=strike.weaponForm)return false;
         if(isWeaponContact(strike.target,strike.node))return false;
         const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
         auto* part=data&&index<26?data->partArray[index]:nullptr;
@@ -155,7 +159,7 @@ namespace redux::native_melee {
         struct Scope {Context* old;Scope(Context* value):old(current){current=value;}~Scope(){current=old;}} scope(&context);
         // This direct call bypasses only our admission gates. The native actor
         // hit path itself is intact, including hit events and strike effects.
-        hit(player,strike.target,*defaultEquipIndex,nullptr);
+        hit(player,strike.target,equipIndex,nullptr);
         return context.applied;
     }
     void report() {

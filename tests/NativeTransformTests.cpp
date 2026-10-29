@@ -4,12 +4,14 @@
 #include <ROCK/TransformMath.h>
 #include "NpcCollisionSource.h"
 #include "MeleeHitVisualization.h"
+#include "Havok.h"
 #include <cassert>
 #include <cmath>
 #include <limits>
 
 int main() {
     namespace ni=rock::api::native_interaction;
+    namespace havok=redux::havok;
     namespace math=rock::transform_math;
     static_assert(sizeof(RE::NiMatrix3)==48);
     auto native=math::makeIdentityTransform<RE::NiTransform>();
@@ -50,14 +52,21 @@ int main() {
         auto sourcePose=math::makeIdentityTransform<RE::NiTransform>();
         sourcePose.translate={123,-47,81};
         for(int r=0;r<3;++r)for(int c=0;c<3;++c)sourcePose.rotate.entry[r][c]=axes[r][c];
-        ni::BodySnapshot source{};source.world=ni::packTransform(sourcePose);
-        const auto request=redux::npc::makeSupplementBodyRequest(source,ni::kPassiveObstacleLayer|0x4000u);
-        auto copyPose=ni::unpackTransform<RE::NiTransform>(request.pose);
-        // Interpret the request using the public provider's two real conversion
-        // primitives, as both its placement and keyframe-drive paths do.
-        copyPose.rotate=request.poseBasis==ni::PoseBasis::BodyStoredAxes?
-            math::niStoredAxesToHknpBodyColumns(copyPose.rotate):math::niRowsToHavokColumns(copyPose.rotate);
-        assert(copyPose.translate==sourcePose.translate);
+        // The native body as Havok stores it: axes as rotation columns,
+        // translation in Havok units. Redux copies this raw transform verbatim
+        // and converts it for geometry with toGame.
+        constexpr float havokToGame=69.99125f;
+        havok::physics::Transform raw{};
+        raw.column0={axes[0][0],axes[0][1],axes[0][2],0};raw.column1={axes[1][0],axes[1][1],axes[1][2],0};
+        raw.column2={axes[2][0],axes[2][1],axes[2][2],0};
+        raw.translation={123/havokToGame,-47/havokToGame,81/havokToGame,1};
+        auto copyPose=havok::toGame(raw,havokToGame);
+        assert(std::abs(copyPose.translate.x-123)<0.001f&&std::abs(copyPose.translate.y+47)<0.001f&&std::abs(copyPose.translate.z-81)<0.001f);
+        const auto back=havok::toHavok(copyPose,1/havokToGame);
+        const havok::physics::Vector4* before[]{&raw.column0,&raw.column1,&raw.column2,&raw.translation};
+        const havok::physics::Vector4* after[]{&back.column0,&back.column1,&back.column2,&back.translation};
+        for(int i=0;i<4;++i)assert(std::abs(before[i]->x-after[i]->x)<0.0001f&&std::abs(before[i]->y-after[i]->y)<0.0001f&&std::abs(before[i]->z-after[i]->z)<0.0001f);
+        copyPose.translate=sourcePose.translate;
         auto transposed=sourcePose;transposed.rotate=math::niRowsToHavokColumns(sourcePose.rotate);
         for(const auto& point:shapePoints) {
             const RE::NiPoint3 expected{
@@ -83,20 +92,20 @@ int main() {
     const auto checkPoint=[&](const float* actual,const RE::NiPoint3& expected) {
         near(actual[0],expected.x);near(actual[1],expected.y);near(actual[2],expected.z);
     };
-    checkPoint(lines[3].startGame,{150,-37,19});
-    checkPoint(lines[3].endGame,{150,-37,11});
+    checkPoint(lines[3].start,{150,-37,19});
+    checkPoint(lines[3].end,{150,-37,11});
     for(std::size_t i=0;i<3;++i) {
-        near((lines[i].startGame[0]+lines[i].endGame[0])*0.5f,150);
-        near((lines[i].startGame[1]+lines[i].endGame[1])*0.5f,-37);
-        near((lines[i].startGame[2]+lines[i].endGame[2])*0.5f,19);
+        near((lines[i].start[0]+lines[i].end[0])*0.5f,150);
+        near((lines[i].start[1]+lines[i].end[1])*0.5f,-37);
+        near((lines[i].start[2]+lines[i].end[2])*0.5f,19);
     }
     auto animated=math::makeIdentityTransform<RE::NiTransform>();
     animated.translate={-10,20,30};animated.scale=0.5f;
     assert(hit::build(animated,local,{0,7,0},lines));
-    checkPoint(lines[3].startGame,{-8.5f,16.5f,35.5f});
-    checkPoint(lines[3].endGame,{-8.5f,24.5f,35.5f});
+    checkPoint(lines[3].start,{-8.5f,16.5f,35.5f});
+    checkPoint(lines[3].end,{-8.5f,24.5f,35.5f});
     for(const auto& line:lines)for(int axis=0;axis<3;++axis) {
-        assert(std::isfinite(line.startGame[axis]));assert(std::isfinite(line.endGame[axis]));
+        assert(std::isfinite(line.start[axis]));assert(std::isfinite(line.end[axis]));
     }
     assert(!hit::build(animated,local,{0,0,0},lines));
     assert(!hit::build(animated,{std::numeric_limits<float>::quiet_NaN(),0,0},{0,1,0},lines));

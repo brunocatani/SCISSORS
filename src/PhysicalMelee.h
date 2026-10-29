@@ -5,6 +5,7 @@
 #include <atomic>
 
 namespace redux {
+    // Contact-only blade damage for one weapon slot (0 right equip, 1 left equip).
     class PhysicalMelee {
         struct Contact {
             ni::BodyIdentity body{};
@@ -25,6 +26,7 @@ namespace redux {
             std::uint64_t submittedAt{};
             std::uint32_t worldGeneration{},skeletonGeneration{},providerGeneration{};
         };
+        std::uint32_t _slot{};
         std::atomic_flag _queueBusy=ATOMIC_FLAG_INIT;
         std::array<Contact,64> _contacts{};
         std::size_t _contactCount{};
@@ -32,8 +34,6 @@ namespace redux {
         std::size_t _pendingCount{};
         std::array<HitMarker,16> _hitMarkers{};
         std::size_t _nextHitMarker{};
-        bool _overlayPublished{};
-        Status _lastVisualStatus{Status::Ok};
         physical_melee::ContactEpisodes _episodes;
         bool _armed{},_previousValid{};
         std::uintptr_t _world{};
@@ -45,11 +45,12 @@ namespace redux {
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
         std::uint64_t _lastReport{};
         bool resolveBlade(Services&,const ni::WeaponFrame&);
-        void drawHits(Services&,const rock::api::core::SnapshotV1&,std::uint64_t currentTime);
+        void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
     public:
+        explicit PhysicalMelee(std::uint32_t slot):_slot(slot){}
         void contact(Services&,const ni::Contact&);
         void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
-        void retire(); // Only inside the provider's drained lifecycle callbacks.
-        void dispatch(Services&,const rock::api::core::SnapshotV1&); // Core game callback, outside native mutation gate.
+        void retire(); // Only inside ROCK's drained lifecycle callbacks.
+        void dispatch(Services&,const rock::api::core::Snapshot&); // Core game callback, outside the native mutation gate.
     };
 }

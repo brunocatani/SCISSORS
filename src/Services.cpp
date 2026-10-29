@@ -3,7 +3,7 @@
 
 namespace redux {
     void Services::refreshSettings() {
-        config::SnapshotV1 snapshot;
+        config::Snapshot snapshot;
         if(configuration().snapshot(&snapshot)!=config::Status::Ok) {
             settings={};settings.collision=false;return;
         }

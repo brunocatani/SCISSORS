@@ -35,33 +35,33 @@ namespace redux {
         const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
         if(_generation!=frame.generation) {
             _source=ni::kInvalidBody;std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
-            if(api.native->copyWeaponSources(api.owner,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
+            if(api.native->copyWeaponSources(api.owner,_slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
+            count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
             constexpr rock::api::Point3 direction{0,1,0};
             for(std::uint32_t i=0;i<count;++i) {
                 const auto* profile=blade::sourceProfile(family,sources[i].name);if(!profile)continue;
                 ni::SourceGeometry geometry{};
-                if(api.native->getSourceGeometry(api.owner,sources[i].body,&direction,&geometry)!=Status::Ok||!geometry.valid||
+                if(api.native->getSourceGeometry(api.owner,_slot,sources[i].body,&direction,&geometry)!=Status::Ok||!geometry.valid||
                     geometry.generation!=frame.generation||!geometry.boundsLocal.valid||
                     !blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max)))continue;
                 if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
                 _source=sources[i].body;_minimum=fromApi(geometry.boundsLocal.min);_maximum=fromApi(geometry.boundsLocal.max);
             }
             _generation=frame.generation;
-            spdlog::info("PHYSICAL_MELEE source: weapon={:08X} generation={} blade={} supported={}",frame.form,_generation,_source,_source!=ni::kInvalidBody);
+            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} blade={} supported={}",_slot,frame.form,_generation,_source,_source!=ni::kInvalidBody);
         }
         if(_source==ni::kInvalidBody)return false;
         ni::SourceGeometry geometry{};
-        if(api.native->getSourceGeometry(api.owner,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return false;
+        if(api.native->getSourceGeometry(api.owner,_slot,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return false;
         _sourceInWeapon=fromApi(geometry.sourceInWeapon);return physics_math::isFiniteTransform(_sourceInWeapon);
     }
     void PhysicalMelee::contact(Services& api,const ni::Contact& event) {
-        if(!_armed||!_previousValid||event.frame.world!=_world||event.weapon!=_weapon||
-            (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer))return;
-        ni::v1_1::ContactDetails details{};ni::BodySnapshot body{},weapon{};
-        if(api.native11->readContactDetails(api.owner,&details)!=Status::Ok||!details.valid||
-            !api.read(event.target,body)||!api.read(event.weapon,weapon))return;
+        if(!_armed||!_previousValid||event.weaponSlot!=_slot||event.frame.world!=_world||event.weapon!=_weapon||
+            (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
+        havok::BodySample body{},weapon{};
+        if(!api.read(event.target,body)||!api.read(event.weapon,weapon))return;
         const auto point=fromApi(event.pointWorld);
-        const auto physical=blade::weaponFromBody(fromApi(weapon.world),_center,_scale);
+        const auto physical=blade::weaponFromBody(weapon.world,_center,_scale);
         if(!physics_math::isFinitePoint(point)||!physics_math::isFiniteTransform(physical))return;
         const auto pointWeapon=math::worldPointToLocal(physical,point);
         const auto local=math::worldPointToLocal(_sourceInWeapon,pointWeapon);
@@ -78,7 +78,7 @@ namespace redux {
             (requested.y-previous.y-_hmdDelta.y)/_delta,(requested.z-previous.z-_hmdDelta.z)/_delta};
         if(!physics_math::isFinitePoint(velocity))return;
         const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
-        auto normal=fromApi(details.normalWorld);
+        auto normal=fromApi(event.normalWorld);
         if(blade::dot(normal,velocity)>0)normal={-normal.x,-normal.y,-normal.z};
         Contact sample{body.identity,event.frame.world,_generation,event.frame.sample.frameIndex,now(),point,normal,velocity,speed};
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
@@ -96,13 +96,12 @@ namespace redux {
         for(std::size_t i=0;i<count;++i) {
             const auto& contact=_contacts[i];
             if(contact.world!=_world||contact.generation!=frame.generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs)continue;
-            ni::BodySnapshot live{};if(!api.read(contact.body.body,live)||live.identity!=contact.body)continue;
+            havok::BodySample live{};if(!api.read(contact.body.body,live)||live.identity!=contact.body)continue;
             RE::ActorHandle handle{};ni::BodyIdentity source=contact.body;
             if((live.filter&0x7f)==ni::kPassiveObstacleLayer) {
                 if(!npcs.resolveSupplement(api,contact.body.body,handle,source))continue;
             } else {
-                std::uintptr_t reference{};if(api.native->resolveBodyReference(api.owner,contact.body.body,&reference)!=Status::Ok)continue;
-                auto* ref=reinterpret_cast<RE::TESObjectREFR*>(reference);
+                auto* ref=api.havok.reference(live);
                 if(!ref||ref->GetFormType()!=RE::ENUM_FORM_ID::kACHR)continue;
                 handle=static_cast<RE::Actor*>(ref);
             }
@@ -136,16 +135,14 @@ namespace redux {
         _previousValid=sampleValid;
         _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=frame.recoveryDistanceGame;
     }
-    void PhysicalMelee::drawHits(Services& api,const rock::api::core::SnapshotV1& frame,std::uint64_t currentTime) {
-        if(!api.diagnostics)return;
+    void PhysicalMelee::drawHits(Services& api,const rock::api::core::Snapshot& frame,std::uint64_t currentTime) {
         if(!api.settings.master)_hitMarkers={};
-        std::array<rock::api::diagnostics::DebugOverlayLineV1,16*melee_visualization::Lines{}.size()> lines{};
-        std::size_t count=0;
+        const auto& generation=frame.sample;
         for(auto& marker:_hitMarkers) {
             if(!marker.submittedAt)continue;
             if(currentTime<marker.submittedAt||currentTime-marker.submittedAt>=melee_visualization::kLifetimeMs||
-                marker.worldGeneration!=frame.worldGeneration||marker.skeletonGeneration!=frame.skeletonGeneration||
-                marker.providerGeneration!=frame.providerGeneration) {marker={};continue;}
+                marker.worldGeneration!=generation.worldGeneration||marker.skeletonGeneration!=generation.skeletonGeneration||
+                marker.providerGeneration!=generation.providerGeneration) {marker={};continue;}
             const auto& contact=marker.contact;
             auto actor=contact.actor.get();auto* root=actor?actor->Get3D():nullptr;
             // Death alone does not retire a marker; detachment, root replacement
@@ -155,26 +152,10 @@ namespace redux {
             melee_visualization::Lines geometry{};
             if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=contact.collision||
                 !melee_visualization::build(node->world,contact.localPoint,contact.localNormal,geometry)) {marker={};continue;}
-            std::copy(geometry.begin(),geometry.end(),lines.begin()+count);count+=geometry.size();
+            api.draw.lines.insert(api.draw.lines.end(),geometry.begin(),geometry.end());
         }
-        Status status=Status::Ok;
-        if(count) {
-            rock::api::diagnostics::DebugOverlayPublicationV1 publication{};
-            publication.lines=lines.data();publication.lineCount=static_cast<std::uint32_t>(count);
-            publication.worldGeneration=frame.worldGeneration;publication.skeletonGeneration=frame.skeletonGeneration;
-            publication.providerGeneration=frame.providerGeneration;publication.leaseFrames=2;
-            status=api.diagnostics->publishDebugOverlayV1(api.owner,&publication);
-            if(status==Status::Ok)_overlayPublished=true;
-        } else if(_overlayPublished) {
-            status=api.diagnostics->clearDebugOverlayV1(api.owner);
-            if(status==Status::Ok)_overlayPublished=false;
-        }
-        if(status!=Status::Ok&&status!=_lastVisualStatus)
-            spdlog::warn("Melee hit visualization publication failed: status={}",static_cast<unsigned>(status));
-        _lastVisualStatus=status;
     }
-    void PhysicalMelee::dispatch(Services& api,const rock::api::core::SnapshotV1& frame) {
-        native_melee::enable(api.settings.physicalMelee&&api.settings.collision);
+    void PhysicalMelee::dispatch(Services& api,const rock::api::core::Snapshot& frame) {
         const auto currentTime=now();
         const bool gameReady=frame.providerReady&&frame.frikSkeletonReady&&!frame.menuBlocking&&!frame.configBlocking;
         if(!gameReady||!api.settings.physicalMelee||!api.settings.collision) {
@@ -191,25 +172,25 @@ namespace redux {
             // Keep it alive only for this synchronous dispatch and its log.
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
-                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon};
+                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_slot};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
             const bool submitted=native_melee::apply(strike);
-            if(submitted&&api.settings.master&&api.diagnostics) {
-                _hitMarkers[_nextHitMarker]={pending,currentTime,frame.worldGeneration,frame.skeletonGeneration,frame.providerGeneration};
+            if(submitted&&api.settings.master) {
+                _hitMarkers[_nextHitMarker]={pending,currentTime,frame.sample.worldGeneration,frame.sample.skeletonGeneration,frame.sample.providerGeneration};
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
-            spdlog::info("PHYSICAL_MELEE contact strike: submitted={} weapon={:08X} target={:08X} bone={} position=({:.2f},{:.2f},{:.2f})",
-                submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),strike.point.x,strike.point.y,strike.point.z);
+            spdlog::info("PHYSICAL_MELEE contact strike: slot={} submitted={} weapon={:08X} target={:08X} bone={} position=({:.2f},{:.2f},{:.2f})",
+                _slot,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),strike.point.x,strike.point.y,strike.point.z);
         }
         _pendingCount=0;
         drawHits(api,frame,currentTime);
         if(currentTime-_lastReport>=1000) {
-            _lastReport=currentTime;native_melee::report();
+            _lastReport=currentTime;
             const auto dropped=_dropped.exchange(0),stationary=_stationary.exchange(0),outside=_outside.exchange(0);
             const auto clashes=_weaponClashes.exchange(0);
-            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: slow={} nonBlade={} weaponClash={} overflow={}",stationary,outside,clashes,dropped);
+            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: slot={} slow={} nonBlade={} weaponClash={} overflow={}",_slot,stationary,outside,clashes,dropped);
         }
     }
 }

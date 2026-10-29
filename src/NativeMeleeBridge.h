@@ -9,6 +9,7 @@ namespace redux::native_melee {
         RE::NiAVObject* node{};
         RE::NiPoint3 point{},normal{},velocity{};
         std::uint32_t weaponForm{};
+        std::uint32_t weaponSlot{}; // ROCK weapon slot: 0 primary (right), 1 secondary (left)
     };
     bool install();
     void enable(bool);

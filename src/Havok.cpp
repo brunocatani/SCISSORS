@@ -1,0 +1,164 @@
+#include "Havok.h"
+#include <RPS/Runtime/BodyAccess.h>
+#include <RPS/Runtime/Memory.h>
+#include <RPS/Runtime/NativeReference.h>
+#include <RPS/Runtime/WorldAccess.h>
+#include <RE/Bethesda/TESObjectREFRs.h>
+#include <RE/NetImmerse/NiCollisionObject.h>
+#include <REL/Relocation.h>
+#include <spdlog/spdlog.h>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+namespace redux::havok {
+    namespace {
+        // FO4VR 1.2.72 entries called directly, verified at load. Disassembly
+        // checked in ghidra_fo4vr: DriveToKeyFrame converts the transform,
+        // runs the native hard-keyframe solve and sets (or, past the motion's
+        // speed cap, teleports) the body; FindReferenceFor3D walks a node to
+        // its owning reference (the entry ROCK used for the same lookup).
+        constexpr std::uintptr_t kDriveToKeyFrame=0x1E086E0;
+        constexpr std::array<std::uint8_t,19> kDriveToKeyFramePrologue{
+            0x48,0x89,0x54,0x24,0x10,0x53,0x56,0x57,0x41,0x54,0x41,0x57,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
+        constexpr std::uintptr_t kFindReferenceFor3D=0x3F0890;
+        constexpr std::array<std::uint8_t,10> kFindReferencePrologue{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10};
+        // NiCollisionObject::sceneObject (CommonLib asserts the 0x18 layout).
+        constexpr std::ptrdiff_t kCollisionObjectSceneObject=0x10;
+
+        using DriveToKeyFrame=std::uint64_t(*)(void*,const physics::Transform*,float);
+        using FindReference=RE::TESObjectREFR*(*)(void*);
+        DriveToKeyFrame g_drive{};
+        FindReference g_findReference{};
+
+        template<std::size_t N> bool prologue(std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
+            std::array<std::uint8_t,N> actual{};
+            return RPS::Runtime::Memory::copyFrom(reinterpret_cast<const void*>(REL::Module::get().base()+rva),actual.data(),N)&&actual==expected;
+        }
+        void* sceneOwner(const void* collision) {
+            void* owner{};
+            return collision&&RPS::Runtime::Memory::read(static_cast<const std::byte*>(collision)+kCollisionObjectSceneObject,owner)?owner:nullptr;
+        }
+        bool finite(const physics::Transform& t){return t.finite();}
+    }
+
+    bool Runtime::initialize() {
+        if(_initialized)return true;
+        _module=RPS::Runtime::RuntimeModule::detect();
+        if(!_module){spdlog::error("Havok runtime unavailable: executable status={}",static_cast<unsigned>(_module.status()));return false;}
+        if(!prologue(kDriveToKeyFrame,kDriveToKeyFramePrologue)||!prologue(kFindReferenceFor3D,kFindReferencePrologue)) {
+            spdlog::error("Havok native entry preflight failed; NPC bodies stay off");return false;
+        }
+        const auto base=REL::Module::get().base();
+        g_drive=reinterpret_cast<DriveToKeyFrame>(base+kDriveToKeyFrame);
+        g_findReference=reinterpret_cast<FindReference>(base+kFindReferenceFor3D);
+        _initialized=true;return true;
+    }
+    bool Runtime::bind(std::uintptr_t world,std::uintptr_t bhkWorld,float gameToHavok,float havokToGame) {
+        if(!_initialized||!world||!bhkWorld||!std::isfinite(gameToHavok)||gameToHavok<=0||!std::isfinite(havokToGame)||havokToGame<=0) {
+            _bound=false;return false;
+        }
+        if(!bodies.ready())bodies=physics::GeneratedBodyService(_module);
+        auto* live=reinterpret_cast<void*>(world);
+        if(live!=_world||!constraints.ready())constraints=physics::ConstraintService(_module,live);
+        _world=live;_bhkWorld=reinterpret_cast<void*>(bhkWorld);_gameToHavok=gameToHavok;_havokToGame=havokToGame;
+        (void)bodies.serviceOwnerThreadRetirements();
+        if(constraints.retirementCount()) {
+            physics::WorldWriteGuard guard(_module,_world);
+            if(guard.active())(void)constraints.servicePendingRetirements(guard);
+        }
+        _bound=bodies.ready()&&constraints.ready();return _bound;
+    }
+    void Runtime::retireWorld() {
+        if(_world&&constraints.ready()) {
+            physics::WorldWriteGuard guard(_module,_world);
+            if(guard.active())(void)constraints.servicePendingRetirements(guard);
+            (void)constraints.shutdownAfterWorldLoss();
+        }
+        constraints={};
+        // Bodies already left the world; their grace window keeps running on
+        // the next world's completed steps.
+        (void)bodies.serviceOwnerThreadRetirements();
+        _world=nullptr;_bhkWorld=nullptr;_bound=false;
+    }
+    void Runtime::completedStep(){(void)bodies.serviceCompletedPhysicsSteps(1);}
+
+    bool Runtime::read(std::uint32_t body,BodySample& out) const {
+        out={};
+        if(!_bound||body==kInvalidBody)return false;
+        physics::WorldReadGuard guard(_module,_world);
+        if(!guard.active())return false;
+        const auto snapshot=physics::snapshotBodyDuringSafeEpoch(_world,physics::BodyId{body});
+        if(!snapshot.valid||snapshot.body.bodyId.value!=body||!snapshot.body.shapeAddress||!finite(snapshot.body.transform))return false;
+        auto* collision=reinterpret_cast<void*>(snapshot.body.userDataAddress);
+        auto* owner=sceneOwner(collision);
+        if(!owner)return false;
+        const auto resolved=physics::resolveCollisionObjectBody(collision,owner,_world);
+        if(!resolved||resolved.bodyId.value!=body)return false;
+        const auto& native=snapshot.body;
+        out.identity={body,native.motionIndex,native.userDataAddress,reinterpret_cast<std::uintptr_t>(owner),native.shapeAddress,native.collisionFilterInfo>>16};
+        out.raw=native.transform;out.world=toGame(native.transform,_havokToGame);
+        out.filter=native.collisionFilterInfo;out.flags=native.flags;out.island=native.deactivationIslandId;
+        out.material=native.materialId;out.motionProperties=native.motionPropertiesId;
+        out.valid=true;return true;
+    }
+    const void* Runtime::retainShape(const ni::BodyIdentity& identity) const {
+        if(!_bound||identity.body==kInvalidBody||!identity.shape)return nullptr;
+        physics::WorldReadGuard guard(_module,_world);
+        if(!guard.active())return nullptr;
+        const auto snapshot=physics::snapshotBodyDuringSafeEpoch(_world,physics::BodyId{identity.body});
+        if(!snapshot.valid||snapshot.body.bodyId.value!=identity.body||snapshot.body.shapeAddress!=identity.shape||
+            snapshot.body.userDataAddress!=identity.collisionObject||snapshot.body.motionIndex!=identity.motion)return nullptr;
+        const auto* shape=reinterpret_cast<const void*>(identity.shape);
+        return RPS::Runtime::addHavokReference(shape)?shape:nullptr;
+    }
+    void Runtime::releaseShape(const void* shape){if(shape)(void)RPS::Runtime::releaseHavokReference(const_cast<void*>(shape));}
+    std::uint32_t Runtime::resolve(const RE::NiCollisionObject* collision) const {
+        if(!_bound||!collision)return kInvalidBody;
+        auto* object=const_cast<RE::NiCollisionObject*>(collision);
+        auto* owner=sceneOwner(object);if(!owner)return kInvalidBody;
+        physics::WorldReadGuard guard(_module,_world);
+        if(!guard.active())return kInvalidBody;
+        const auto resolved=physics::resolveCollisionObjectBody(object,owner,_world);
+        return resolved?resolved.bodyId.value:kInvalidBody;
+    }
+    RE::TESObjectREFR* Runtime::reference(const BodySample& body) const {
+        return body.valid&&g_findReference&&body.identity.ownerNode?g_findReference(reinterpret_cast<void*>(body.identity.ownerNode)):nullptr;
+    }
+    bool Runtime::driveToKeyFrame(void* collisionObject,const physics::Transform& target,float seconds) const {
+        return _bound&&g_drive&&collisionObject&&finite(target)&&std::isfinite(seconds)&&seconds>0.000001f&&seconds<=0.25f&&
+            g_drive(collisionObject,&target,seconds)!=0;
+    }
+
+    bool OwnedBody::create(Runtime& runtime,const void* shape,std::uint32_t filter,std::uint16_t material,const physics::Transform& pose,const char* name) {
+        retire(runtime);
+        if(!runtime.ready()||!shape||!finite(pose))return false;
+        physics::GeneratedBodyCreateError error{};
+        _body=runtime.bodies.create({.hknpWorld=runtime.world(),.bhkWorld=runtime.bhkWorld(),.shape=shape,
+            .collisionFilterInfo=filter,.materialId=material,.motionType=physics::GeneratedMotionType::Keyframed,.name=name},error);
+        if(!_body.valid()) {
+            spdlog::warn("Redux body creation failed: {} ({})",name,physics::toString(error));return false;
+        }
+        if(!place(runtime,pose)){retire(runtime);return false;}
+        return true;
+    }
+    void OwnedBody::retire(Runtime& runtime) {
+        // Off the owner thread the framework queues the body for its owner.
+        if(_body.valid()&&!runtime.bodies.retire(_body))_body=physics::GeneratedBody{};
+    }
+    bool OwnedBody::place(Runtime& runtime,const physics::Transform& pose) {
+        if(!_body.valid()||!runtime.ready()||_body.hknpWorld()!=runtime.world()||!finite(pose))return false;
+        physics::WorldWriteGuard guard(runtime.module(),runtime.world());
+        const physics::Api api{runtime.module(),runtime.world()};
+        return guard.active()&&api.setTransformDeferred(guard,_body.bodyId(),pose)&&
+            api.setVelocityDeferred(guard,_body.bodyId(),{},{});
+    }
+    bool OwnedBody::drive(Runtime& runtime,const physics::Transform& pose,float seconds) {
+        return _body.valid()&&_body.hknpWorld()==runtime.world()&&runtime.driveToKeyFrame(_body.collisionObject(),pose,seconds);
+    }
+    bool OwnedBody::filter(Runtime& runtime,std::uint32_t value) {
+        if(!_body.valid()||!runtime.ready()||_body.hknpWorld()!=runtime.world())return false;
+        physics::WorldWriteGuard guard(runtime.module(),runtime.world());
+        return guard.active()&&physics::Api{runtime.module(),runtime.world()}.setCollisionFilterInfo(guard,_body.bodyId(),value);
+    }
+}

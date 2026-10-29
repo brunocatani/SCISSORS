@@ -1,6 +1,6 @@
 #pragma once
 #include "PhysicsMath.h"
-#include <ROCK/Diagnostics.h>
+#include "WorldDraw.h"
 #include <ROCK/TransformMath.h>
 #include <array>
 
@@ -8,7 +8,7 @@ namespace redux::melee_visualization {
     inline constexpr std::uint64_t kLifetimeMs=4000;
     inline constexpr float kMarkerRadiusGame=1.5f;
     inline constexpr float kNormalLengthGame=8.0f;
-    using Lines=std::array<rock::api::diagnostics::DebugOverlayLineV1,6>;
+    using Lines=std::array<WorldDraw::Line,6>;
 
     // The center is the submitted physics point, with no skin/surface offset.
     // Rebuild from the live bone pose so NPC animation carries the diagnostic.
@@ -29,8 +29,8 @@ namespace redux::melee_visualization {
         const auto wing=tip-normal*2.0f;
         const auto line=[&](std::size_t index,const RE::NiPoint3& start,const RE::NiPoint3& end) {
             auto& value=lines[index];value={};
-            value.startGame[0]=start.x;value.startGame[1]=start.y;value.startGame[2]=start.z;
-            value.endGame[0]=end.x;value.endGame[1]=end.y;value.endGame[2]=end.z;
+            value.start[0]=start.x;value.start[1]=start.y;value.start[2]=start.z;
+            value.end[0]=end.x;value.end[1]=end.y;value.end[2]=end.z;
             value.color[0]=1.0f;value.color[1]=0.85f;value.color[2]=0.05f;value.color[3]=1.0f;
         };
         constexpr float r=kMarkerRadiusGame;

@@ -63,10 +63,10 @@ namespace redux {
         }
         std::uint32_t parse(const Document& document,config::Group group) {
             std::uint32_t bits{};
-            for(const auto& setting:config::v1_1::kSettings)if(setting.group==group&&setting.defaultValue)bits|=config::bit(setting.id);
+            for(const auto& setting:config::kSettings)if(setting.group==group&&setting.defaultValue)bits|=config::bit(setting.id);
             lines(document.text,[&](std::size_t,std::string_view line) {
                 const auto item=entry(line);if(!item)return;
-                for(const auto& setting:config::v1_1::kSettings) {
+                for(const auto& setting:config::kSettings) {
                     if(setting.group!=group||!equal(item->key,setting.key))continue;
                     const auto value=boolean(item->value);
                     if(!value)throw std::runtime_error(std::string("Invalid boolean: ")+setting.key);
@@ -180,7 +180,7 @@ namespace redux {
             _directory=directory;std::filesystem::create_directories(_directory);
             if(!std::filesystem::exists(path(config::Group::Consumer))) {
                 std::string defaults="; SCISSORS Redux NPC interactions. Changes apply live.\n[PhysicsInteraction]\n";
-                for(const auto& setting:config::v1_1::kSettings)if(setting.group==config::Group::Consumer) {
+                for(const auto& setting:config::kSettings)if(setting.group==config::Group::Consumer) {
                     defaults+="; ";defaults+=setting.description;defaults+='\n';defaults+=setting.key;defaults+=" = ";
                     defaults+=setting.defaultValue?"true\n":"false\n";
                 }
@@ -213,18 +213,18 @@ namespace redux {
             return false;
         }
     }
-    config::Status Configuration::snapshot(config::SnapshotV1* result) const noexcept {
-        if(!result||result->structSize<sizeof(*result))return config::Status::InvalidArgument;
+    config::Status Configuration::snapshot(config::Snapshot* result) const noexcept {
+        if(!result||result->size<sizeof(*result))return config::Status::InvalidArgument;
         const auto state=_published.load(std::memory_order_acquire);
         if(!state)return config::Status::NotReady;
         result->values=static_cast<std::uint32_t>(state);result->revision=state>>32;return config::Status::Ok;
     }
     config::Status Configuration::setValue(config::Setting id,std::uint32_t value,std::string& error) {
-        if(static_cast<std::uint32_t>(id)>=config::v1_1::kSettings.size()||value>1)return config::Status::InvalidArgument;
+        if(static_cast<std::uint32_t>(id)>=config::kSettings.size()||value>1)return config::Status::InvalidArgument;
         std::scoped_lock lock(_mutex);
         if(!_published.load(std::memory_order_acquire))return config::Status::NotReady;
         try {
-            const auto& setting=config::v1_1::kSettings[static_cast<std::uint32_t>(id)];
+            const auto& setting=config::kSettings[static_cast<std::uint32_t>(id)];
             const auto file=path(setting.group);const auto current=read(file);
             const auto updated=edit(current.text,setting,value!=0);
             // Validate before persistence; a malformed unrelated setting must
@@ -260,20 +260,16 @@ namespace {
         }catch(...){return ConfigStatus::InternalError;}
     }
 }
-extern "C" __declspec(dllexport) const scissors::configuration::ApiV1* SCISSORS_Redux_GetConfiguration(
+extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_Redux_GetConfiguration(
     std::uint32_t major,std::uint32_t minor,std::uint32_t size) noexcept {
     namespace config=scissors::configuration;
-    if(major!=1||minor>1||size!=sizeof(config::ApiV1))return nullptr;
-    static const config::ApiV1 legacy{sizeof(config::ApiV1),1,0,0,
-        [](config::SnapshotV1* result) noexcept {
-            const auto status=redux::configuration().snapshot(result);
-            if(status==config::Status::Ok)result->values&=63u;return status;
-        },
-        [](config::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
-            if(static_cast<std::uint32_t>(id)>=config::kSettings.size())return config::Status::InvalidArgument;
-            return setConfiguration(id,value,error,capacity);
-        }};
-    static const config::ApiV1 current{sizeof(config::ApiV1),1,1,0,
-        [](config::SnapshotV1* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration};
-    return minor==0?&legacy:&current;
+    if(major!=config::kMajor||minor>config::kMinor||size<sizeof(config::Api)) {
+        // Major 1 (1.0 and 1.1) is retired; an outdated consumer is refused, never served.
+        try{spdlog::warn("Configuration request refused: unsupported version {}.{} (table {} bytes); this build serves {}.{}",
+            major,minor,size,config::kMajor,config::kMinor);}catch(...){}
+        return nullptr;
+    }
+    static const config::Api table{sizeof(config::Api),config::kMajor,config::kMinor,0,
+        [](config::Snapshot* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration};
+    return &table;
 }

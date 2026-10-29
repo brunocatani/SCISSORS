@@ -1,0 +1,74 @@
+#pragma once
+#include <array>
+#include <cstdint>
+
+// SCISSORS_Redux configuration: SCISSORS_Redux.dll exports kQueryExport.
+// Major 1 (1.0 and 1.1) is retired: the export refuses it and returns null.
+namespace scissors::configuration {
+    inline constexpr std::uint32_t kMajor = 2;
+    inline constexpr std::uint32_t kMinor = 0;
+    inline constexpr char kQueryExport[] = "SCISSORS_Redux_GetConfiguration";
+
+    enum class Group : std::uint32_t { Consumer, Developer };
+    enum class Setting : std::uint32_t {
+        Collision = 0,
+        Penetration = 1,
+        Visualizer = 2,
+        NativeShapes = 3,
+        Supplements = 4,
+        Labels = 5,
+        PhysicalBladeMelee = 6,
+    };
+    enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
+
+    struct Metadata {
+        Setting id;
+        Group group;
+        const char* key;
+        bool defaultValue;
+        const char* description;
+    };
+    inline constexpr std::array kSettings{
+        Metadata{Setting::Collision, Group::Consumer, "npcDynamicCollisions", true,
+            "Dynamic hands and equipped weapons collide with NPCs, including supplemental animated limbs. Native NPC physics remains authoritative; no NPC surface grabs or bracing."},
+        Metadata{Setting::Penetration, Group::Consumer, "bBladePenetrationEnabled", false,
+            "Allows supported swords and knives to enter native NPC bodies tip-first. Requires npcDynamicCollisions. Stops 3 cm ahead of the grip; disabling releases an embedded blade."},
+        Metadata{Setting::Visualizer, Group::Developer, "bDebugShowColliders", false,
+            "Master switch for SCISSORS Redux NPC collider visualization. Independent of ROCK's hand and weapon visualization master."},
+        Metadata{Setting::NativeShapes, Group::Developer, "bDebugDrawNpcNativeColliders", false,
+            "Native limbs: cyan = native collision present, blue = absent. Requires this module's visualization master. Available with NPC collisions disabled."},
+        Metadata{Setting::Supplements, Group::Developer, "bDebugDrawNpcSupplementColliders", false,
+            "Actual supplemental bodies: magenta = collision enabled, grey = disabled pool. Requires this module's visualization master."},
+        Metadata{Setting::Labels, Group::Developer, "bDebugDrawNpcColliderLabels", false,
+            "Adds NPC/bone/body labels and dimensions to selected shapes. Sphere radius, capsule radius/total length and AABB extents use game units."},
+        Metadata{Setting::PhysicalBladeMelee, Group::Developer, "bPhysicalBladeMelee", false,
+            "Experimental physical melee for supported knives/swords in either hand. Only moving blade contact can damage an NPC; near swings do no damage. Requires npcDynamicCollisions. Applies live."},
+    };
+    inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
+
+    struct Snapshot {
+        std::uint32_t size{sizeof(Snapshot)};
+        std::uint32_t values{}; // Bit per Setting. Loaded snapshot; the game applies it next frame.
+        std::uint64_t revision{};
+    };
+
+    struct Api {
+        std::uint32_t size{sizeof(Api)};
+        std::uint32_t major{kMajor};
+        std::uint32_t minor{kMinor};
+        std::uint32_t reserved{};
+        // Any thread, no I/O, copied snapshot. The caller sets result->size.
+        Status (*snapshot)(Snapshot* result) noexcept;
+        // Any thread except physics and render callbacks: synchronous file write.
+        // Accepts 0 or 1. The error buffer is optional and NUL-terminated.
+        // Writes only the owning Redux INI and preserves unrelated entries; a
+        // developer setting returned to its default removes that override.
+        Status (*setValue)(Setting id, std::uint32_t enabled, char* error, std::uint32_t capacity) noexcept;
+    };
+
+    // Process-lifetime table for major 2 with minor >= minimumMinor and
+    // tableSize >= sizeof(Api); null for anything else, never a fallback.
+    using Query = const Api* (*)(std::uint32_t major, std::uint32_t minimumMinor, std::uint32_t tableSize) noexcept;
+    static_assert(sizeof(Snapshot) == 16);
+    static_assert(sizeof(Api) == 32);
+}

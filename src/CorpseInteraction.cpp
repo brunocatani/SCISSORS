@@ -5,7 +5,7 @@
 
 namespace redux::corpse_interaction {
     namespace {
-        bool dynamic(const ni::BodySnapshot& body) {
+        bool dynamic(const havok::BodySample& body) {
             if(body.flags&1)return false;
             if((body.flags&6)==6)return false;
             if((body.flags&6)==2)return true;
@@ -40,7 +40,7 @@ namespace redux::corpse_interaction {
                 }
             }
         }
-        ni::BodySnapshot body{};const bool readable=api.read(query.body,body);
+        havok::BodySample body{};const bool readable=api.read(query.body,body);
         const auto layer=body.filter&0x7F;
         if(readable&&dynamic(body)) {
             if(!actor) {

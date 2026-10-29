@@ -9,13 +9,8 @@ namespace redux::npc {
         return value.body!=ni::kInvalidBody&&value.motion&&value.motion!=ni::kInvalidBody&&
             value.collisionObject&&value.ownerNode&&value.shape;
     }
-    inline ni::BodyCreate makeSupplementBodyRequest(const ni::BodySnapshot& source,std::uint32_t filter) {
-        // readBody supplies native BODY axes already. NiRows would transpose
-        // them again, preserving the origin but rotating the physical shape
-        // incorrectly. The provider retains this basis for placement and drive.
-        return {.filter=filter,.source=source.identity,.poseBasis=ni::PoseBasis::BodyStoredAxes,
-            .pose=source.world,.name="SCISSORS_Redux_Limb"};
-    }
+    // What a native limb body says about itself: identity, filter, body flags
+    // and its deactivation island (-1 when it belongs to none).
     struct SourceState {
         SourceIdentity identity{};
         std::uint32_t filter{},flags{};
@@ -27,6 +22,6 @@ namespace redux::npc {
         bool hasNativePresence() const {return presence!=-1||(flags&0x40000)!=0;}
         bool needsSupplement() const {return animatedLimb()&&!hasNativePresence();}
         bool canDrive(const SourceIdentity& expected) const {return needsSupplement()&&identity==expected;}
-        static SourceState from(const ni::BodySnapshot& body){return {body.identity,body.filter,body.flags,body.membership};}
+        template<class Sample> static SourceState from(const Sample& body){return {body.identity,body.filter,body.flags,body.island};}
     };
 }

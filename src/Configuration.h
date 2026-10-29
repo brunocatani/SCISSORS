@@ -1,5 +1,5 @@
 #pragma once
-#include <SCISSORS_Redux/ConfigurationV1_1.h>
+#include <SCISSORS_Redux/Configuration.h>
 #include <atomic>
 #include <filesystem>
 #include <memory>
@@ -20,7 +20,7 @@ namespace redux {
         ~Configuration();
         bool initialize(const std::filesystem::path& directory, bool watch = true);
         bool reload();
-        config::Status snapshot(config::SnapshotV1* result) const noexcept;
+        config::Status snapshot(config::Snapshot* result) const noexcept;
         config::Status setValue(config::Setting id, std::uint32_t value, std::string& error);
     private:
         class Watcher;

@@ -1,6 +1,7 @@
 #pragma once
 #include "Services.h"
 #include "NpcCollisionSource.h"
+#include "ShapeView.h"
 #include <RE/Bethesda/BSPointerHandle.h>
 #include <array>
 
@@ -8,7 +9,7 @@ namespace redux {
     class NpcCollision {
         struct Limb {
             ni::BodyIdentity source{};
-            Body body;
+            havok::OwnedBody body;
             std::array<char,40> name{};
             bool enabled{},failed{},seen{};
         };
@@ -23,15 +24,17 @@ namespace redux {
         float _discovery{},_sourceAge{},_logInterval{};
         std::size_t _lastActive{},_lastPooled{};
         std::uint32_t _driveFailures{},_staleSuppressions{};
-        std::array<ni::BodyVisual,ni::kMaxVisualBodies> _visuals{};
+        ShapeView _view;
         void release(Services&,Actor&);
         void discover(Services&,const ni::Frame&);
         void scan(Services&,Actor&,RE::NiAVObject*);
     public:
         bool resolveSupplement(Services&,std::uint32_t,RE::ActorHandle&,ni::BodyIdentity&) const;
-        void clear(Services&);
+        // inUpdate: called from ROCK's Update callback, where the obstacle mask may change.
+        void clear(Services&,bool inUpdate);
         void update(Services&,const ni::Frame&);
         void step(Services&,const ni::Frame&);
-        void draw(Services&,const ni::Frame&);
+        // Game thread (Core frame): publishes the NPC shape views through RPS UI.
+        void draw(Services&);
     };
 }

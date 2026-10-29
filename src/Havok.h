@@ -1,0 +1,114 @@
+#pragma once
+#include <ROCK/NativeInteraction.h>
+#include <RPS/Runtime/Constraint.h>
+#include <RPS/Runtime/GeneratedBody.h>
+#include <RPS/Runtime/PhysicsApi.h>
+#include <RPS/Runtime/RuntimeModule.h>
+#include <RE/NetImmerse/NiTransform.h>
+#include <cstdint>
+
+namespace RE { class NiCollisionObject; class TESObjectREFR; }
+
+// Redux's own Havok access (ROCK 1.0 stopped proxying body work). Bodies and
+// constraints are created and retired only on the thread that runs ROCK's
+// NativeInteraction update callback, which owns both framework services.
+namespace redux::havok {
+    namespace ni = rock::api::native_interaction;
+    namespace physics = RPS::Runtime::Physics;
+    inline constexpr std::uint32_t kInvalidBody = ni::kInvalidBody;
+
+    // One live body copied in a single safe epoch. The identity is the same
+    // witness ROCK compares for weapon contact exclusion.
+    struct BodySample {
+        ni::BodyIdentity identity{};
+        physics::Transform raw{};   // hknp body transform: Havok units, rotation columns
+        RE::NiTransform world{};    // the same pose in game units and Ni stored axes
+        std::uint32_t filter{}, flags{};
+        std::int32_t island{ -1 };  // deactivation island; -1 when the body is in none
+        std::uint16_t material{};
+        std::uint8_t motionProperties{};
+        bool valid{};
+    };
+
+    // NiStoredAxes row i is hknp body column i (ROCK TransformMath
+    // hknpBodyColumnsToNiStoredAxes); translation scales between units.
+    inline RE::NiTransform toGame(const physics::Transform& raw, float havokToGame) {
+        RE::NiTransform result{};
+        const physics::Vector4* columns[3]{ &raw.column0, &raw.column1, &raw.column2 };
+        for (int row = 0; row < 3; ++row) {
+            result.rotate.entry[row][0] = columns[row]->x;
+            result.rotate.entry[row][1] = columns[row]->y;
+            result.rotate.entry[row][2] = columns[row]->z;
+            result.rotate.entry[row][3] = 0;
+        }
+        result.translate = { raw.translation.x * havokToGame, raw.translation.y * havokToGame, raw.translation.z * havokToGame };
+        result.scale = 1;
+        return result;
+    }
+    inline physics::Transform toHavok(const RE::NiTransform& world, float gameToHavok) {
+        physics::Transform result{};
+        physics::Vector4* columns[3]{ &result.column0, &result.column1, &result.column2 };
+        for (int row = 0; row < 3; ++row)
+            *columns[row] = { world.rotate.entry[row][0], world.rotate.entry[row][1], world.rotate.entry[row][2], 0 };
+        result.translation = { world.translate.x * gameToHavok, world.translate.y * gameToHavok, world.translate.z * gameToHavok, 1 };
+        return result;
+    }
+
+    class Runtime {
+    public:
+        // Load time: detect the executable and verify every native entry used directly.
+        bool initialize();
+        // ROCK's update callback: binds the step's world, creating the
+        // services on first use. A world change drops the old constraint service.
+        bool bind(std::uintptr_t world, std::uintptr_t bhkWorld, float gameToHavok, float havokToGame);
+        // ROCK's retire callback, after every module retired what it holds.
+        void retireWorld();
+        // Each preCollide: the previous physics step has completed.
+        void completedStep();
+
+        [[nodiscard]] bool ready() const { return _bound; }
+        [[nodiscard]] void* world() const { return _world; }
+        [[nodiscard]] void* bhkWorld() const { return _bhkWorld; }
+        [[nodiscard]] float gameToHavok() const { return _gameToHavok; }
+        [[nodiscard]] float havokToGame() const { return _havokToGame; }
+        [[nodiscard]] const RPS::Runtime::RuntimeModule& module() const { return _module; }
+
+        bool read(std::uint32_t body, BodySample& out) const;
+        // Adds one Havok reference to the source body's shape while the body
+        // still matches identity, in one read epoch. Release with releaseShape.
+        const void* retainShape(const ni::BodyIdentity& identity) const;
+        static void releaseShape(const void* shape);
+        std::uint32_t resolve(const RE::NiCollisionObject* collision) const;
+        RE::TESObjectREFR* reference(const BodySample& body) const;
+        // Native bhkNPCollisionObject::DriveToKeyFrame; keyframed bodies only.
+        bool driveToKeyFrame(void* collisionObject, const physics::Transform& target, float seconds) const;
+
+        physics::GeneratedBodyService bodies;
+        physics::ConstraintService constraints;
+
+    private:
+        RPS::Runtime::RuntimeModule _module{};
+        void* _world{};
+        void* _bhkWorld{};
+        float _gameToHavok{}, _havokToGame{};
+        bool _initialized{}, _bound{};
+    };
+
+    // A keyframed body Redux owns. Retirement goes through the framework's
+    // grace window, so no physics reader sees freed native objects.
+    class OwnedBody {
+    public:
+        bool create(Runtime& runtime, const void* shape, std::uint32_t filter, std::uint16_t material,
+            const physics::Transform& pose, const char* name);
+        void retire(Runtime& runtime);
+        bool place(Runtime& runtime, const physics::Transform& pose);
+        bool drive(Runtime& runtime, const physics::Transform& pose, float seconds);
+        bool filter(Runtime& runtime, std::uint32_t value);
+        [[nodiscard]] bool valid() const { return _body.valid(); }
+        [[nodiscard]] std::uint32_t id() const { return _body.valid() ? _body.bodyId().value : kInvalidBody; }
+        [[nodiscard]] void* collisionObject() const { return _body.collisionObject(); }
+
+    private:
+        physics::GeneratedBody _body;
+    };
+}
