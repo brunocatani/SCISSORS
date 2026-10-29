@@ -42,6 +42,19 @@ namespace redux::havok {
         bool finite(const physics::Transform& t){return t.finite();}
     }
 
+    const char* toString(ReadFailure::Stage stage) {
+        using Stage=ReadFailure::Stage;
+        switch(stage) {
+        case Stage::None:return "none";
+        case Stage::Unbound:return "unbound";
+        case Stage::Guard:return "read-guard";
+        case Stage::Snapshot:return "snapshot";
+        case Stage::SceneOwner:return "scene-owner";
+        case Stage::Resolve:return "resolve";
+        case Stage::Mismatch:return "body-mismatch";
+        }
+        return "unknown";
+    }
     bool Runtime::initialize() {
         if(_initialized)return true;
         _module=RPS::Runtime::RuntimeModule::detect();
@@ -83,18 +96,21 @@ namespace redux::havok {
     }
     void Runtime::completedStep(){(void)bodies.serviceCompletedPhysicsSteps(1);}
 
-    bool Runtime::read(std::uint32_t body,BodySample& out) const {
+    bool Runtime::read(std::uint32_t body,BodySample& out,ReadFailure* failure) const {
         out={};
-        if(!_bound||body==kInvalidBody)return false;
+        using Stage=ReadFailure::Stage;
+        const auto fail=[&](Stage stage,std::uint8_t status=0){if(failure)*failure={stage,status};return false;};
+        if(!_bound||body==kInvalidBody)return fail(Stage::Unbound);
         physics::WorldReadGuard guard(_module,_world);
-        if(!guard.active())return false;
+        if(!guard.active())return fail(Stage::Guard);
         const auto snapshot=physics::snapshotBodyDuringSafeEpoch(_world,physics::BodyId{body});
-        if(!snapshot.valid||snapshot.body.bodyId.value!=body||!snapshot.body.shapeAddress||!finite(snapshot.body.transform))return false;
+        if(!snapshot.valid||snapshot.body.bodyId.value!=body||!snapshot.body.shapeAddress||!finite(snapshot.body.transform))return fail(Stage::Snapshot);
         auto* collision=reinterpret_cast<void*>(snapshot.body.userDataAddress);
         auto* owner=sceneOwner(collision);
-        if(!owner)return false;
+        if(!owner)return fail(Stage::SceneOwner);
         const auto resolved=physics::resolveCollisionObjectBody(collision,owner,_world);
-        if(!resolved||resolved.bodyId.value!=body)return false;
+        if(!resolved)return fail(Stage::Resolve,static_cast<std::uint8_t>(resolved.status));
+        if(resolved.bodyId.value!=body)return fail(Stage::Mismatch);
         const auto& native=snapshot.body;
         out.identity={body,native.motionIndex,native.userDataAddress,reinterpret_cast<std::uintptr_t>(owner),native.shapeAddress,native.collisionFilterInfo>>16};
         out.raw=native.transform;out.world=toGame(native.transform,_havokToGame);
@@ -113,14 +129,16 @@ namespace redux::havok {
         return RPS::Runtime::addHavokReference(shape)?shape:nullptr;
     }
     void Runtime::releaseShape(const void* shape){if(shape)(void)RPS::Runtime::releaseHavokReference(const_cast<void*>(shape));}
-    std::uint32_t Runtime::resolve(const RE::NiCollisionObject* collision) const {
-        if(!_bound||!collision)return kInvalidBody;
+    std::uint32_t Runtime::resolve(const RE::NiCollisionObject* collision,ReadFailure* failure) const {
+        using Stage=ReadFailure::Stage;
+        const auto fail=[&](Stage stage,std::uint8_t status=0){if(failure)*failure={stage,status};return kInvalidBody;};
+        if(!_bound||!collision)return fail(Stage::Unbound);
         auto* object=const_cast<RE::NiCollisionObject*>(collision);
-        auto* owner=sceneOwner(object);if(!owner)return kInvalidBody;
+        auto* owner=sceneOwner(object);if(!owner)return fail(Stage::SceneOwner);
         physics::WorldReadGuard guard(_module,_world);
-        if(!guard.active())return kInvalidBody;
+        if(!guard.active())return fail(Stage::Guard);
         const auto resolved=physics::resolveCollisionObjectBody(object,owner,_world);
-        return resolved?resolved.bodyId.value:kInvalidBody;
+        return resolved?resolved.bodyId.value:fail(Stage::Resolve,static_cast<std::uint8_t>(resolved.status));
     }
     RE::TESObjectREFR* Runtime::reference(const BodySample& body) const {
         return body.valid&&g_findReference&&body.identity.ownerNode?g_findReference(reinterpret_cast<void*>(body.identity.ownerNode)):nullptr;

@@ -27,7 +27,14 @@ namespace redux {
         ShapeView _view;
         void release(Services&,Actor&);
         void discover(Services&,const ni::Frame&);
-        void scan(Services&,Actor&,RE::NiAVObject*);
+        // Why scanned collision objects did not become limbs; logged once per
+        // first discovery of an actor so a broken read path is diagnosable.
+        struct ScanTrace {
+            std::uint32_t collisions{},resolveFailed{},readFailed{},notLimb{};
+            havok::ReadFailure firstResolve{},firstRead{};
+            std::uint32_t firstFilter{},firstFlags{};
+        };
+        void scan(Services&,Actor&,RE::NiAVObject*,ScanTrace*);
     public:
         bool resolveSupplement(Services&,std::uint32_t,RE::ActorHandle&,ni::BodyIdentity&) const;
         // inUpdate: called from ROCK's Update callback, where the obstacle mask may change.

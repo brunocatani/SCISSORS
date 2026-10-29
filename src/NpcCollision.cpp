@@ -30,16 +30,24 @@ namespace redux {
         // Outside Update ROCK refuses the call; its own retirement already drops the mask.
         if(inUpdate)api.native->setDynamicObstacleLayers(api.owner,0);
     }
-    void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root) {
+    void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root,ScanTrace* trace) {
         for(auto& limb:actor.limbs)limb.seen=false;
         std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;
         std::size_t cursor=0,queued=1;bool truncated=false;
         while(cursor<queued) {
             auto* node=nodes[cursor++];
             if(auto* collision=node->collisionObject.get()) {
-                havok::BodySample sample{};
-                const auto id=api.havok.resolve(collision);
-                if(id!=havok::kInvalidBody&&api.read(id,sample)&&npc::SourceState::from(sample).animatedLimb()) {
+                havok::BodySample sample{};havok::ReadFailure failure{};
+                const auto id=api.havok.resolve(collision,&failure);
+                const bool readable=id!=havok::kInvalidBody&&api.havok.read(id,sample,&failure);
+                const bool animated=readable&&npc::SourceState::from(sample).animatedLimb();
+                if(trace) {
+                    ++trace->collisions;
+                    if(id==havok::kInvalidBody){if(!trace->resolveFailed++)trace->firstResolve=failure;}
+                    else if(!readable){if(!trace->readFailed++)trace->firstRead=failure;}
+                    else if(!animated&&!trace->notLimb++){trace->firstFilter=sample.filter;trace->firstFlags=sample.flags;}
+                }
+                if(animated) {
                     Limb* found=nullptr;Limb* empty=nullptr;
                     for(auto& limb:actor.limbs){if(limb.source==sample.identity){found=&limb;break;}if(!npc::valid(limb.source)&&!empty)empty=&limb;}
                     if(!found){found=empty;if(found){found->source=sample.identity;const auto* name=node->name.c_str();std::snprintf(found->name.data(),found->name.size(),"%s",name?name:"unnamed");}}
@@ -84,8 +92,14 @@ namespace redux {
             auto actor=candidates[i].handle.get();auto* root=actor?actor->Get3D():nullptr;if(!root)continue;
             if(slot->root&&slot->root!=reinterpret_cast<std::uintptr_t>(root))release(api,*slot);
             const bool first=!slot->form;slot->handle=candidates[i].handle;slot->form=candidates[i].form;slot->root=reinterpret_cast<std::uintptr_t>(root);
-            scan(api,*slot,root);
-            if(first){std::size_t limbs=0;for(const auto& limb:slot->limbs)limbs+=npc::valid(limb.source);spdlog::info("NPC source discovery: actor={:08X} limbs={}",slot->form,limbs);}
+            ScanTrace trace{};
+            scan(api,*slot,root,first?&trace:nullptr);
+            if(first) {
+                std::size_t limbs=0;for(const auto& limb:slot->limbs)limbs+=npc::valid(limb.source);
+                spdlog::info("NPC source discovery: actor={:08X} limbs={} collisions={} resolveFailed={} ({}/{}) readFailed={} ({}/{}) notLimb={} (filter={:08X} flags={:08X})",
+                    slot->form,limbs,trace.collisions,trace.resolveFailed,havok::toString(trace.firstResolve.stage),trace.firstResolve.status,
+                    trace.readFailed,havok::toString(trace.firstRead.stage),trace.firstRead.status,trace.notLimb,trace.firstFilter,trace.firstFlags);
+            }
         }
     }
     void NpcCollision::update(Services& api,const ni::Frame& frame) {

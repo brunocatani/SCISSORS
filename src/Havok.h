@@ -54,6 +54,15 @@ namespace redux::havok {
         return result;
     }
 
+    // Where a body read or collision resolve stopped; status is the
+    // framework's CollisionBodyResolveStatus for the Resolve stage.
+    struct ReadFailure {
+        enum class Stage : std::uint8_t { None, Unbound, Guard, Snapshot, SceneOwner, Resolve, Mismatch };
+        Stage stage{ Stage::None };
+        std::uint8_t status{};
+    };
+    [[nodiscard]] const char* toString(ReadFailure::Stage stage);
+
     class Runtime {
     public:
         // Load time: detect the executable and verify every native entry used directly.
@@ -73,12 +82,12 @@ namespace redux::havok {
         [[nodiscard]] float havokToGame() const { return _havokToGame; }
         [[nodiscard]] const RPS::Runtime::RuntimeModule& module() const { return _module; }
 
-        bool read(std::uint32_t body, BodySample& out) const;
+        bool read(std::uint32_t body, BodySample& out, ReadFailure* failure = nullptr) const;
         // Adds one Havok reference to the source body's shape while the body
         // still matches identity, in one read epoch. Release with releaseShape.
         const void* retainShape(const ni::BodyIdentity& identity) const;
         static void releaseShape(const void* shape);
-        std::uint32_t resolve(const RE::NiCollisionObject* collision) const;
+        std::uint32_t resolve(const RE::NiCollisionObject* collision, ReadFailure* failure = nullptr) const;
         RE::TESObjectREFR* reference(const BodySample& body) const;
         // Native bhkNPCollisionObject::DriveToKeyFrame; keyframed bodies only.
         bool driveToKeyFrame(void* collisionObject, const physics::Transform& target, float seconds) const;
