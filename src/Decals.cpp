@@ -74,7 +74,7 @@ namespace redux::decals {
             if(!installed||!p.textures||!p.cell||!*manager)return false;
             RE::NiPoint3 into{},along{};
             if(!unit(p.into,into))return false;
-            // Project the texture axis onto the surface plane.
+            // Project the texture's vertical axis onto the surface plane.
             if(!unit(RE::NiPoint3{p.along.x-into.x*dot(p.along,into),p.along.y-into.y*dot(p.along,into),p.along.z-into.z*dot(p.along,into)},along)) {
                 const RE::NiPoint3 helper=std::abs(into.z)<0.9f?RE::NiPoint3{0,0,1}:RE::NiPoint3{1,0,0};
                 if(!unit(cross(helper,into),along))return false;
@@ -82,10 +82,12 @@ namespace redux::decals {
             Record record;construct(&record);
             // Rows as 141D13BC0 builds them for the vanilla impacts: row 2 is the
             // projection axis (into the surface) and cross(row0,row1) = -row2.
-            record.vector(0x00,along);record.vector(0x10,cross(along,into));record.vector(0x20,into);
+            // Row 1 is the texture's vertical axis.
+            record.vector(0x00,cross(into,along));record.vector(0x10,along);record.vector(0x20,into);
             record.vector(0x30,p.position);record.vector(0x40,into);
             record.set(0x78,p.textures);
-            record.set(0x8C,p.length);record.set(0x90,p.skin?p.length:p.width);record.set(0x94,p.depth);
+            // Width spans row 0, length row 1; a skinned decal scales by +0x8C alone.
+            record.set(0x8C,p.skin?p.length:p.width);record.set(0x90,p.length);record.set(0x94,p.depth);
             record.set(0x98,p.cell);record.set(0xA0,p.parallaxScale);record.set(0xB0,p.shininess);
             record.set(0xB8,0.0f); // no merging with nearby decals: stains overlap
             record.set(0xBC,p.colour[0]);record.set(0xC0,p.colour[1]);record.set(0xC4,p.colour[2]);

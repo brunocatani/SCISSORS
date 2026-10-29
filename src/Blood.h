@@ -13,6 +13,8 @@
 // ROCK's world raycast within its per-frame budget and places the stains.
 namespace redux::blood {
     bool install(); // load time, after decals::install
+    // Game data ready: binds the wound texture sets of SCISSORS_Redux.esp.
+    void bindArt() noexcept;
     void enable(bool value) noexcept;
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept;
 }

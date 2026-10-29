@@ -7,6 +7,7 @@
 #include <RE/Bethesda/Events.h>
 #include <RE/Bethesda/TESBoundObjects.h>
 #include <RE/Bethesda/TESForms.h>
+#include <RE/Bethesda/TESDataHandler.h>
 #include <ROCK/Collision.h>
 #include <Windows.h>
 #include <algorithm>
@@ -59,17 +60,23 @@ namespace redux::blood {
         };
 
         enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        const char* name(Kind kind) {
-            switch(kind){case Kind::Slash:return "slash";case Kind::Stab:return "stab";case Kind::Blunt:return "blunt";case Kind::Punch:return "punch";default:return "bullet";}
+        // Wound texture sets in SCISSORS_Redux.esp: four variants per family,
+        // whole textures, long axis vertical (data/plugin/SCISSORS_Redux).
+        constexpr char kPlugin[]="SCISSORS_Redux.esp";
+        enum class Family : std::uint8_t {Bullet,Slash,Puncture,Blunt,Count};
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Family::Count)> kFirstVariant{0x800,0x804,0x808,0x80C};
+        constexpr std::size_t kVariants=4;
+        // Written once on the main thread at game data ready, before any hit;
+        // read-only afterwards.
+        std::array<std::array<RE::BGSTextureSet*,kVariants>,static_cast<std::size_t>(Family::Count)> woundSets{};
+        std::atomic<bool> woundArt{};
+        Family family(Kind kind) {
+            switch(kind){case Kind::Slash:return Family::Slash;case Kind::Stab:return Family::Puncture;case Kind::Bullet:return Family::Bullet;default:return Family::Blunt;}
         }
-        // Vanilla Fallout4.esm stand-ins until RPS_Decals.esp provides cut,
-        // puncture, contusion and drop-stain sets; only these forms change.
-        struct Art {std::uint32_t form;bool atlas,alphaBlend;float colour[3];};
-        constexpr Art kCut{0x0BA4B7,true,true,{1.0f,1.0f,1.0f}};               // DecalBloodSmear01
-        constexpr Art kPuncture{0x2402D0,true,false,{0.82f,0.33f,0.35f}};      // DecalBloodHit01Organic
-        constexpr Art kStain{0x03059C,true,true,{1.0f,1.0f,1.0f}};             // DecalBloodSplatMed
-        RE::BGSTextureSet* textures(const Art& art) {
-            auto* form=RE::TESForm::GetFormByID(art.form);return form?form->As<RE::BGSTextureSet>():nullptr;
+        // World stains keep the vanilla splatter atlas until stain art exists.
+        constexpr std::uint32_t kStainForm=0x03059C; // Fallout4.esm DecalBloodSplatMed, 2x2 atlas
+        RE::BGSTextureSet* stainTextures() {
+            auto* form=RE::TESForm::GetFormByID(kStainForm);return form?form->As<RE::BGSTextureSet>():nullptr;
         }
 
         // One hit, copied on the hit thread for the game thread. Velocity is the
@@ -106,33 +113,32 @@ namespace redux::blood {
         }
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
-            const Art& art=hit.kind==Kind::Slash?kCut:kPuncture;
-            auto* set=textures(art);
+            static thread_local Random random{0x2545F491u};
+            auto* set=woundArt.load(std::memory_order_acquire)?
+                woundSets[static_cast<std::size_t>(family(hit.kind))][static_cast<std::size_t>(random.next()*kVariants)%kVariants]:nullptr;
             if(!skin||!cell||!set){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const auto m=motion(hit);
-            static thread_local Random random{0x2545F491u};
             decals::Placement p{};
             p.position=hit.point;p.into=mul(hit.outward,-1.0f);p.along=m.tangent;
             switch(hit.kind) {
             case Kind::Slash:p.length=std::clamp(8.0f+m.across*5.0f,10.0f,30.0f);break;
             case Kind::Stab:p.length=9.0f;break;
             case Kind::Blunt:p.length=std::clamp(8.0f+m.closing*2.5f,9.0f,18.0f);break;
-            case Kind::Punch:p.length=8.0f;break;
-            default:p.length=6.0f;break;
+            case Kind::Punch:p.length=10.0f;break;
+            default:p.length=10.0f;break; // the entry hole fills about a third of its texture
             }
             // Shallow projection: deep enough for skin curvature, too shallow to
             // print through to the far side of a limb.
             p.width=p.length;p.depth=8.0f;
-            p.textures=set;p.subTexture=art.atlas?random.quarter():0xFF;
-            std::copy(std::begin(art.colour),std::end(art.colour),p.colour);
-            p.alphaBlend=art.alphaBlend;p.shininess=1.0f;p.parallaxScale=1.0f;
+            // The wound records' decal data: whole textures, no blend flags.
+            p.textures=set;p.subTexture=0xFF;p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
             p.skin=skin;p.cell=cell;
             // Every skin partition: the engine's limb bit (DED720 + 1, as DF56F0
             // builds it) leaves head hits undecaled; the projection box keeps
             // the wound local.
             p.bodyParts=0xFFFFFFFEu;
-            // Only a cut has a direction; round wounds keep the engine's spin.
-            p.oriented=hit.kind==Kind::Slash;
+            // Cuts and punctures lie along the stroke; round wounds keep the engine's spin.
+            p.oriented=hit.kind==Kind::Slash||hit.kind==Kind::Stab;
             if(decals::place(p))wounds.fetch_add(1,std::memory_order_relaxed);else refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
@@ -265,7 +271,7 @@ namespace redux::blood {
         // Forensic stain: a drop striking at angle a leaves an ellipse whose
         // width/length = sin(a), its long axis along the drop's travel.
         void placeStains(double now) {
-            auto* set=textures(kStain);
+            auto* set=stainTextures();
             std::uint32_t budget=6;
             for(std::size_t i=0;i<stainCount&&budget>0;) {
                 const Stain s=stains[i];
@@ -280,8 +286,7 @@ namespace redux::blood {
                 p.position=s.point;p.into=mul(normal,-1.0f);p.along=incoming;
                 p.width=s.size;p.length=s.size/sine;p.depth=8.0f;
                 p.textures=set;p.subTexture=spatter.quarter();
-                std::copy(std::begin(kStain.colour),std::end(kStain.colour),p.colour);
-                p.alphaBlend=kStain.alphaBlend;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
+                p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
                 if(decals::place(p))++placed;else ++refusedStains;
             }
         }
@@ -337,6 +342,19 @@ namespace redux::blood {
         installed=true;spdlog::info("Blood hooks ready: hit handler and both vanilla decal placements verified");return true;
     }
     void enable(bool value) noexcept {enabled.store(value&&installed,std::memory_order_release);}
+    void bindArt() noexcept {
+        try {
+            auto* data=RE::TESDataHandler::GetSingleton();
+            bool complete=data&&data->LookupModByName(kPlugin);
+            for(std::size_t f=0;complete&&f<woundSets.size();++f)for(std::size_t v=0;v<kVariants;++v) {
+                woundSets[f][v]=data->LookupForm<RE::BGSTextureSet>(kFirstVariant[f]+static_cast<std::uint32_t>(v),kPlugin);
+                complete=complete&&woundSets[f][v];
+            }
+            woundArt.store(complete,std::memory_order_release);
+            if(complete)spdlog::info("Wound decals bound: {} families x {} variants from {}",woundSets.size(),kVariants,kPlugin);
+            else spdlog::error("{} is not active or incomplete; wounds disabled (spatter continues)",kPlugin);
+        }catch(...){woundArt.store(false,std::memory_order_release);}
+    }
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept {
         try {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);

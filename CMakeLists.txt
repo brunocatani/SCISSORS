@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.26)
 project(SCISSORS_Redux VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -14,7 +14,7 @@ set(ROCK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ROCK/include" CACHE PATH "R
 set(RPSFramework_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../my_frameworks_and_sdks/RPS_Framework/build-fast/stage/lib/cmake/RPSFramework" CACHE PATH "RPS Framework staged package")
 set(RPS_UI_SDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../ui_mods/RPS_UI_Framework/SDK/include" CACHE PATH "RPS UI Framework SDK headers")
 option(BUILD_REDUX_TESTS "Build targeted native-interaction tests" OFF)
-option(POST_BUILD_COPY_PLUGIN "Deploy development DLL and symbols" OFF)
+option(POST_BUILD_COPY_PLUGIN "Deploy development DLL, symbols, plugin and textures" OFF)
 set(COPY_PLUGIN_BASE_PATH "D:/FO4/mods/SCISSORS_Redux" CACHE PATH "Redux-only deployment")
 
 add_subdirectory("${COMMON_LIB_F4VR_PATH}" "CommonLibF4")
@@ -33,6 +33,9 @@ if(POST_BUILD_COPY_PLUGIN)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_PDB_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
+    # Wound decal texture sets (built from data/plugin with Spriggit) and their textures.
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/SCISSORS_Redux.esp" "${COPY_PLUGIN_BASE_PATH}/"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Textures" "${COPY_PLUGIN_BASE_PATH}/Textures"
     VERBATIM)
 endif()
 if(BUILD_REDUX_TESTS)

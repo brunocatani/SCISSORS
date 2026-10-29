@@ -168,8 +168,8 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
+        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();runtime().connect();break;
         case F4SE::MessagingInterface::kGameLoaded:
-        case F4SE::MessagingInterface::kGameDataReady:
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame:runtime().connect();break;
         // ROCK retires extension resources before world teardown and keeps the

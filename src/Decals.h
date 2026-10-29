@@ -14,8 +14,10 @@ namespace redux::decals {
     struct Placement {
         RE::NiPoint3 position{};
         RE::NiPoint3 into{};    // unit projection direction, into the surface
-        RE::NiPoint3 along{};   // unit texture U axis on the surface (cut or travel direction)
-        float length{}, width{}, depth{}; // game units; skinned decals are square (length)
+        // Unit direction on the surface that the texture's top points along:
+        // the cut, or the travel of the blood (decal art convention).
+        RE::NiPoint3 along{};
+        float length{}, width{}, depth{}; // length along `along`; skinned decals are square (length)
         RE::BGSTextureSet* textures{};
         std::uint8_t subTexture{0xFF}; // 0..3 for a 2x2 atlas, 0xFF for a whole texture
         float colour[3]{1.0f,1.0f,1.0f};
