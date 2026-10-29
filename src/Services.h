@@ -1,5 +1,6 @@
 #pragma once
 #include <ROCK/Client.h>
+#include <ROCK/Hands.h>
 #include <ROCK/NativeInteraction.h>
 #include <ROCK/TransformMath.h>
 #include "Configuration.h"
@@ -16,6 +17,7 @@ namespace redux {
     struct Services {
         rock::api::OwnerToken owner{};
         const ni::Api* native{};
+        const rock::api::hands::Api* hands{}; // Tracked hand poses and weapon roles for unarmed strikes.
         havok::Runtime havok;
         WorldDraw draw;
         Settings settings;

@@ -18,7 +18,9 @@ namespace redux {
         Services _services;
         NpcCollision _npcs;
         std::array<BladePenetration,kWeaponSlots> _blades{BladePenetration{0},BladePenetration{1}};
-        std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{0},PhysicalMelee{1}};
+        using Striker=PhysicalMelee::Striker;
+        std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{Striker::Weapon,0},PhysicalMelee{Striker::Weapon,1}};
+        std::array<PhysicalMelee,2> _fists{PhysicalMelee{Striker::Hand,0},PhysicalMelee{Striker::Hand,1}}; // right, left
         std::uint64_t _frameCallback{};
         bool _registered{},_registrationFailureLogged{};
         std::atomic<bool> _faulted{};
@@ -42,6 +44,7 @@ namespace redux {
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
+            for(auto& fist:_fists)fist.dispatch(_services,frame);
             native_melee::report();
             _npcs.draw(_services);
             _services.draw.flush();
@@ -54,6 +57,7 @@ namespace redux {
                 app.run([&] {
                     app._services.havok.bind(frame->world,frame->bhkWorld,frame->gameToHavok,frame->havokToGame);
                     app._npcs.update(app._services,*frame);
+                    for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
                 });
             };
             callbacks.preCollide=[](const ni::Frame* frame,void* value) noexcept {
@@ -65,6 +69,7 @@ namespace redux {
                 auto& app=self(value);
                 app.run([&] {
                     for(auto& melee:app._melee)melee.retire();
+                    for(auto& fist:app._fists)fist.retire();
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
                     app._services.havok.retireWorld();
@@ -92,6 +97,10 @@ namespace redux {
                 auto& app=self(value);if(!slotValid(slot))return;
                 app.run([&]{app._melee[slot].retire();app._blades[slot].retire(app._services);},true);
             };
+            callbacks.handContact=[](const ni::HandContact* contact,void* value) noexcept {
+                auto& app=self(value);if(contact->hand>=app._fists.size())return;
+                app.run([&]{app._fists[contact->hand].contact(app._services,*contact);});
+            };
             callbacks.classifySelection=[](const ni::SelectionQuery* query,ni::SelectionReply* result,void* value) noexcept {
                 auto& app=self(value);app.run([&]{corpse_interaction::classify(app._services,*query,*result);});
             };
@@ -109,7 +118,7 @@ namespace redux {
                 self(value).run([&]{actor_effects::impact(*query,*result);});
             };
             const auto status=_services.native->registerExtension(_services.owner,&callbacks);
-            if(status==Status::Ok){_registered=true;spdlog::info("ROCK NativeInteraction 2.0 bound: NPC collision, blade interaction for both weapon slots and corpse selection ready");}
+            if(status==Status::Ok){_registered=true;spdlog::info("ROCK NativeInteraction 2.0 bound: NPC collision, blade interaction and physical melee for both weapon slots and free hands, corpse selection ready");}
             else if(status!=Status::NotReady&&!_registrationFailureLogged){_registrationFailureLogged=true;spdlog::error("Native interaction registration rejected: status={}",static_cast<unsigned>(status));}
         }
     public:
@@ -124,9 +133,11 @@ namespace redux {
                 constexpr auto corePermissions=static_cast<std::uint32_t>(rock::api::core::Permission::Read)|static_cast<std::uint32_t>(rock::api::core::Permission::Callbacks);
                 const auto coreStatus=_client.acquire(corePermissions,_core);
                 const auto nativeStatus=coreStatus==Status::Ok?_client.acquire(ni::kSupportedPermissions,_services.native):Status::NotReady;
-                if(coreStatus!=Status::Ok||nativeStatus!=Status::Ok) {
-                    spdlog::error("ROCK Core 2.0 / NativeInteraction 2.0 unavailable: core={} native={}",static_cast<unsigned>(coreStatus),static_cast<unsigned>(nativeStatus));
-                    _client.close();_services.native=nullptr;return;
+                const auto handsStatus=nativeStatus==Status::Ok?_client.acquire(rock::api::hands::kSupportedPermissions,_services.hands):Status::NotReady;
+                if(coreStatus!=Status::Ok||nativeStatus!=Status::Ok||handsStatus!=Status::Ok) {
+                    spdlog::error("ROCK Core / NativeInteraction / Hands 2.0 unavailable: core={} native={} hands={}",static_cast<unsigned>(coreStatus),
+                        static_cast<unsigned>(nativeStatus),static_cast<unsigned>(handsStatus));
+                    _client.close();_services.native=nullptr;_services.hands=nullptr;return;
                 }
                 _services.owner=_client.owner();_services.configurationRevision=0;
                 if(_core->registerFrameCallback(_services.owner,&onFrame,this,&_frameCallback)!=Status::Ok){_client.close();_services.owner=0;spdlog::error("ROCK frame callback registration failed");return;}

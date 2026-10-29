@@ -18,8 +18,9 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - Redux is the sole authority for its INIs and its Configuration API (2.0, `include/SCISSORS_Redux/Configuration.h`; major 1 is refused). PALM binds `SCISSORS_Redux_GetConfiguration` in `SCISSORS_Redux.dll`; never read ROCK or legacy SCISSORS INIs. Its NPC visualization master is independent of ROCK's.
 - The configuration worker is event-driven and has no engine access. Game callbacks consume its atomic snapshot without file I/O. Preserve unrelated INI bytes and create developer overrides only when a value differs from its compiled default.
 
-## Physical blade melee
+## Physical melee
 
-- Redux owns admission, blade-surface and motion qualification, contact episodes, actor and limb mapping, NPC weapon-clash exclusion, and the native actor-hit and impact-builder call-site hooks. ROCK owns only the contact publication, including the manifold normal (NativeInteraction `Contact`).
-- `bPhysicalBladeMelee` is developer-only with compiled default false.
+- Strikers are each ROCK weapon slot and each hand that holds no weapon grip (ROCK Hands roles). Profiled blades strike only with the blade surface; every other weapon strikes with its whole body (a gun as a native bash); a free hand strikes with palm or fingers as the race's unarmed weapon. Automatic melee and thrown weapons stay native.
+- Redux owns admission, striking-surface and motion qualification, contact episodes, actor and limb mapping, NPC weapon-clash exclusion, and the native actor-hit and impact-builder call-site hooks. ROCK owns only the contact publications, including the manifold normal (NativeInteraction `Contact` and `HandContact`).
+- `bPhysicalMelee` is developer-only with compiled default false.
 - Never treat a raw proximity selection as physical contact or apply damage inside physics callbacks. Core dispatch revalidates copied identities and holds the node only during the native call, because native damage can dismember it.

@@ -4,12 +4,19 @@
 #include <cstdint>
 
 namespace redux::native_melee {
+    // How a player weapon form strikes physically. Native keeps the game's
+    // own hits: automatic melee (continuous damage) and thrown weapons.
+    // Blade: knife/sword families with a profiled blade surface. Body: every
+    // other weapon, a gun as a bash, and no weapon (form 0) as unarmed.
+    enum class Owner { Native, Blade, Body };
+    Owner classify(std::uint32_t weaponForm); // Game thread.
     struct Strike {
         RE::Actor* target{}; // Borrowed for this synchronous call only.
         RE::NiAVObject* node{};
         RE::NiPoint3 point{},normal{},velocity{};
         std::uint32_t weaponForm{};
         std::uint32_t weaponSlot{}; // ROCK weapon slot: 0 primary (right), 1 secondary (left)
+        bool unarmed{}; // A free hand: the race's unarmed weapon, not an equipped one.
     };
     bool install();
     void enable(bool);

@@ -4,6 +4,8 @@
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Events.h>
+#include <RE/Bethesda/TESBoundObjects.h>
+#include <RE/Bethesda/TESForms.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <Windows.h>
@@ -30,6 +32,12 @@ namespace redux::native_melee {
         std::atomic<bool> enabled{};
         std::atomic<std::uint64_t> blocked{},failed{};
         bool installed{};
+        // An equip index no equipped item carries. E57EB0 resolves the weapon
+        // by index (E5F8B0 -> E50A40 -> E803D0 value match); with no match it
+        // builds the hit from the race's unarmed weapon (race +0x5F8, else the
+        // default unarmed form), and the HitData builder (1042950) reads the
+        // weapon only from that instance. apply() checks the index is free.
+        constexpr std::uint32_t kUnarmedEquipIndex=2;
         struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};};
         thread_local Context* current{};
         std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {
@@ -51,7 +59,7 @@ namespace redux::native_melee {
             try {
                 const bool player=attacker&&attacker==RE::PlayerCharacter::GetSingleton();
                 const bool active=enabled.load(std::memory_order_acquire);
-                const bool supported=active&&player&&!projectile&&blade::family(weapon(attacker,index))!=blade::Family::None;
+                const bool supported=active&&player&&!projectile&&classify(weapon(attacker,index))!=Owner::Native;
                 if(physical_melee::suppressesNative(active,player,supported,projectile!=nullptr)) {
                     blocked.fetch_add(1,std::memory_order_relaxed);return;
                 }
@@ -140,19 +148,29 @@ namespace redux::native_melee {
         }
         installed=true;spdlog::info("Physical melee hooks ready: five admission sites and native impact builder verified");return true;
     }
+    Owner classify(std::uint32_t weaponForm) {
+        if(!weaponForm)return Owner::Body;
+        const auto* form=RE::TESForm::GetFormByID(weaponForm);
+        const auto* weapon=form?form->As<RE::TESObjectWEAP>():nullptr;
+        if(!weapon)return Owner::Native;
+        const auto& data=weapon->weaponData;
+        if(weapon->IsThrownWeapon())return Owner::Native;
+        if((weapon->IsMeleeWeapon()||data.type==RE::WEAPON_TYPE::kHandToHand)&&data.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
+        return blade::family(weaponForm)!=blade::Family::None?Owner::Blade:Owner::Body;
+    }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
     bool apply(const Strike& strike) {
         auto* player=RE::PlayerCharacter::GetSingleton();
         if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
             strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
-            strike.weaponSlot>1)return false;
-        // Native equip index of the slot: the engine default for the primary,
+            (!strike.unarmed&&strike.weaponSlot>1))return false;
+        // Native equip index of the strike: the engine default for the primary,
         // 1 for the second weapon. E57EB0 passes it through E5F8B0/E50A40 to
         // E803D0, which matches it by value against each equipped item's
         // index in the actor's process list; an absent index yields no weapon.
-        const auto equipIndex=strike.weaponSlot==0?*defaultEquipIndex:1u;
-        if(weapon(player,equipIndex)!=strike.weaponForm)return false;
+        const auto equipIndex=strike.unarmed?kUnarmedEquipIndex:strike.weaponSlot==0?*defaultEquipIndex:1u;
+        if(weapon(player,equipIndex)!=(strike.unarmed?0u:strike.weaponForm))return false;
         if(isWeaponContact(strike.target,strike.node))return false;
         const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
         auto* part=data&&index<26?data->partArray[index]:nullptr;

@@ -6,7 +6,8 @@ int main() {
     const Admission actual{true,true,true,true,2.0f,20};
     assert(accepts(actual));
     auto near=actual;near.contact=false;near.speedMeters=20;assert(!accepts(near));
-    auto hilt=actual;hilt.bladeSurface=false;assert(!accepts(hilt));
+    auto hilt=actual;hilt.strikingSurface=false;assert(!accepts(hilt));
+    auto push=actual;push.minimumSpeedMeters=kMinimumHandSpeedMeters;push.speedMeters=1.5f;assert(!accepts(push));
     auto resting=actual;resting.speedMeters=0;assert(!accepts(resting));
     auto stale=actual;stale.ageMs=kMaximumContactAgeMs+1;assert(!accepts(stale));
     auto replaced=actual;replaced.identityCurrent=false;assert(!accepts(replaced));
@@ -25,7 +26,7 @@ int main() {
     assert(suppressesNative(true,true,true,false));
     assert(!suppressesNative(false,true,true,false));
     assert(!suppressesNative(true,false,true,false)); // NPC attacks.
-    assert(!suppressesNative(true,true,false,false)); // Fists/bashes/other weapons.
+    assert(!suppressesNative(true,true,false,false)); // Automatic melee stays native.
     assert(!suppressesNative(true,true,true,true)); // Projectile damage path.
     struct Node {const Node* parent{};};
     const Node actor,arm{&actor},pistol{&arm},receiver{&pistol},magazine{&pistol};

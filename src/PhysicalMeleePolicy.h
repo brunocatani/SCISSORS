@@ -4,8 +4,10 @@
 #include <cstdint>
 
 namespace redux::physical_melee {
-    inline bool suppressesNative(bool enabled,bool player,bool supportedBlade,bool projectile) {
-        return enabled&&player&&supportedBlade&&!projectile;
+    // Physical contact owns every player melee hit it can produce: weapons,
+    // gun bashes and unarmed strikes. Projectiles and NPC attacks stay native.
+    inline bool suppressesNative(bool enabled,bool player,bool physicallyOwned,bool projectile) {
+        return enabled&&player&&physicallyOwned&&!projectile;
     }
     template<class Node> bool withinEquipmentTree(const Node* hit,const Node* equipmentRoot) {
         if(!equipmentRoot)return false;
@@ -13,17 +15,21 @@ namespace redux::physical_melee {
         return false;
     }
     // Motion qualifies a stroke; it never substitutes for a current manifold.
+    // A hand must move faster than a weapon: gentle touches and pushes are
+    // not punches.
     inline constexpr float kMinimumSpeedMeters=1.0f;
+    inline constexpr float kMinimumHandSpeedMeters=2.0f;
     inline constexpr std::uint64_t kMaximumContactAgeMs=100;
     struct Admission {
-        bool contact{},bladeSurface{},identityCurrent{},worldCurrent{};
+        bool contact{},strikingSurface{},identityCurrent{},worldCurrent{};
         float speedMeters{};
         std::uint64_t ageMs{};
+        float minimumSpeedMeters{kMinimumSpeedMeters};
     };
     inline bool accepts(const Admission& a) {
-        return a.contact&&a.bladeSurface&&a.identityCurrent&&a.worldCurrent&&
+        return a.contact&&a.strikingSurface&&a.identityCurrent&&a.worldCurrent&&
             a.ageMs<=kMaximumContactAgeMs&&std::isfinite(a.speedMeters)&&
-            a.speedMeters>=kMinimumSpeedMeters;
+            a.speedMeters>=a.minimumSpeedMeters;
     }
     // Latch the actor, not each bone. Compound/duplicate callbacks cannot turn
     // a single continuous contact into repeated health or limb damage.

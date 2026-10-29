@@ -2,6 +2,7 @@
 #include "BladePolicy.h"
 #include "NativeMeleeBridge.h"
 #include "MeleeHitVisualization.h"
+#include <ROCK/Hands.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
 #include <chrono>
@@ -10,6 +11,9 @@
 namespace redux {
     namespace {
         std::uint64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+        // A tracked hand that jumps further than this in one physics frame was
+        // repositioned (teleport, recentring), not swung.
+        constexpr float kHandRecoveryDistanceGame=30.0f;
         // Re-resolve an identity from the live scene tree; never dereference a
         // queued pointer. Bounded like NPC limb discovery, including child count.
         RE::NiAVObject* findNode(RE::NiAVObject* root,std::uintptr_t identity) {
@@ -27,36 +31,73 @@ namespace redux {
         }
     }
     void PhysicalMelee::retire() {
-        _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;
+        _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;
         _contactCount=_pendingCount=0;_episodes.clear();
         _hitMarkers={};_nextHitMarker=0;
     }
-    bool PhysicalMelee::resolveBlade(Services& api,const ni::WeaponFrame& frame) {
-        const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
-        if(_generation!=frame.generation) {
-            _source=ni::kInvalidBody;std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
-            if(api.native->copyWeaponSources(api.owner,_slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
-            count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
-            constexpr rock::api::Point3 direction{0,1,0};
-            for(std::uint32_t i=0;i<count;++i) {
-                const auto* profile=blade::sourceProfile(family,sources[i].name);if(!profile)continue;
-                ni::SourceGeometry geometry{};
-                if(api.native->getSourceGeometry(api.owner,_slot,sources[i].body,&direction,&geometry)!=Status::Ok||!geometry.valid||
-                    geometry.generation!=frame.generation||!geometry.boundsLocal.valid||
-                    !blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max)))continue;
-                if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
-                _source=sources[i].body;_minimum=fromApi(geometry.boundsLocal.min);_maximum=fromApi(geometry.boundsLocal.max);
+    PhysicalMelee::Surface PhysicalMelee::resolveSurface(Services& api,const ni::WeaponFrame& frame) {
+        if(!frame.form)return Surface::None;
+        if(_generation!=frame.generation||_form!=frame.form) {
+            _generation=frame.generation;_form=frame.form;_source=ni::kInvalidBody;
+            const auto owner=native_melee::classify(frame.form);
+            _surface=owner==native_melee::Owner::Native?Surface::None:Surface::Body;
+            const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
+            if(family!=blade::Family::None) {
+                std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
+                if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
+                count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
+                constexpr rock::api::Point3 direction{0,1,0};
+                for(std::uint32_t i=0;i<count;++i) {
+                    const auto* profile=blade::sourceProfile(family,sources[i].name);if(!profile)continue;
+                    ni::SourceGeometry geometry{};
+                    if(api.native->getSourceGeometry(api.owner,_index,sources[i].body,&direction,&geometry)!=Status::Ok||!geometry.valid||
+                        geometry.generation!=frame.generation||!geometry.boundsLocal.valid||
+                        !blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max)))continue;
+                    if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
+                    _source=sources[i].body;_minimum=fromApi(geometry.boundsLocal.min);_maximum=fromApi(geometry.boundsLocal.max);
+                }
+                // A blade family whose edge is not uniquely profiled strikes
+                // with its whole body like any other weapon.
+                if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
             }
-            _generation=frame.generation;
-            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} blade={} supported={}",_slot,frame.form,_generation,_source,_source!=ni::kInvalidBody);
+            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={}",_index,frame.form,_generation,
+                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":"native",_source);
         }
-        if(_source==ni::kInvalidBody)return false;
+        if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
-        if(api.native->getSourceGeometry(api.owner,_slot,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return false;
-        _sourceInWeapon=fromApi(geometry.sourceInWeapon);return physics_math::isFiniteTransform(_sourceInWeapon);
+        if(api.native->getSourceGeometry(api.owner,_index,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return Surface::None;
+        _sourceInWeapon=fromApi(geometry.sourceInWeapon);
+        return physics_math::isFiniteTransform(_sourceInWeapon)?Surface::Blade:Surface::None;
+    }
+    void PhysicalMelee::track(bool valid,const RE::NiTransform& requested,const RE::NiPoint3& hmd,float delta,float gamePerMeter,float recoveryDistance) {
+        _delta=delta;_gamePerMeter=gamePerMeter;
+        const bool history=_previousValid;
+        _previousRequest=_request;_request=requested;
+        _hmdDelta=blade::difference(hmd,_hmd);_hmd=hmd;
+        const bool sampleValid=valid&&std::isfinite(_delta)&&_delta>0.000001f&&_delta<=0.1f&&
+            std::isfinite(_gamePerMeter)&&_gamePerMeter>0&&physics_math::isFiniteTransform(requested)&&physics_math::isFinitePoint(hmd);
+        // Tracked motion qualifies intent even when the solver has stopped the
+        // physical striker. It NEVER creates a hit without that striker's real
+        // manifold. HMD translation is removed so locomotion alone is not a swing.
+        _previousValid=sampleValid;
+        _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=recoveryDistance;
+    }
+    void PhysicalMelee::record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
+        RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest) {
+        const auto previous=math::localPointToWorld(_previousRequest,pointInRequest);
+        const auto requested=math::localPointToWorld(_request,pointInRequest);
+        const RE::NiPoint3 velocity{(requested.x-previous.x-_hmdDelta.x)/_delta,
+            (requested.y-previous.y-_hmdDelta.y)/_delta,(requested.z-previous.z-_hmdDelta.z)/_delta};
+        if(!physics_math::isFinitePoint(velocity))return;
+        const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
+        if(blade::dot(normal,velocity)>0)normal={-normal.x,-normal.y,-normal.z};
+        Contact sample{target.identity,world,_generation,frame,now(),point,normal,velocity,speed};
+        if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
+        if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
+        _queueBusy.clear(std::memory_order_release);
     }
     void PhysicalMelee::contact(Services& api,const ni::Contact& event) {
-        if(!_armed||!_previousValid||event.weaponSlot!=_slot||event.frame.world!=_world||event.weapon!=_weapon||
+        if(_striker!=Striker::Weapon||!_armed||!_previousValid||event.weaponSlot!=_index||event.frame.world!=_world||event.weapon!=_weapon||
             (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
         havok::BodySample body{},weapon{};
         if(!api.read(event.target,body)||!api.read(event.weapon,weapon))return;
@@ -64,38 +105,36 @@ namespace redux {
         const auto physical=blade::weaponFromBody(weapon.world,_center,_scale);
         if(!physics_math::isFinitePoint(point)||!physics_math::isFiniteTransform(physical))return;
         const auto pointWeapon=math::worldPointToLocal(physical,point);
-        const auto local=math::worldPointToLocal(_sourceInWeapon,pointWeapon);
-        // The manifold already proves collision. This small boundary allowance
-        // classifies the contacted blade versus its guard/handle, never proximity.
-        constexpr float boundary=blade::kTipContactRadiusGame;
-        if(local.x<_minimum.x-boundary||local.x>_maximum.x+boundary||local.y<_minimum.y-boundary||
-            local.y>_maximum.y+boundary||local.z<_minimum.z-boundary||local.z>_maximum.z+boundary) {
-            _outside.fetch_add(1,std::memory_order_relaxed);return;
+        if(_surface==Surface::Blade) {
+            const auto local=math::worldPointToLocal(_sourceInWeapon,pointWeapon);
+            // The manifold already proves collision. This small boundary allowance
+            // classifies the contacted blade versus its guard/handle, never proximity.
+            constexpr float boundary=blade::kTipContactRadiusGame;
+            if(local.x<_minimum.x-boundary||local.x>_maximum.x+boundary||local.y<_minimum.y-boundary||
+                local.y>_maximum.y+boundary||local.z<_minimum.z-boundary||local.z>_maximum.z+boundary) {
+                _outside.fetch_add(1,std::memory_order_relaxed);return;
+            }
         }
-        const auto previous=math::localPointToWorld(_previousRequest,pointWeapon);
-        const auto requested=math::localPointToWorld(_request,pointWeapon);
-        const RE::NiPoint3 velocity{(requested.x-previous.x-_hmdDelta.x)/_delta,
-            (requested.y-previous.y-_hmdDelta.y)/_delta,(requested.z-previous.z-_hmdDelta.z)/_delta};
-        if(!physics_math::isFinitePoint(velocity))return;
-        const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
-        auto normal=fromApi(event.normalWorld);
-        if(blade::dot(normal,velocity)>0)normal={-normal.x,-normal.y,-normal.z};
-        Contact sample{body.identity,event.frame.world,_generation,event.frame.sample.frameIndex,now(),point,normal,velocity,speed};
-        if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
-        if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
-        _queueBusy.clear(std::memory_order_release);
+        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon);
     }
-    void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
-        if(!api.settings.physicalMelee||!api.settings.collision||!frame.frame.worldReady||frame.frame.menuBlocked||
-            !frame.frame.hmdValid||frame.frame.world!=_world||frame.generation!=_generation) {
-            retire();_world=frame.frame.world;
-        }
-        if(!api.settings.physicalMelee||!api.settings.collision||!frame.frame.worldReady||frame.frame.menuBlocked||!frame.frame.hmdValid)return;
-        // WeaponUpdate drains native callbacks; no producer can touch this batch.
+    void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
+        if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
+            (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
+        // Palm and fingers strike; the forearm only blocks.
+        if(event.part==ni::HandPart::Forearm){_outside.fetch_add(1,std::memory_order_relaxed);return;}
+        havok::BodySample body{};
+        if(!api.read(event.target,body))return;
+        const auto point=fromApi(event.pointWorld);
+        if(!physics_math::isFinitePoint(point))return;
+        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point));
+    }
+    void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
+        // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
+        const float minimumSpeed=_striker==Striker::Hand?physical_melee::kMinimumHandSpeedMeters:physical_melee::kMinimumSpeedMeters;
         for(std::size_t i=0;i<count;++i) {
             const auto& contact=_contacts[i];
-            if(contact.world!=_world||contact.generation!=frame.generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs)continue;
+            if(contact.world!=_world||contact.generation!=_generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs)continue;
             havok::BodySample live{};if(!api.read(contact.body.body,live)||live.identity!=contact.body)continue;
             RE::ActorHandle handle{};ni::BodyIdentity source=contact.body;
             if((live.filter&0x7f)==ni::kPassiveObstacleLayer) {
@@ -110,30 +149,41 @@ namespace redux {
             auto* node=findNode(root,source.ownerNode);
             if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=source.collisionObject||!physics_math::isFiniteTransform(node->world))continue;
             // A blocked weapon clash must not consume the actor's flesh-hit
-            // latch: the blade can subsequently slide onto an actual limb.
+            // latch: the striker can subsequently slide onto an actual limb.
             if(native_melee::isWeaponContact(actor.get(),node)){_weaponClashes.fetch_add(1,std::memory_order_relaxed);continue;}
-            const bool qualified=physical_melee::accepts({true,true,true,true,contact.speed,currentTime-contact.time});
+            const bool qualified=physical_melee::accepts({true,true,true,true,contact.speed,currentTime-contact.time,minimumSpeed});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
-            if(!_episodes.visit(actor->GetFormID(),frame.frame.sample.frameIndex,qualified))continue;
+            if(!_episodes.visit(actor->GetFormID(),frameIndex,qualified))continue;
             if(_pendingCount==_pending.size()){_dropped.fetch_add(1,std::memory_order_relaxed);continue;}
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
-                contact.time,frame.generation,frame.form,math::worldPointToLocal(node->world,contact.point),
+                contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                 math::worldVectorToLocal(node->world,contact.normal),contact.velocity};
         }
-        _armed=resolveBlade(api,frame);_weapon=frame.body;_center=fromApi(frame.centerWeaponLocal);_scale=frame.requestedWeapon.scale;
-        _delta=frame.frame.deltaSeconds;_gamePerMeter=frame.frame.havokToGame;
-        const auto requested=fromApi(frame.requestedWeapon);
-        const auto hmd=fromApi(frame.frame.hmdPosition);
-        const bool history=_previousValid;
-        _previousRequest=_request;_request=requested;
-        _hmdDelta=blade::difference(hmd,_hmd);_hmd=hmd;
-        const bool sampleValid=_armed&&std::isfinite(_delta)&&_delta>0.000001f&&_delta<=0.1f&&
-            std::isfinite(_gamePerMeter)&&_gamePerMeter>0&&physics_math::isFiniteTransform(requested);
-        // Tracked blade motion qualifies intent even when the solver has stopped
-        // the physical blade. It NEVER creates a hit without that blade's real
-        // manifold. Remove HMD translation so locomotion alone is not a swing.
-        _previousValid=sampleValid;
-        _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=frame.recoveryDistanceGame;
+    }
+    void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
+        const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
+        if(!ready||frame.frame.world!=_world||frame.generation!=_generation){retire();_world=frame.frame.world;}
+        if(!ready)return;
+        drain(api,frame.frame.sample.frameIndex,npcs);
+        // _surface keeps the weapon's class; this frame strikes only when its
+        // surface (and, for a blade, the edge geometry) is current.
+        const auto surface=resolveSurface(api,frame);_weapon=frame.body;_center=fromApi(frame.centerWeaponLocal);_scale=frame.requestedWeapon.scale;
+        track(surface!=Surface::None,fromApi(frame.requestedWeapon),fromApi(frame.frame.hmdPosition),frame.frame.deltaSeconds,
+            frame.frame.havokToGame,frame.recoveryDistanceGame);
+    }
+    void PhysicalMelee::update(Services& api,const ni::Frame& frame,const NpcCollision& npcs) {
+        const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.worldReady&&!frame.menuBlocked&&frame.hmdValid&&api.hands;
+        if(!ready||frame.world!=_world){retire();_world=frame.world;}
+        if(!ready)return;
+        drain(api,frame.sample.frameIndex,npcs);
+        namespace hands=rock::api::hands;
+        hands::HandFrame hand{};hands::Roles roles{};
+        const bool read=api.hands->getHandFrame(api.owner,_index==0?rock::api::Hand::Right:rock::api::Hand::Left,&hand)==Status::Ok&&
+            (hand.flags&static_cast<std::uint32_t>(hands::HandFrameFlag::Valid))&&api.hands->getRoles(api.owner,&roles)==Status::Ok;
+        // A hand on a weapon grip strikes through that weapon's slot instead.
+        const auto& role=_index==0?roles.right:roles.left;
+        track(read&&role.role==hands::HandRole::None,fromApi(hand.transform),fromApi(frame.hmdPosition),frame.deltaSeconds,
+            frame.havokToGame,kHandRecoveryDistanceGame);
     }
     void PhysicalMelee::drawHits(Services& api,const rock::api::core::Snapshot& frame,std::uint64_t currentTime) {
         if(!api.settings.master)_hitMarkers={};
@@ -172,7 +222,7 @@ namespace redux {
             // Keep it alive only for this synchronous dispatch and its log.
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
-                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_slot};
+                math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
@@ -181,8 +231,9 @@ namespace redux {
                 _hitMarkers[_nextHitMarker]={pending,currentTime,frame.sample.worldGeneration,frame.sample.skeletonGeneration,frame.sample.providerGeneration};
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
-            spdlog::info("PHYSICAL_MELEE contact strike: slot={} submitted={} weapon={:08X} target={:08X} bone={} position=({:.2f},{:.2f},{:.2f})",
-                _slot,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),strike.point.x,strike.point.y,strike.point.z);
+            spdlog::info("PHYSICAL_MELEE contact strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f})",
+                label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),
+                std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z);
         }
         _pendingCount=0;
         drawHits(api,frame,currentTime);
@@ -190,7 +241,8 @@ namespace redux {
             _lastReport=currentTime;
             const auto dropped=_dropped.exchange(0),stationary=_stationary.exchange(0),outside=_outside.exchange(0);
             const auto clashes=_weaponClashes.exchange(0);
-            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: slot={} slow={} nonBlade={} weaponClash={} overflow={}",_slot,stationary,outside,clashes,dropped);
+            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: {}={} slow={} offSurface={} weaponClash={} overflow={}",
+                label(),_index,stationary,outside,clashes,dropped);
         }
     }
 }

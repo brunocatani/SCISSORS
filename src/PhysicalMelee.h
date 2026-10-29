@@ -5,8 +5,15 @@
 #include <atomic>
 
 namespace redux {
-    // Contact-only blade damage for one weapon slot (0 right equip, 1 left equip).
+    // Contact-only melee for one striker: a ROCK weapon slot (0 primary,
+    // 1 second weapon) or a hand (0 right, 1 left) that holds no weapon grip.
+    // Damage needs the striker's own manifold with an NPC plus tracked motion;
+    // proximity never strikes.
     class PhysicalMelee {
+    public:
+        enum class Striker { Weapon, Hand };
+    private:
+        enum class Surface { None, Blade, Body };
         struct Contact {
             ni::BodyIdentity body{};
             std::uintptr_t world{};
@@ -26,7 +33,8 @@ namespace redux {
             std::uint64_t submittedAt{};
             std::uint32_t worldGeneration{},skeletonGeneration{},providerGeneration{};
         };
-        std::uint32_t _slot{};
+        Striker _striker{};
+        std::uint32_t _index{};
         std::atomic_flag _queueBusy=ATOMIC_FLAG_INIT;
         std::array<Contact,64> _contacts{};
         std::size_t _contactCount{};
@@ -37,19 +45,29 @@ namespace redux {
         physical_melee::ContactEpisodes _episodes;
         bool _armed{},_previousValid{};
         std::uintptr_t _world{};
-        std::uint64_t _generation{};
-        std::uint32_t _weapon{},_source{ni::kInvalidBody};
+        std::uint64_t _generation{}; // Weapon generation; 0 for hands.
+        Surface _surface{};
+        std::uint32_t _weapon{},_source{ni::kInvalidBody},_form{};
         RE::NiTransform _sourceInWeapon{},_previousRequest{},_request{};
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
         std::uint64_t _lastReport{};
-        bool resolveBlade(Services&,const ni::WeaponFrame&);
+        [[nodiscard]] const char* label() const {return _striker==Striker::Weapon?"slot":"hand";}
+        Surface resolveSurface(Services&,const ni::WeaponFrame&);
+        void track(bool valid,const RE::NiTransform& requested,const RE::NiPoint3& hmd,float delta,float gamePerMeter,float recoveryDistance);
+        void record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
+            RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest);
+        void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
         void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
     public:
-        explicit PhysicalMelee(std::uint32_t slot):_slot(slot){}
+        PhysicalMelee(Striker striker,std::uint32_t index):_striker(striker),_index(index){}
+        // Weapon strikers: ROCK's weapon callbacks for this slot.
         void contact(Services&,const ni::Contact&);
         void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
+        // Hand strikers: hand contacts and the NativeInteraction update.
+        void contact(Services&,const ni::HandContact&);
+        void update(Services&,const ni::Frame&,const NpcCollision&);
         void retire(); // Only inside ROCK's drained lifecycle callbacks.
         void dispatch(Services&,const rock::api::core::Snapshot&); // Core game callback, outside the native mutation gate.
     };

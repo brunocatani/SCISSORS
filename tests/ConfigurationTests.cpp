@@ -41,10 +41,10 @@ int main(int argc,char** argv) {
     assert(!fs::exists(directory));fs::create_directories(directory);
     const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
     assert(redux::configuration().initialize(directory/"provider",false));
-    assert(api->setValue(config::Setting::PhysicalBladeMelee,1,nullptr,0)==config::Status::Ok);
+    assert(api->setValue(config::Setting::PhysicalMelee,1,nullptr,0)==config::Status::Ok);
     config::Snapshot view;
     assert(api->snapshot(&view)==config::Status::Ok&&view.values==65);
-    assert(api->setValue(config::Setting::PhysicalBladeMelee,0,nullptr,0)==config::Status::Ok);
+    assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);
     assert(api->snapshot(&view)==config::Status::Ok&&view.values==1);
 
     {
@@ -65,9 +65,9 @@ int main(int argc,char** argv) {
         assert(read(developer)=="; preserved\n[One]\n[Two]\nunknown=keep\n");
         write(developer,"bDebugDrawNpcColliderLabels=true\n");assert(owner.reload());
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
-        assert(owner.setValue(config::Setting::PhysicalBladeMelee,1,error)==config::Status::Ok);
+        assert(owner.setValue(config::Setting::PhysicalMelee,1,error)==config::Status::Ok);
         assert(snapshot(owner).values==65);
-        assert(owner.setValue(config::Setting::PhysicalBladeMelee,0,error)==config::Status::Ok&&!fs::exists(developer));
+        assert(owner.setValue(config::Setting::PhysicalMelee,0,error)==config::Status::Ok&&!fs::exists(developer));
         const auto old=snapshot(owner);
         write(developer,"bDebugShowColliders=broken\n");assert(!owner.reload());
         assert(snapshot(owner).values==old.values&&snapshot(owner).revision==old.revision);
