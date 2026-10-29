@@ -4,10 +4,10 @@ Diffuse: SCISSORS_Redux/Blood/npc_graze_02_d.dds
 NormalOrGloss: SCISSORS_Redux/Blood/npc_graze_02_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_graze_02_s.dds
 Decal:
-  MinWidth: 2.52394
-  MaxWidth: 10.0958
-  MinHeight: 4.30769
-  MaxHeight: 17.2308
+  MinWidth: 14.062
+  MaxWidth: 56.2479
+  MinHeight: 24
+  MaxHeight: 96.0001
   Depth: 32
   Shininess: 1
   ParallaxScale: 1

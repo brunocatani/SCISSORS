@@ -86,11 +86,18 @@ namespace redux::decals {
             // Row 2 is the projection axis (into the surface), row 1 the texture's
             // vertical. World (screen-space) decals need the right-handed frame
             // the engine builds (row0 x row1 = row2, record dumps of the vanilla
-            // spray); skinned decals render only with the left-handed one below
-            // (bench, 29 Oct 2026).
+            // spray). Skinned decals render only from the left-handed frame
+            // whose top is world up projected onto the surface; any other top
+            // drops them (bench galleries, 29 Oct 2026). They turn `along` with
+            // the engine's own spin instead (+0xC4 of the geometry decal).
+            float spin=0.0f;
             if(p.skin) {
-                const RE::NiPoint3 across=cross(along,into);
+                RE::NiPoint3 up{};
+                const RE::NiPoint3 world{0,0,1};
+                if(!unit(RE::NiPoint3{world.x-into.x*dot(world,into),world.y-into.y*dot(world,into),world.z-into.z*dot(world,into)},up))up={1,0,0};
+                const RE::NiPoint3 across=cross(up,into);
                 record.vector(0x00,across);record.vector(0x10,cross(across,into));record.vector(0x20,into);
+                spin=std::atan2(dot(along,across),dot(along,up));
             }else {
                 record.vector(0x00,cross(along,into));record.vector(0x10,along);record.vector(0x20,into);
             }
@@ -112,8 +119,7 @@ namespace redux::decals {
             // callers do (140D64840, 140DF56F0).
             if(p.skin)p.skin->IncRefCount();
             record.set(0x68,p.skin);
-            const float zero=0.0f;
-            rotation=p.skin&&p.oriented?&zero:nullptr;
+            rotation=p.skin?&spin:nullptr;
             add(*manager,&record,false,nullptr);
             rotation=nullptr;
             RE::NiAVObject* held{};std::memcpy(&held,record.bytes.data()+0x68,sizeof(held));

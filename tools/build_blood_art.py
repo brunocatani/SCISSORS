@@ -1,18 +1,29 @@
-"""Imports the decal library's single-texture blood art into Redux.
+"""Imports decal libraries' single-texture blood art into Redux.
 
-Usage: python -I tools/build_blood_art.py <decal library expansion folder>
+Usage: python tools/build_blood_art.py <library catalogue.json> [<library catalogue.json> ...]
+(needs Pillow, and DirectXTex texconv on PATH or in the TEXCONV environment variable)
 
-Writes, from the library's catalogue.json:
+Each library's marks become variants of the same families, in argument order.
+Two catalogue layouts are read: the Codex expansion (an object with "entries",
+"canvas_projection_gu" and "intended_size_gu") and the Qwen batch (a list with
+"projection_width_gu"/"projection_height_gu", "resulting_visible_*_gu" and its
+own family names). Textures are found under Data/Textures beside the catalogue.
+Writes:
   data/Textures/SCISSORS_Redux/Blood/<family>_<nn>_<d|n|s>.dds
   data/plugin/SCISSORS_Redux/TextureSets/ReduxBlood*.yaml (one TXST per variant,
       No Subtextures, decal size range = the whole canvas)
-  src/BloodArtCatalogue.h (family table: record range and sizes)
+  src/BloodArtCatalogue.h (family table and per-variant canvas ratios)
 Then rebuild data/SCISSORS_Redux.esp from data/plugin with Spriggit.
 """
 import json
+import os
 import pathlib
 import shutil
+import subprocess
 import sys
+import tempfile
+
+from PIL import Image
 
 # Decal families Redux places, in table order. Pool and sprite art feed meshes,
 # not decal records.
@@ -21,8 +32,29 @@ FAMILIES = [
     "drip_head", "drip_segment", "blood_smear",
     "npc_exit", "npc_laceration", "npc_graze", "npc_blood_run", "npc_fist_bruise", "npc_fine_spatter",
 ]
+# The Qwen batch's names for the same marks.
+ALIASES = {
+    "directional_spatter": "directional_cluster", "drip_trail": "drip_segment", "smear": "blood_smear",
+    "bullet_exit": "npc_exit", "laceration": "npc_laceration", "graze": "npc_graze",
+    "blood_run_skin": "npc_blood_run", "fist_bruise": "npc_fist_bruise", "skin_fine_spatter": "npc_fine_spatter",
+}
 FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
-MOTION = {"none": "None", "up": "Up", "down": "Down"}
+# Skinned decals are cubes: the engine reads one size for the texture square
+# and the projection depth (geometry decal constructor 14071EA10), and a hit
+# lies on a collision capsule up to ~10 units off the skin. Body art is
+# therefore centred on a padded canvas so the smallest placement still
+# projects MIN_SKIN_SIDE deep while the mark keeps its size.
+MIN_SKIN_SIDE = 24.0
+# The smallest placement Blood.cpp makes, as a multiple of the family's
+# minimum visible size: bullet entries use the exit art at kEntryScale, and
+# blood runs start at 8 units. Blood.cpp keeps skinned sides within 24-40.
+SKIN_MIN_SCALE = {"npc_exit": 0.55, "npc_blood_run": 8.0 / 3.5}
+TEXCONV = os.environ.get("TEXCONV", "texconv.exe")  # DirectXTex texconv, used to re-encode padded art
+FORMATS = {"d": "BC3_UNORM", "n": "BC5_UNORM", "s": "BC5_UNORM"}
+
+# The image direction a mark travels or flows toward; an axis-aligned mark
+# (axis_up) lies along the same image axis.
+MOTION = {"none": "None", "up": "Up", "down": "Down", "motion_up": "Up", "axis_up": "Up", "flow_down_from_top": "Down"}
 
 
 def literal(value):
@@ -34,11 +66,47 @@ def pascal(name):
     return "".join(part.capitalize() for part in name.split("_"))
 
 
+def marks(path):
+    """(family, textures root, mark) for one library, in one layout."""
+    path = pathlib.Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    root = path.parent / "Data" / "Textures"
+    for entry in (data["entries"] if isinstance(data, dict) else data):
+        family = ALIASES.get(entry["family"], entry["family"])
+        if family not in FAMILIES:
+            continue
+        if "canvas_projection_gu" in entry:
+            canvas, visible, motion = entry["canvas_projection_gu"], entry["intended_size_gu"], entry["motion_direction"]
+        else:
+            canvas = {"width": entry["projection_width_gu"], "height": entry["projection_height_gu"]}
+            visible = {"width": entry["resulting_visible_width_gu"], "height": entry["resulting_visible_height_gu"]}
+            motion = entry["direction"]
+        yield family, root, {"variant": entry["variant"], "textures": entry["textures"], "canvas": canvas,
+                             "visible": visible, "motion": MOTION[motion]}
+
+
+def pad(source, target, factor, work):
+    """Writes source shrunk by factor onto the centre of a same-size canvas."""
+    image = Image.open(source)
+    size = image.size
+    inner = (max(1, round(size[0] / factor)), max(1, round(size[1] / factor)))
+    background = image.getpixel((0, 0))  # the border: transparent colour, flat normal, no specular
+    canvas = Image.new(image.mode, size, background)
+    canvas.paste(image.resize(inner, Image.LANCZOS), ((size[0] - inner[0]) // 2, (size[1] - inner[1]) // 2))
+    png = work / (target.stem + ".png")
+    canvas.save(png)
+    kind = target.stem[-1]
+    subprocess.run([TEXCONV, "-f", FORMATS[kind], "-m", "0", "-singleproc", "-y", "-nologo", "-o", str(work), str(png)],
+                   check=True, stdout=subprocess.DEVNULL)
+    shutil.move(work / (target.stem + ".dds"), target)
+
+
 def main():
-    library = pathlib.Path(sys.argv[1])
     repo = pathlib.Path(__file__).resolve().parent.parent
-    catalogue = json.loads((library / "catalogue.json").read_text(encoding="utf-8"))
-    entries = catalogue["entries"]
+    grouped = {family: [] for family in FAMILIES}
+    for library in sys.argv[1:]:
+        for family, root, mark in sorted(marks(library), key=lambda m: (m[0], m[2]["variant"])):
+            grouped[family].append((root, mark))
     textures = repo / "data" / "Textures" / "SCISSORS_Redux" / "Blood"
     records = repo / "data" / "plugin" / "SCISSORS_Redux" / "TextureSets"
     for old in textures.glob("*.dds"):
@@ -47,19 +115,36 @@ def main():
         old.unlink()
     textures.mkdir(parents=True, exist_ok=True)
 
-    rows = []
+    families, variants = [], []
     for index, family in enumerate(FAMILIES):
-        variants = sorted((e for e in entries if e["family"] == family), key=lambda e: e["variant"])
-        if not variants or len(variants) > 0x10:
-            raise SystemExit(f"{family}: {len(variants)} variants")
+        group = grouped[family]
+        if not group or len(group) > 0x10:
+            raise SystemExit(f"{family}: {len(group)} variants")
+        # A non-directional mark can serve a directional family; opposite
+        # directions cannot share one.
+        motions = {mark["motion"] for _, mark in group} - {"None"} or {"None"}
+        if len(motions) != 1:
+            raise SystemExit(f"{family}: libraries disagree on motion {motions}")
         first = FIRST_FORM + 0x10 * index
-        for offset, entry in enumerate(variants):
-            stem = f"{family}_{entry['variant']:02d}"
+        placed = group[0][1]["visible"]  # the family's visible range (the first library's)
+        for offset, (root, mark) in enumerate(group):
+            stem = f"{family}_{offset + 1:02d}"
+            canvas, visible = mark["canvas"], mark["visible"]
+            factor = 1.0
+            if family.startswith("npc_"):
+                smallest = SKIN_MIN_SCALE.get(family, 1.0) * max(placed["width"][0] * canvas["width"][0] / visible["width"][0],
+                                                                 placed["height"][0] * canvas["height"][0] / visible["height"][0])
+                factor = max(1.0, MIN_SKIN_SIDE / smallest)
             for kind in ("d", "n", "s"):
-                shutil.copyfile(library / "Data" / "Textures" / entry["textures"][kind], textures / f"{stem}_{kind}.dds")
-            canvas = entry["canvas_projection_gu"]
+                source, target = root / mark["textures"][kind], textures / f"{stem}_{kind}.dds"
+                if factor > 1.0:
+                    with tempfile.TemporaryDirectory(dir=repo / "build-fast") as work:
+                        pad(source, target, factor, pathlib.Path(work))
+                else:
+                    shutil.copyfile(source, target)
+            canvas = {axis: [value * factor for value in canvas[axis]] for axis in canvas}
             form = f"{first + offset:06X}"
-            editor = f"ReduxBlood{pascal(family)}{entry['variant']:02d}"
+            editor = f"ReduxBlood{pascal(family)}{offset + 1:02d}"
             (records / f"{editor} - {form}_SCISSORS_Redux.esp.yaml").write_text(
                 f"FormKey: {form}:SCISSORS_Redux.esp\n"
                 f"EditorID: {editor}\n"
@@ -74,33 +159,38 @@ def main():
                 "  AlphaThreshold: 43947\n"
                 "  Color: '#00FFFFFF'\n",
                 encoding="utf-8")
-        head = variants[0]
-        visible, canvas = head["intended_size_gu"], head["canvas_projection_gu"]
-        rows.append((pascal(family), first, len(variants), MOTION[head["motion_direction"]],
-                     visible["width"], visible["height"], canvas["width"][0] / visible["width"][0],
-                     canvas["height"][0] / visible["height"][0]))
+            variants.append((canvas["width"][0] / visible["width"][0], canvas["height"][0] / visible["height"][0], editor))
+        visible = group[0][1]["visible"]
+        families.append((pascal(family), first, len(group), len(variants) - len(group), motions.pop(),
+                         visible["width"], visible["height"]))
 
     lines = [
         "#pragma once",
-        "// Generated by tools/build_blood_art.py from the decal library catalogue; do not edit.",
+        "// Generated by tools/build_blood_art.py from the decal library catalogues; do not edit.",
         "#include <array>",
         "#include <cstdint>",
         "",
         "namespace redux::blood::art {",
-        "    enum class Family : std::uint8_t {" + ",".join(r[0] for r in rows) + ",Count};",
+        "    enum class Family : std::uint8_t {" + ",".join(f[0] for f in families) + ",Count};",
         "    enum class Motion : std::uint8_t {None,Up,Down};",
-        "    // Records first..first+variants-1 in SCISSORS_Redux.esp. Visible sizes are",
-        "    // the mark's own extent in game units; a decal spanning the whole canvas",
-        "    // is visible * canvasPerVisible on each axis (width across, height along).",
-        "    struct FamilyInfo {std::uint32_t first;std::uint8_t variants;Motion motion;",
-        "        float visibleWidth[2],visibleHeight[2],canvasPerVisibleWidth,canvasPerVisibleHeight;};",
-        f"    inline constexpr std::array<FamilyInfo,{len(rows)}> kFamilies{{{{",
+        "    // Records first..first+variants-1 in SCISSORS_Redux.esp, with canvas",
+        "    // ratios kVariants[firstVariant..]. Visible sizes are the family's mark",
+        "    // extent in game units (width across, height along).",
+        "    struct FamilyInfo {std::uint32_t first;std::uint8_t variants;std::uint16_t firstVariant;Motion motion;",
+        "        float visibleWidth[2],visibleHeight[2];};",
+        "    // A decal spanning a variant's whole canvas is visible * canvasPerVisible.",
+        "    struct VariantInfo {float canvasPerVisibleWidth,canvasPerVisibleHeight;};",
+        f"    inline constexpr std::array<FamilyInfo,{len(families)}> kFamilies{{{{",
     ]
-    for name, first, count, motion, width, height, fw, fh in rows:
-        lines.append(f"        {{0x{first:X},{count},Motion::{motion},{{{literal(width[0])},{literal(width[1])}}},{{{literal(height[0])},{literal(height[1])}}},{fw:.4f}f,{fh:.4f}f}}, // {name}")
+    for name, first, count, first_variant, motion, width, height in families:
+        lines.append(f"        {{0x{first:X},{count},{first_variant},Motion::{motion},"
+                     f"{{{literal(width[0])},{literal(width[1])}}},{{{literal(height[0])},{literal(height[1])}}}}}, // {name}")
+    lines += ["    }};", f"    inline constexpr std::array<VariantInfo,{len(variants)}> kVariants{{{{"]
+    for fw, fh, editor in variants:
+        lines.append(f"        {{{fw:.4f}f,{fh:.4f}f}}, // {editor}")
     lines += ["    }};", "}", ""]
     (repo / "src" / "BloodArtCatalogue.h").write_text("\n".join(lines), encoding="utf-8")
-    print(len(rows), "families,", sum(r[2] for r in rows), "records")
+    print(len(families), "families,", len(variants), "records")
 
 
 if __name__ == "__main__":

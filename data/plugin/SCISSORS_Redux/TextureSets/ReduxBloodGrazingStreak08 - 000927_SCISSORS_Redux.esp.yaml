@@ -1,0 +1,18 @@
+FormKey: 000927:SCISSORS_Redux.esp
+EditorID: ReduxBloodGrazingStreak08
+Diffuse: SCISSORS_Redux/Blood/grazing_streak_08_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/grazing_streak_08_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/grazing_streak_08_s.dds
+Decal:
+  MinWidth: 4.31807
+  MaxWidth: 17.2723
+  MinHeight: 4.31807
+  MaxHeight: 17.2723
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

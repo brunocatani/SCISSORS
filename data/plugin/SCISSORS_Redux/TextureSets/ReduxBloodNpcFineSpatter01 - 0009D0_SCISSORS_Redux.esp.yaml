@@ -4,10 +4,10 @@ Diffuse: SCISSORS_Redux/Blood/npc_fine_spatter_01_d.dds
 NormalOrGloss: SCISSORS_Redux/Blood/npc_fine_spatter_01_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_fine_spatter_01_s.dds
 Decal:
-  MinWidth: 4.61856
-  MaxWidth: 18.4742
-  MinHeight: 4.31807
-  MaxHeight: 17.2723
+  MinWidth: 24
+  MaxWidth: 95.9999
+  MinHeight: 22.4385
+  MaxHeight: 89.7542
   Depth: 32
   Shininess: 1
   ParallaxScale: 1

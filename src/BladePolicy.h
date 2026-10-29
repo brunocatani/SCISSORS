@@ -119,6 +119,26 @@ namespace redux::blade
         return true;
     }
 
+    // How a profiled blade met a body, from the striking point's velocity in
+    // the blade source frame (+Y toward the tip, X across the edges, Z through
+    // the flats), as Blade & Sorcery's damagers test their own axes:
+    // - Pierce: travel within kPierceCone of the tip axis, contact on the tip.
+    // - Slash: the edge leads, travel more across the edges than through the flats.
+    // - Flat: a slap with the flat, or a pommel-first strike.
+    enum class Stroke : std::uint8_t { Unknown, Pierce, Slash, Flat };
+    inline constexpr float kPierceCosine = 0.819f; // cos 35 degrees
+    inline constexpr float kTipZoneGame = 2.5f;    // the tip's last 3.5 cm
+
+    inline Stroke stroke(const RE::NiPoint3& velocityLocal, const RE::NiPoint3& pointLocal, float tipY)
+    {
+        const float speed = std::sqrt(dot(velocityLocal, velocityLocal));
+        if (!std::isfinite(speed) || speed < 1.0e-3f || !std::isfinite(pointLocal.y)) return Stroke::Unknown;
+        const float along = velocityLocal.y / speed;
+        if (along >= kPierceCosine && pointLocal.y >= tipY - kTipZoneGame) return Stroke::Pierce;
+        if (along <= -kPierceCosine) return Stroke::Flat;
+        return std::abs(velocityLocal.x) >= std::abs(velocityLocal.z) ? Stroke::Slash : Stroke::Flat;
+    }
+
     inline bool axisWorld(const Blade& blade, const RE::NiTransform& weapon, RE::NiPoint3& result)
     {
         return blade.valid && physics_math::isFiniteTransform(weapon) &&

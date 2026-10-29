@@ -4,10 +4,10 @@ Diffuse: SCISSORS_Redux/Blood/npc_laceration_02_d.dds
 NormalOrGloss: SCISSORS_Redux/Blood/npc_laceration_02_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_laceration_02_s.dds
 Decal:
-  MinWidth: 2.70491
-  MaxWidth: 13.5245
-  MinHeight: 4.31288
-  MaxHeight: 12.9386
+  MinWidth: 15.0521
+  MaxWidth: 75.2603
+  MinHeight: 24
+  MaxHeight: 71.9999
   Depth: 32
   Shininess: 1
   ParallaxScale: 1

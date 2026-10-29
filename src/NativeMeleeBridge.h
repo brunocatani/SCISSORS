@@ -1,6 +1,7 @@
 #pragma once
 #include <RE/Bethesda/Actor.h>
 #include <RE/NetImmerse/NiAVObject.h>
+#include "BladePolicy.h"
 #include <cstdint>
 
 namespace redux::native_melee {
@@ -18,6 +19,7 @@ namespace redux::native_melee {
         std::uint32_t weaponSlot{}; // ROCK weapon slot: 0 primary (right), 1 secondary (left)
         bool unarmed{}; // A free hand: the race's unarmed weapon, not an equipped one.
         float damageScale{1}; // physical_melee::damageScale of the stroke's closing speed.
+        blade::Stroke stroke{}; // Unknown unless a profiled blade struck.
     };
     bool install();
     void enable(bool);

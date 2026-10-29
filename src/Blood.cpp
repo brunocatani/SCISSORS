@@ -9,6 +9,7 @@
 #include <RE/Bethesda/TESBoundObjects.h>
 #include <RE/Bethesda/TESForms.h>
 #include <RE/Bethesda/TESDataHandler.h>
+#include <RE/NetImmerse/NiNode.h>
 #include <ROCK/Collision.h>
 #include <Windows.h>
 #include <algorithm>
@@ -74,7 +75,8 @@ namespace redux::blood {
         std::array<RE::BGSTextureSet*,static_cast<std::size_t>(Atlas::Count)> atlases{};
         std::array<std::array<RE::BGSTextureSet*,16>,art::kFamilies.size()> singles{};
         std::atomic<bool> artBound{};
-        struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};};
+        // Canvas ratios are the chosen single's (atlas sizes are the decal's own).
+        struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};float canvasWidth{1.0f},canvasHeight{1.0f};};
         const art::FamilyInfo& info(Family family){return art::kFamilies[static_cast<std::size_t>(family)];}
         float lerp(const float (&range)[2],float t){return range[0]+(range[1]-range[0])*std::clamp(t,0.0f,1.0f);}
 
@@ -108,7 +110,14 @@ namespace redux::blood {
             const bool edge=native_melee::classify(weapon->GetFormID())==native_melee::Owner::Blade||type==Type::kOneHandSword||
                 type==Type::kOneHandDagger||type==Type::kTwoHandSword||type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
             if(!edge)return Kind::Blunt;
-            // An edge drawn across the surface cuts; one driven into it punctures.
+            // A profiled blade knows which of its parts met the body.
+            if(strike)switch(strike->stroke) {
+            case blade::Stroke::Pierce:return Kind::Stab;
+            case blade::Stroke::Slash:return Kind::Slash;
+            case blade::Stroke::Flat:return Kind::Blunt;
+            default:break;
+            }
+            // Otherwise an edge drawn across the surface cuts; one driven into it punctures.
             const auto m=motion(hit);
             return m.across>=m.closing?Kind::Slash:Kind::Stab;
         }
@@ -116,67 +125,117 @@ namespace redux::blood {
         Choice single(Family family,Random& random) {
             const auto& i=info(family);
             const auto variant=std::min<std::size_t>(i.variants-1u,static_cast<std::size_t>(random.next()*static_cast<float>(i.variants)));
-            return {singles[static_cast<std::size_t>(family)][variant],0xFF};
+            const auto& ratio=art::kVariants[i.firstVariant+variant];
+            return {singles[static_cast<std::size_t>(family)][variant],0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight};
         }
         // Side of a square skinned decal whose canvas holds a single-texture mark
         // at fraction t of its family's visible size range.
-        float skinSide(Family family,float t) {
+        float skinSide(Family family,const Choice& choice,float t) {
             const auto& i=info(family);
-            return std::max(lerp(i.visibleHeight,t)*i.canvasPerVisibleHeight,lerp(i.visibleWidth,t)*i.canvasPerVisibleWidth);
+            return std::max(lerp(i.visibleHeight,t)*choice.canvasHeight,lerp(i.visibleWidth,t)*choice.canvasWidth);
         }
         // Downhill direction on a surface with outward normal n; false when the
         // surface is too flat for blood to run.
         bool downhill(const Vec& n,Vec& out){return std::abs(n.z)<0.85f&&unit(Vec{n.x*n.z,n.y*n.z,n.z*n.z-1.0f},out);}
+        constexpr float kSkinLead=6.0f;
+        // A mark with no direction turns at random about the projection axis.
+        void spin(decals::Placement& p,Random& random) {
+            Vec into{},along{};
+            if(!unit(p.into,into))return;
+            const Vec base=perpendicular(into),side=cross(into,base);
+            const float angle=random.next()*6.2831853f;
+            along=add(mul(base,std::cos(angle)),mul(side,std::sin(angle)));
+            p.along=along;
+        }
         decals::Placement skinPlacement(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Vec& point,const Vec& into) {
             decals::Placement p{};
-            p.position=point;p.into=into;p.skin=skin;p.cell=cell;
-            // Shallow projection: deep enough for skin curvature, too shallow to
-            // print through to the far side of a limb.
-            p.depth=8.0f;p.alphaBlend=false;p.shininess=1.0f;p.parallaxScale=1.0f;
+            // A skinned decal is a cube: the engine reads only the record's +0x8C
+            // size, for the texture square and the projection depth alike
+            // (geometry decal constructor 14071EA10). The hit lies on a collision
+            // capsule, up to ~10 units inside or outside the skin, so the box is
+            // centred kSkinLead back along the projection: with the padded body
+            // art (at least 24 units, tools/build_blood_art.py) it reaches 18
+            // units in front of the hit and 6 behind it, and the mark stays on
+            // the strike line (bench, 29 Oct 2026: a bullet's ragdoll hit lay
+            // ~8 units inside the chest).
+            p.position=sub(point,mul(into,kSkinLead));p.into=into;p.skin=skin;p.cell=cell;
+            // Blended: the art's graded alpha carries the soft blood around a
+            // wound, which an alpha test cuts down to the dark core.
+            p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;
             // Every skin partition: the engine's limb bit (DED720 + 1, as DF56F0
             // builds it) leaves head hits undecaled; the projection box keeps
             // the wound local.
             p.bodyParts=0xFFFFFFFEu;
             return p;
         }
+        // Skinned sides: deep enough to reach the skin from the capsule hit
+        // (see skinPlacement), small enough to stay local; larger boxes span
+        // most of a torso and the engine drops them (bench, 29 Oct 2026).
+        constexpr float kMinimumSkinSide=24.0f,kMaximumSkinSide=40.0f;
         bool place(decals::Placement& p,const Choice& choice,float side) {
+            if(p.skin)side=std::clamp(side,kMinimumSkinSide,kMaximumSkinSide);
             p.textures=choice.set;p.subTexture=choice.subTexture;p.length=side;p.width=side;
             return decals::place(p);
         }
         // Blood running down from an open wound, its source at the wound.
         void bloodRun(decals::Placement p,const Vec& outward,float strength,Random& random) {
             Vec down{};if(!downhill(outward,down))return;
-            const float side=skinSide(Family::NpcBloodRun,strength);
-            p.position=add(p.position,mul(down,lerp(info(Family::NpcBloodRun).visibleHeight,strength)*0.45f));
+            const auto choice=single(Family::NpcBloodRun,random);
+            // Runs of 8-13 units: the padded art's 24-40 skinned sides.
+            constexpr float kRun[2]{8.0f,13.0f};
+            const float length=lerp(kRun,strength);
+            const float side=length*choice.canvasHeight;
+            p.position=add(p.position,mul(down,length*0.45f));
             p.along=mul(down,-1.0f); // the art flows toward its bottom
-            p.oriented=true;
-            if(!place(p,single(Family::NpcBloodRun,random),side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(!place(p,choice,side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        constexpr float kEntryScale=0.55f;
+        // One line per wound, at most ten a second (hit threads share the window).
+        void logWound(const Hit& hit,const decals::Placement& p,float side,bool placed) {
+            static std::atomic<std::uint64_t> window{},count{};
+            const auto second=GetTickCount64()/1000;
+            if(window.exchange(second)!=second)count.store(0);
+            if(count.fetch_add(1)>=10)return;
+            constexpr const char* kKinds[]{"slash","stab","blunt","punch","bullet"};
+            spdlog::info("BLOOD wound {} target={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) placed={}",
+                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,placed);
         }
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             static thread_local Random random{0x2545F491u};
             if(!skin||!cell||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const auto m=motion(hit);
-            auto p=skinPlacement(skin,cell,hit.point,mul(hit.outward,-1.0f));
+            // A point or a bullet enters along its travel, so its wound lies where
+            // that line meets the skin, as Blade & Sorcery projects its wounds;
+            // the contact itself is on the collision capsule, off the skin.
+            // Edges and blunt faces mark the surface they press on.
+            const bool driven=hit.kind==Kind::Stab||hit.kind==Kind::Bullet;
+            auto p=skinPlacement(skin,cell,hit.point,driven?m.direction:mul(hit.outward,-1.0f));
             p.along=m.tangent;
             // Atlas sizes span each record's authored range (the marks fill
             // 20-75% of their cells); singles size from the catalogue.
             Choice choice{};float side{};bool open=false;
             switch(hit.kind) {
             case Kind::Slash:
-                if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,(m.across-1.0f)/5.0f);}
+                if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,choice,(m.across-1.0f)/5.0f);}
                 else{choice=atlas(Atlas::Slash,random);side=lerp({24.0f,40.0f},(m.across-1.0f)/4.0f);open=true;}
-                p.oriented=true;break;
-            case Kind::Stab:choice=atlas(Atlas::Puncture,random);side=lerp({12.0f,20.0f},(m.closing-1.0f)/3.0f);p.oriented=true;open=true;break;
+                break;
+            case Kind::Stab:choice=atlas(Atlas::Puncture,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/3.0f);open=true;break;
             case Kind::Blunt:
                 // A heavy blow splits the skin; a lighter one bruises and bleeds.
-                if(m.closing>=3.5f){choice=single(Family::NpcLaceration,random);side=skinSide(Family::NpcLaceration,(m.closing-3.5f)/4.0f);p.oriented=true;open=true;}
-                else{choice=atlas(Atlas::Blunt,random);side=lerp({16.0f,28.0f},(m.closing-1.0f)/2.5f);p.oriented=false;}
+                if(m.closing>=3.5f){choice=single(Family::NpcLaceration,random);side=skinSide(Family::NpcLaceration,choice,(m.closing-3.5f)/4.0f);open=true;}
+                else{choice=atlas(Atlas::Blunt,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/2.5f);spin(p,random);}
                 break;
-            case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,(m.closing-1.5f)/3.0f);p.oriented=false;break;
-            default:choice=atlas(Atlas::Bullet,random);side=lerp({16.0f,24.0f},random.next());p.oriented=false;open=true;break;
+            case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,choice,(m.closing-1.5f)/3.0f);spin(p,random);break;
+            default:
+                // Entry: the exit art at 55% of its size. The bullet
+                // atlas holds marks of 6-20% of their cells inside a wide spray,
+                // which wraps and streaks around a torso at any visible size.
+                choice=single(Family::NpcExit,random);side=skinSide(Family::NpcExit,choice,random.next())*kEntryScale;spin(p,random);open=true;break;
             }
-            if(place(p,choice,side)) {
+            const bool placed=place(p,choice,side);
+            logWound(hit,p,side,placed);
+            if(placed) {
                 wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.kind)].fetch_add(1,std::memory_order_relaxed);
                 if(open)bloodRun(p,hit.outward,random.next(),random);
             }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
@@ -304,8 +363,9 @@ namespace redux::blood {
             static Random random{0x6A09E667u};
             const Vec exit{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
             auto p=skinPlacement(skin,cell,exit,mul(m.direction,-1.0f));
-            p.oriented=false;
-            if(place(p,single(Family::NpcExit,random),skinSide(Family::NpcExit,random.next()))) {
+            spin(p,random);
+            const auto choice=single(Family::NpcExit,random);
+            if(place(p,choice,skinSide(Family::NpcExit,choice,random.next()))) {
                 wounds.fetch_add(1,std::memory_order_relaxed);
                 bloodRun(p,m.direction,random.next(),random);
             }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
@@ -364,11 +424,10 @@ namespace redux::blood {
                     width=std::clamp(s.size*0.6f,drop.visibleWidth[0],drop.visibleWidth[1]);
                     length=family==Family::RoundDrop?width:std::clamp(width/sine,drop.visibleHeight[0],drop.visibleHeight[1]);
                 }
-                const auto& chosen=info(family);
+                const auto choice=single(family,spatter);
                 decals::Placement p{};
                 p.position=s.point;p.into=mul(normal,-1.0f);p.along=incoming;
-                p.width=width*chosen.canvasPerVisibleWidth;p.length=length*chosen.canvasPerVisibleHeight;p.depth=48.0f; // as the vanilla spray: covers the surface's relief
-                const auto choice=single(family,spatter);
+                p.width=width*choice.canvasWidth;p.length=length*choice.canvasHeight;p.depth=48.0f; // as the vanilla spray: covers the surface's relief
                 p.textures=choice.set;p.subTexture=choice.subTexture;
                 p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
                 if(decals::place(p))++placed;else ++refusedStains;

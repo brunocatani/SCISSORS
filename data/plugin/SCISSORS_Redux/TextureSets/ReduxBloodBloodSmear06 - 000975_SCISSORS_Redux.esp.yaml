@@ -1,0 +1,18 @@
+FormKey: 000975:SCISSORS_Redux.esp
+EditorID: ReduxBloodBloodSmear06
+Diffuse: SCISSORS_Redux/Blood/blood_smear_06_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/blood_smear_06_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/blood_smear_06_s.dds
+Decal:
+  MinWidth: 8.67797
+  MaxWidth: 34.7119
+  MinHeight: 8.67797
+  MaxHeight: 34.7119
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -30,9 +30,6 @@ namespace redux::decals {
         RE::NiAVObject* skin{};
         std::uint32_t bodyParts{}; // skinned: bit (limb + 1) per hit limb
         RE::TESObjectCELL* cell{};
-        // Skinned decals: keep the texture aligned with `along` instead of
-        // the engine's random spin.
-        bool oriented{true};
     };
     // Game thread, or the native hit thread inside the blood handler (the same
     // context the vanilla placement uses). Returns false when refused.

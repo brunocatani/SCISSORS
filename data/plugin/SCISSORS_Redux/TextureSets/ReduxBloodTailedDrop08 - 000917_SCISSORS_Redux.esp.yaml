@@ -1,0 +1,18 @@
+FormKey: 000917:SCISSORS_Redux.esp
+EditorID: ReduxBloodTailedDrop08
+Diffuse: SCISSORS_Redux/Blood/tailed_drop_08_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/tailed_drop_08_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/tailed_drop_08_s.dds
+Decal:
+  MinWidth: 1.7314
+  MaxWidth: 6.0599
+  MinHeight: 1.7314
+  MaxHeight: 6.0599
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

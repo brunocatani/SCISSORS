@@ -4,10 +4,10 @@ Diffuse: SCISSORS_Redux/Blood/npc_fist_bruise_04_d.dds
 NormalOrGloss: SCISSORS_Redux/Blood/npc_fist_bruise_04_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_fist_bruise_04_s.dds
 Decal:
-  MinWidth: 3.93126
-  MaxWidth: 10.4834
-  MinHeight: 4.05736
-  MaxHeight: 10.8196
+  MinWidth: 23.2541
+  MaxWidth: 62.0109
+  MinHeight: 24
+  MaxHeight: 64
   Depth: 32
   Shininess: 1
   ParallaxScale: 1
