@@ -148,7 +148,9 @@ namespace redux::native_melee {
             strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
             strike.weaponSlot>1)return false;
         // Native equip index of the slot: the engine default for the primary,
-        // 1 for the secondary (ROCK's akimbo equip layout).
+        // 1 for the second weapon. E57EB0 passes it through E5F8B0/E50A40 to
+        // E803D0, which matches it by value against each equipped item's
+        // index in the actor's process list; an absent index yields no weapon.
         const auto equipIndex=strike.weaponSlot==0?*defaultEquipIndex:1u;
         if(weapon(player,equipIndex)!=strike.weaponForm)return false;
         if(isWeaponContact(strike.target,strike.node))return false;
