@@ -204,8 +204,26 @@ namespace redux {
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                 math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.closing,contact.body.body,contact.layer,
-                contact.surface,contact.stroke};
+                contact.surface,contact.stroke,physical_melee::damageScale(contact.closing)};
         }
+    }
+    void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity) {
+        if(_striker!=Striker::Weapon||_surface!=Surface::Blade||!_previousValid)return;
+        havok::BodySample live{};
+        if(!api.read(target.body,live)||live.identity!=target)return;
+        auto* ref=api.havok.reference(live);
+        if(!ref||ref->GetFormType()!=RE::ENUM_FORM_ID::kACHR)return;
+        const RE::ActorHandle handle{static_cast<RE::Actor*>(ref)};
+        auto actor=handle.get();auto* root=actor?actor->Get3D():nullptr;
+        if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDead(false)||actor->IsDeleted()||actor->IsDisabled()||!root)return;
+        auto* node=findNode(root,target.ownerNode);
+        if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=target.collisionObject||!physics_math::isFiniteTransform(node->world))return;
+        if(_pendingCount==_pending.size()){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
+        const float perMeter=_gamePerMeter>0?_gamePerMeter:1;
+        const float speed=std::sqrt(blade::dot(velocity,velocity))/perMeter;
+        _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),target.ownerNode,target.collisionObject,now(),_generation,_form,
+            math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
+            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,physical_melee::kInsertionDamageScale,true};
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
@@ -270,7 +288,7 @@ namespace redux {
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
-                physical_melee::damageScale(pending.closing),pending.stroke};
+                pending.damageScale,pending.stroke};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
@@ -292,8 +310,8 @@ namespace redux {
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
             constexpr const char* kStrokes[]{"none","pierce","slash","flat"};
-            spdlog::info("PHYSICAL_MELEE contact strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
-                label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
+            spdlog::info("PHYSICAL_MELEE {} strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
+                pending.insertion?"insertion":"contact",label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
                 std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z,
                 pending.closing,strike.damageScale,damage.weapon,damage.limb);
         }

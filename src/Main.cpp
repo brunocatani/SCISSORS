@@ -85,7 +85,9 @@ namespace redux {
                 auto& app=self(value);if(!slotValid(frame->weaponSlot))return;
                 app.run([&] {
                     app._melee[frame->weaponSlot].update(app._services,*frame,app._npcs);
-                    app._blades[frame->weaponSlot].update(app._services,*frame,*command);
+                    BladePenetration::Insertion insertion{};
+                    app._blades[frame->weaponSlot].update(app._services,*frame,*command,insertion);
+                    if(insertion.valid)app._melee[frame->weaponSlot].insert(app._services,insertion.target,insertion.point,insertion.axis,insertion.velocity);
                 });
             };
             callbacks.weaponPreCollide=[](const ni::Frame* frame,std::uint32_t slot,void* value) noexcept ->std::uint32_t {

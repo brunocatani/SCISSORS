@@ -200,10 +200,26 @@ namespace redux::blood {
             spdlog::info("BLOOD wound {} target={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) placed={}",
                 kKinds[static_cast<std::size_t>(hit.kind)],hit.target,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,placed);
         }
+        // Open punctures, so a second stab into the same hole reuses it: a fast
+        // thrust strikes on contact and again when driven home, as Blade &
+        // Sorcery deals both. Hit threads share the ring.
+        struct Hole {std::uint32_t target{};Vec point{};std::uint64_t time{};};
+        std::mutex holeLock;
+        std::array<Hole,8> holes{};std::size_t nextHole{};
+        constexpr float kHoleGame=5.0f;
+        constexpr std::uint64_t kHoleMs=2000;
+        bool reopens(const Hit& hit) {
+            const auto now=GetTickCount64();
+            std::scoped_lock lock(holeLock);
+            for(auto& hole:holes)if(hole.target==hit.target&&now-hole.time<=kHoleMs&&length(sub(hole.point,hit.point))<=kHoleGame){hole.time=now;return true;}
+            holes[nextHole]={hit.target,hit.point,now};nextHole=(nextHole+1)%holes.size();
+            return false;
+        }
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             static thread_local Random random{0x2545F491u};
             if(!skin||!cell||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            if(hit.kind==Kind::Stab&&reopens(hit))return;
             const auto m=motion(hit);
             // A point or a bullet enters along its travel, so its wound lies where
             // that line meets the skin, as Blade & Sorcery projects its wounds;
@@ -256,7 +272,7 @@ namespace redux::blood {
                 Vec normal=copy(data->impactData.normal);
                 const auto* strike=native_melee::activeStrike();
                 if(strike&&strike->target==target){hit.point=strike->point;normal=strike->normal;hit.velocity=strike->velocity;}
-                if(length(hit.velocity)<1.0f) {
+                if(!strike&&length(hit.velocity)<1.0f) {
                     // NPC melee publishes no velocity: the blow travels from the attacker.
                     const auto aggressor=data->aggressor.get();
                     Vec toward{};

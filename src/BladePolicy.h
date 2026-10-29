@@ -10,6 +10,11 @@ namespace redux::blade
     inline constexpr float kTipContactRadiusGame = 1.25f;
     inline constexpr float kEntryPressureGame = 0.5f;
     inline constexpr float kWithdrawalClearanceGame = 2.0f;
+    // A point driven this deep has inserted, as Blade & Sorcery deals its pierce
+    // damage at penetrationPierceDeepDepth (0.1 m, CreatureData). A blade that
+    // cannot reach it inserts at this fraction of its own reach.
+    inline constexpr float kInsertionDepthMeters = 0.1f;
+    inline constexpr float kInsertionReachFraction = 0.8f;
 
     enum class Family { None, Switchblade, Knife, Machete, ChineseSword, RevolutionarySword, Shishkebab };
 

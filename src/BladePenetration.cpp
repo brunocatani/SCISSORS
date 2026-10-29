@@ -69,7 +69,7 @@ namespace redux {
                 telemetry::write(_frameIndex,p);
             }
         }
-        _depth=0;
+        _depth=_reached=0;_inserted=false;
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_physicsFailed.store(false,std::memory_order_release);
     }
@@ -77,7 +77,8 @@ namespace redux {
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
         _source=_weapon=ni::kInvalidBody;_unavailable=false;
     }
-    void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output) {
+    void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output,Insertion& insertion) {
+        insertion={};
         // Leaving penetration hands the weapon back to ROCK's own drive this frame.
         const auto abandon=[&](const char* reason){spdlog::warn("BLADE abandoned: slot={} {}",_slot,reason);release(api,reason);};
         _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
@@ -147,7 +148,7 @@ namespace redux {
                 _slider=std::move(created.constraint);
             }
             if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return;}
-            _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;
+            _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_inserted=false;
             _physicsFailed.store(false,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
             spdlog::info("BLADE entered: slot={} weapon={} target={} maximumDepth={}gu",_slot,_weapon,_contact.target.body,depth);
             if(telemetry::active()) {
@@ -164,6 +165,19 @@ namespace redux {
         if(!command.valid||!actual.valid){abandon("invalid-guide");return;}
         if(blade::withdrawn(command.requestedDepth,actual.requestedDepth)){release(api,"withdrawn");return;}
         if(physics_math::translationDeltaGameUnits(requested,physical)>frame.recoveryDistanceGame){abandon("tracking-discontinuity");return;}
+        // The physical point, not the controller, decides when the blade is home.
+        const float reached=actual.requestedDepth;
+        RE::NiPoint3 axis{};
+        if(!_inserted&&reached>=(std::min)(blade::kInsertionDepthMeters*frame.frame.havokToGame,blade::kInsertionReachFraction*depth)&&
+            blade::axisWorld(_blade,actual.weaponWorld,axis)) {
+            const float delta=frame.frame.deltaSeconds;
+            const float speed=std::isfinite(delta)&&delta>0.000001f?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
+            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},true};
+            _inserted=true;
+            spdlog::info("BLADE inserted: slot={} target={} depth={:.1f}gu speed={:.2f}m/s",_slot,_contact.target.body,reached,
+                speed/(frame.frame.havokToGame>0?frame.frame.havokToGame:1));
+        }
+        _reached=reached;
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);
     }
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {

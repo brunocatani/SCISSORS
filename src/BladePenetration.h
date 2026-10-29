@@ -5,6 +5,15 @@
 namespace redux {
     // Blade penetration for one weapon slot (0 right equip, 1 left equip).
     class BladePenetration {
+    public:
+        // A blade driven home: the struck body, the entry point on it, the
+        // blade axis into it and the insertion velocity (game units per second).
+        struct Insertion {
+            ni::BodyIdentity target{};
+            RE::NiPoint3 point{},axis{},velocity{};
+            bool valid{};
+        };
+    private:
         struct Contact {
             ni::BodyIdentity target{};
             std::uintptr_t world{};
@@ -29,11 +38,11 @@ namespace redux {
         RE::NiPoint3 _sourceTip{},_center{};
         blade::Blade _blade{};
         std::uintptr_t _world{};
-        float _scale{1},_depth{};
+        float _scale{1},_depth{},_reached{};
         Contact _contact{};
         havok::OwnedBody _anchor;
         havok::physics::OwnedConstraint _slider;
-        bool _pair{},_unavailable{};
+        bool _pair{},_unavailable{},_inserted{};
         RE::NiTransform _entry{},_lastTarget{};
         std::atomic<bool> _physicsFailed{};
         bool resolve(Services&,const ni::WeaponFrame&,blade::Blade&);
@@ -41,7 +50,8 @@ namespace redux {
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
-        void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&);
+        // Reports at most one Insertion per entry, the frame the point is driven home.
+        void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&,Insertion&);
         bool step(Services&,const ni::Frame&);
         void contact(Services&,const ni::Contact&);
         void retire(Services&);

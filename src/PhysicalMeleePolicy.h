@@ -49,6 +49,9 @@ namespace redux::physical_melee {
         const float scale=closingSpeedMeters/kFullDamageClosingSpeedMeters;
         return scale<kMaximumDamageScale?scale:kMaximumDamageScale;
     }
+    // A blade driven home deals one full native hit however slowly it went in,
+    // as Blade & Sorcery's insertion damage (penetrationDamage) is flat.
+    inline constexpr float kInsertionDamageScale=1.0f;
     // Latch the actor, not each bone. Compound/duplicate callbacks cannot turn
     // a single continuous contact into repeated health or limb damage.
     class ContactEpisodes {
