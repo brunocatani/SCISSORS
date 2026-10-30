@@ -14,6 +14,9 @@ namespace redux::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
     bool install();
+    // Any thread: the actor's ragdoll is in the world, driven by Redux.
+    // Compares the address only.
+    bool owns(const void* actor) noexcept;
 
     class Runtime {
     public:

@@ -393,6 +393,11 @@ namespace redux::active_ragdoll {
         }
     }
 
+    bool owns(const void* actor) noexcept {
+        const auto key=reinterpret_cast<std::uintptr_t>(actor);
+        for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
+        return false;
+    }
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();

@@ -1,5 +1,6 @@
 #include "CorpseInteraction.h"
 #include "CorpseEquipment.h"
+#include "ActiveRagdoll.h"
 #include <RE/Bethesda/Actor.h>
 #include <cstdio>
 
@@ -26,7 +27,16 @@ namespace redux::corpse_interaction {
         if(!actor&&query.stage!=ni::SelectionStage::AfterCoreTypes)return;
         auto* hitNode=reinterpret_cast<RE::NiAVObject*>(query.hitNode);
         if(actor) {
-            if(!reference->IsDead(false)){reply(output,ni::SelectionKind::Blocked,"live-actor-not-supported");return;}
+            if(!reference->IsDead(false)) {
+                // A limb of an active ragdoll is a physical body driven toward
+                // the animation: the hand holds it against the actor's motors.
+                havok::BodySample limb{};
+                if(!query.farSelection&&active_ragdoll::owns(reference)&&api.read(query.body,limb)&&dynamic(limb)&&(limb.filter&0x7F)==8&&
+                    limb.identity.ownerNode&&corpse_equipment::nodeContainsNode(api,root,reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode),64)) {
+                    reply(output,ni::SelectionKind::DirectLiveLimb,"live-active-ragdoll-limb");return;
+                }
+                reply(output,ni::SelectionKind::Blocked,"live-actor-not-supported");return;
+            }
             if(query.farSelection) {
                 const auto equipment=corpse_equipment::resolveFarActorEquipmentSelection(api,reference,hitNode,fromApi(query.hitPoint),query.hasHitPoint!=0);
                 if(equipment.isUsable()) {
@@ -54,7 +64,8 @@ namespace redux::corpse_interaction {
         if(actor)reply(output,ni::SelectionKind::Blocked,query.farSelection?"far-dead-actor-no-equipment":"close-dead-actor-body");
     }
     bool validate(Services& api,const ni::SelectionQuery& query,const ni::SelectionReply& selection) {
-        if(selection.kind==ni::SelectionKind::DirectConnectedBody||selection.kind==ni::SelectionKind::DirectDetachedBody) {
+        if(selection.kind==ni::SelectionKind::DirectConnectedBody||selection.kind==ni::SelectionKind::DirectDetachedBody||
+            selection.kind==ni::SelectionKind::DirectLiveLimb) {
             auto currentQuery=query;currentQuery.stage=ni::SelectionStage::AfterCoreTypes;
             ni::SelectionReply live{};classify(api,currentQuery,live);return live.kind==selection.kind;
         }
