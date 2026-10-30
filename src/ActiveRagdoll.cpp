@@ -457,6 +457,11 @@ namespace redux::active_ragdoll {
         if(!slot)return;
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
         if(!actor->GetAnimationGraphManagerImpl(holder)||!holder){block(actor->GetFormID());return;}
+        // A ragdoll already in the world is the engine's own (hit, knockdown,
+        // death): a hit ragdoll sets no knock state, so this, not knocked(),
+        // tells that he is not back to normal yet.
+        char nativeInWorld=0;char* inWorld=&nativeInWorld;(void)ragdollInWorld(holder.get(),&inWorld);
+        if(nativeInWorld){block(actor->GetFormID());return;}
         const auto graphs=graphsOf(holder.get());
         if(graphs.unsupported) {
             spdlog::warn("Active ragdoll skipped: actor={:08X} has no usable ragdoll driver",actor->GetFormID());block(actor->GetFormID());return;
@@ -533,12 +538,14 @@ namespace redux::active_ragdoll {
             // Native death and knockdown ragdolls belong to the engine, which
             // also removes the ragdoll after get-up.
             if(actor->IsDead(false)){release(slot,false,"dead");continue;}
-            if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(slot.form);continue;}
+            // release() empties the slot: the form is kept for the block.
+            const auto form=slot.form;
+            if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form);continue;}
             RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
             const auto graphs=actor->GetAnimationGraphManagerImpl(holder)&&holder&&reinterpret_cast<std::uintptr_t>(holder.get())==slot.manager?graphsOf(holder.get()):Graphs{};
             bool same=!graphs.unsupported&&graphs.count==slot.graphCount;
             for(std::uint32_t i=0;same&&i<slot.graphCount;++i)same=graphs.graphs[i]==slot.graphs[i]&&graphs.drivers[i]==slot.drivers[i]&&read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);
-            if(!same){release(slot,false,"graph changed");block(slot.form);continue;}
+            if(!same){release(slot,false,"graph changed");block(form);continue;}
             const auto position=actor->GetPosition();
             const float jumpX=position.x-slot.position.x,jumpY=position.y-slot.position.y,jumpZ=position.z-slot.position.z;
             slot.position=position;
