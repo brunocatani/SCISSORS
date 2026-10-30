@@ -224,7 +224,7 @@ namespace redux {
                 (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f)};
         }
     }
-    void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity) {
+    void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale) {
         if(_striker!=Striker::Weapon||_surface!=Surface::Blade||!_previousValid)return;
         havok::BodySample live{};
         if(!api.read(target.body,live)||live.identity!=target)return;
@@ -240,7 +240,7 @@ namespace redux {
         const float speed=std::sqrt(blade::dot(velocity,velocity))/perMeter;
         _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),target.ownerNode,target.collisionObject,now(),_generation,_form,
             math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
-            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,physical_melee::kInsertionDamageScale,true};
+            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,true};
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
@@ -305,7 +305,8 @@ namespace redux {
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
-                pending.damageScale,pending.stroke};
+                pending.damageScale,pending.stroke,
+                !pending.insertion&&blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing)};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;

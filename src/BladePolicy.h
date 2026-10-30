@@ -8,13 +8,7 @@ namespace redux::blade
 {
     inline constexpr float kHandClearanceMeters = 0.03f;
     inline constexpr float kTipContactRadiusGame = 1.25f;
-    inline constexpr float kEntryPressureGame = 0.5f;
     inline constexpr float kWithdrawalClearanceGame = 2.0f;
-    // A point driven this deep has inserted, as Blade & Sorcery deals its pierce
-    // damage at penetrationPierceDeepDepth (0.1 m, CreatureData). A blade that
-    // cannot reach it inserts at this fraction of its own reach.
-    inline constexpr float kInsertionDepthMeters = 0.1f;
-    inline constexpr float kInsertionReachFraction = 0.8f;
 
     enum class Family { None, Switchblade, Knife, Machete, ChineseSword, RevolutionarySword, Shishkebab };
 
@@ -164,33 +158,117 @@ namespace redux::blade
         return std::isfinite(depth) ? (std::max)(0.0f, depth) : 0.0f;
     }
 
+    // Blade & Sorcery's pierce entry (Damager.TryHit and TryHitByPressure,
+    // DaggerPierce/SwordPierce tiers, flesh modifier): the tip meets the
+    // surface with its axis within maxNormalAngle (60 degrees) of the
+    // surface normal, and either the impact travels within the 35-degree
+    // pierce cone at penetrationMinVelocity (1 m/s) or more, or the hand
+    // presses the stopped tip on within that cone (pressure entry).
+    inline constexpr float kEntryNormalCosine = 0.5f;
+    inline constexpr float kEntryMinimumSpeedMeters = 1.0f;
+    inline constexpr float kEntryTipZoneGame = 3.5f;   // contact on the tip's last 5 cm
+    inline constexpr float kEntryPressureGame = 1.0f;  // the hand 1.4 cm past the stopped tip
+
     struct Entry
     {
         float tipDistance{ 0.0f };
-        float pressure{ 0.0f };
-        float lateralError{ 0.0f };
+        float normalCosine{ 0.0f };    // blade axis against the surface normal into the body
+        float speedMeters{ 0.0f };     // tip impact speed
+        float travelCosine{ 0.0f };    // impact direction against the blade axis
+        float pressure{ 0.0f };        // hand past the stopped tip, game units
+        float pressureCosine{ 0.0f };  // that offset against the blade axis
+        bool impact{ false };
+        bool pressed{ false };
         bool accepted{ false };
     };
 
+    // normalIntoBody: unit surface normal pointing into the struck body.
+    // tipVelocity: the tracked tip velocity, game units per second.
     inline Entry evaluateEntry(const Blade& blade, const RE::NiTransform& physicalWeapon,
-        const RE::NiTransform& requestedWeapon, const RE::NiPoint3& contact)
+        const RE::NiTransform& requestedWeapon, const RE::NiPoint3& contact, const RE::NiPoint3& normalIntoBody,
+        const RE::NiPoint3& tipVelocity, float gameUnitsPerMeter)
     {
         Entry result{};
-        RE::NiPoint3 axis{}, requestedAxis{};
-        if (!axisWorld(blade, physicalWeapon, axis) || !axisWorld(blade, requestedWeapon, requestedAxis) ||
-            !physics_math::isFinitePoint(contact)) return result;
+        RE::NiPoint3 axis{};
+        if (!axisWorld(blade, physicalWeapon, axis) || !physics_math::isFiniteTransform(requestedWeapon) ||
+            !physics_math::isFinitePoint(contact) || !physics_math::isFinitePoint(normalIntoBody) ||
+            !physics_math::isFinitePoint(tipVelocity) || !std::isfinite(gameUnitsPerMeter) || gameUnitsPerMeter <= 0.0f) return result;
         const auto tip = math::localPointToWorld(physicalWeapon, blade.tipLocal);
-        const auto requestedTip = math::localPointToWorld(requestedWeapon, blade.tipLocal);
         const auto contactError = difference(tip, contact);
-        const auto error = difference(requestedTip, tip);
         result.tipDistance = std::sqrt(dot(contactError, contactError));
-        result.pressure = dot(error, axis);
-        result.lateralError = std::sqrt((std::max)(0.0f, dot(error, error) - result.pressure * result.pressure));
-        result.accepted = std::isfinite(result.tipDistance) && std::isfinite(result.pressure) &&
-            std::isfinite(result.lateralError) && result.tipDistance <= kTipContactRadiusGame &&
-            result.pressure >= kEntryPressureGame && result.lateralError <= kTipContactRadiusGame &&
-            dot(axis, requestedAxis) >= 0.95f;
+        result.normalCosine = dot(axis, normalIntoBody);
+        const float speed = std::sqrt(dot(tipVelocity, tipVelocity));
+        result.speedMeters = speed / gameUnitsPerMeter;
+        result.travelCosine = speed > 1.0e-3f ? dot(tipVelocity, axis) / speed : 0.0f;
+        const auto pressure = difference(math::localPointToWorld(requestedWeapon, blade.tipLocal), tip);
+        result.pressure = std::sqrt(dot(pressure, pressure));
+        result.pressureCosine = result.pressure > 1.0e-3f ? dot(pressure, axis) / result.pressure : 0.0f;
+        result.impact = result.speedMeters >= kEntryMinimumSpeedMeters && result.travelCosine >= kPierceCosine;
+        result.pressed = result.pressure >= kEntryPressureGame && result.pressureCosine >= kPierceCosine;
+        result.accepted = std::isfinite(result.tipDistance) && std::isfinite(result.normalCosine) &&
+            std::isfinite(result.travelCosine) && std::isfinite(result.pressureCosine) &&
+            result.tipDistance <= kEntryTipZoneGame && result.normalCosine >= kEntryNormalCosine &&
+            (result.impact || result.pressed);
         return result;
+    }
+
+    // A slash severs the limb it lands on (Blade & Sorcery's slice) when its
+    // edge leads and it closes at least this fast, m/s. Ours, not B&S's:
+    // heavy edges sever with a committed swing, knives need a very fast one.
+    inline float severSpeedMeters(Family weaponFamily)
+    {
+        switch (weaponFamily) {
+        case Family::Switchblade:
+        case Family::Knife: return 9.0f;
+        case Family::Machete:
+        case Family::Shishkebab: return 7.0f;
+        case Family::ChineseSword:
+        case Family::RevolutionarySword: return 7.5f;
+        default: return 0.0f;
+        }
+    }
+    inline bool severs(Family weaponFamily, Stroke cut, float closingMeters)
+    {
+        const float minimum = severSpeedMeters(weaponFamily);
+        return cut == Stroke::Slash && minimum > 0.0f && std::isfinite(closingMeters) && closingMeters >= minimum;
+    }
+
+    // Blade & Sorcery's held penetration dampers, our starting values:
+    // DaggerPierce pushes in against 500 and pulls out against 250,
+    // SwordPierce 1000 and 500 (N per m/s). The slider's axial friction is
+    // the damper times the blade's axial speed, so resistance grows with speed.
+    struct Resistance { float in; float out; };
+    inline Resistance resistance(Family weaponFamily)
+    {
+        return weaponFamily == Family::Switchblade || weaponFamily == Family::Knife ? Resistance{ 500.0f, 250.0f } :
+            Resistance{ 1000.0f, 500.0f };
+    }
+
+    // Blade & Sorcery's human ragdoll parts: a pierce past the part's deep
+    // depth deals its deep damage once, and a tip leaving the body on the far
+    // side (skewer, past 5 cm) deals skewer damage once. Scales multiply one
+    // native hit of the weapon: head and neck stabs are lethal (x32).
+    enum class Part : std::uint8_t { Head, Neck, Torso, Limb, Extremity };
+    struct PartPenetration { float deepDepthMeters; float deepDamageScale; float skewerDamageScale; };
+    inline constexpr float kSkewerDepthMeters = 0.05f;
+    inline Part part(std::string_view bone)
+    {
+        const auto has = [&](std::string_view text) { return bone.find(text) != std::string_view::npos; };
+        if (has("Head") || has("HEAD")) return Part::Head;
+        if (has("Neck") || has("NECK")) return Part::Neck;
+        if (has("Hand") || has("Foot") || has("Finger") || has("Toe")) return Part::Extremity;
+        if (has("Arm") || has("Leg") || has("Thigh") || has("Calf") || has("Clavicle")) return Part::Limb;
+        return Part::Torso;
+    }
+    inline PartPenetration penetration(Part bodyPart)
+    {
+        switch (bodyPart) {
+        case Part::Head: return { 0.04f, 32.0f, 4.0f };
+        case Part::Neck: return { 0.02f, 32.0f, 4.0f };
+        case Part::Torso: return { 0.10f, 2.0f, 3.0f };
+        case Part::Limb: return { 0.10f, 0.5f, 0.5f };
+        default: return { 0.04f, 0.25f, 0.25f };
+        }
     }
 
     struct Guide

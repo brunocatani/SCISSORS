@@ -88,7 +88,7 @@ namespace redux {
         void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
         // A blade this slot drove into an NPC body (BladePenetration::Insertion),
         // struck as a pierce after this slot's update in the same weapon callback.
-        void insert(Services&,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity);
+        void insert(Services&,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale);
         // Hand strikers: hand contacts and the NativeInteraction update.
         void contact(Services&,const ni::HandContact&);
         void update(Services&,const ni::Frame&,const NpcCollision&);

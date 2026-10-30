@@ -28,8 +28,21 @@ namespace redux::native_melee {
         using Parts=RE::BGSBodyPartData*(*)(RE::Actor*);
         using LimbDamage=float(*)(RE::Actor*,RE::BGSBodyPart*,float,void*);
         using Difficulty=float(*)(RE::Actor*,float);
+        // The engine's dismemberment, as Papyrus Actor.Dismember (14140CB60)
+        // calls it: a blank HitData (1042460, then 10433F0 with zeros) marked
+        // fatal and dismember (+C4 |= 0x60) on one limb (+D0), handed to
+        // 140DEE700 with its weapon instance (+58), damage type -1 and
+        // (bloody mess, force dismember, force explode). The engine's hit
+        // handler 140E526D0 builds its own dismember HitData the same way.
+        using HitConstruct=void(*)(void*);
+        using HitBlank=void(*)(void*,std::int32_t,std::int64_t,float);
+        using HitDestruct=void(*)(void*);
+        using Dismember=void(*)(RE::Actor*,void*,void*,std::int32_t,bool,bool,bool);
+        constexpr std::uint32_t kHitFatal=0x20,kHitDismemberLimb=0x40;
+        constexpr std::size_t kHitWeapon=0x58,kHitFlags=0xC4,kHitLimb=0xD0;
         Hit hit{};Impact impact{};Equipped equipped{};Limb limb{};Parts parts{};
         LimbDamage limbDamage{};Difficulty difficulty{};
+        HitConstruct hitConstruct{};HitBlank hitBlank{};HitDestruct hitDestruct{};Dismember dismember{};
         const std::uint32_t* defaultEquipIndex{};
         std::atomic<bool> enabled{};
         std::atomic<std::uint64_t> blocked{},failed{};
@@ -119,6 +132,16 @@ namespace redux::native_melee {
             CallSite{0xE54B91,0xE57EB0},CallSite{0xE5F77E,0xE57EB0},CallSite{0x10576CA,0xE57EB0},
             CallSite{0xE56E0A,0xE57EB0},CallSite{0xE60F9E,0xE57EB0},CallSite{0x1042FB7,0x1044FF0}
         };
+        void sever(RE::Actor* target,std::uint32_t limbIndex) {
+            alignas(16) std::array<std::byte,sizeof(RE::HitData)> storage{};
+            void* data=storage.data();
+            hitConstruct(data);hitBlank(data,0,0,0.0f);
+            std::uint32_t flags{};std::memcpy(&flags,storage.data()+kHitFlags,sizeof(flags));
+            flags|=kHitFatal|kHitDismemberLimb;
+            std::memcpy(storage.data()+kHitFlags,&flags,sizeof(flags));std::memcpy(storage.data()+kHitLimb,&limbIndex,sizeof(limbIndex));
+            dismember(target,data,storage.data()+kHitWeapon,-1,false,true,false);
+            hitDestruct(data);
+        }
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
         }
@@ -135,7 +158,11 @@ namespace redux::native_melee {
            !prefix(base,0xDC06E0,std::array<std::uint8_t,6>{0x40,0x53,0x48,0x83,0xec,0x20})||
            !prefix(base,0x64F080,std::array<std::uint8_t,9>{0x48,0x83,0xec,0x58,0x0f,0x29,0x74,0x24,0x30})||
            !prefix(base,0xDDD8A0,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x30})||
-           !prefix(base,0xEFF8EA,std::array<std::uint8_t,6>{0x8b,0x15,0xd8,0x4b,0xa4,0x04})) {
+           !prefix(base,0xEFF8EA,std::array<std::uint8_t,6>{0x8b,0x15,0xd8,0x4b,0xa4,0x04})||
+           !prefix(base,0x1042460,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20})||
+           !prefix(base,0x10433F0,std::array<std::uint8_t,11>{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57})||
+           !prefix(base,0x1042530,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x10,0x57,0x48,0x83,0xec,0x20})||
+           !prefix(base,0xDEE700,std::array<std::uint8_t,10>{0x44,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18})) {
             spdlog::error("Physical melee binary preflight failed; no melee hooks installed");return false;
         }
         for(auto& site:sites) {
@@ -149,6 +176,8 @@ namespace redux::native_melee {
         equipped=reinterpret_cast<Equipped>(base+0xE5F8B0);limb=reinterpret_cast<Limb>(base+0xDED720);
         parts=reinterpret_cast<Parts>(base+0xDC06E0);limbDamage=reinterpret_cast<LimbDamage>(base+0x64F080);
         difficulty=reinterpret_cast<Difficulty>(base+0xDDD8A0);defaultEquipIndex=reinterpret_cast<const std::uint32_t*>(base+0x59444C8);
+        hitConstruct=reinterpret_cast<HitConstruct>(base+0x1042460);hitBlank=reinterpret_cast<HitBlank>(base+0x10433F0);
+        hitDestruct=reinterpret_cast<HitDestruct>(base+0x1042530);dismember=reinterpret_cast<Dismember>(base+0xDEE700);
         std::size_t patched=0;
         try {
             for(auto& site:sites) {
@@ -217,6 +246,12 @@ namespace redux::native_melee {
         // hit path itself is intact, including hit events and strike effects.
         hit(player,strike.target,equipIndex,nullptr);
         if(damage)*damage={context.weapon,context.limb};
+        // The torso is the whole body to the engine; only limbs and heads sever.
+        const auto struck=part->data.type;
+        if(strike.sever&&context.applied&&struck!=0) {
+            sever(strike.target,struck);
+            spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={}",strike.target->GetFormID(),struck);
+        }
         return context.applied;
     }
     void report() {

@@ -71,9 +71,6 @@ namespace redux::physical_melee {
         const float scale=closingSpeedMeters/kFullDamageClosingSpeedMeters;
         return scale<kMaximumDamageScale?scale:kMaximumDamageScale;
     }
-    // A blade driven home deals one full native hit however slowly it went in,
-    // as Blade & Sorcery's insertion damage (penetrationDamage) is flat.
-    inline constexpr float kInsertionDamageScale=1.0f;
     // Blade & Sorcery's bad-angle blunt fallback (badAngleDamage): a blade
     // landing flat or moving backwards along itself is a weak blunt hit.
     inline constexpr float kFlatDamageScale=0.25f;

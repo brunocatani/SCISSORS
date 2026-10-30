@@ -21,6 +21,7 @@ namespace redux::native_melee {
         bool unarmed{}; // A free hand: the race's unarmed weapon, not an equipped one.
         float damageScale{1}; // physical_melee::damageScale of the stroke's closing speed.
         blade::Stroke stroke{}; // Unknown unless a profiled blade struck.
+        bool sever{}; // Dismember the struck limb after the hit, by the engine's own rules.
     };
     bool install();
     void enable(bool);

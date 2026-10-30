@@ -90,7 +90,7 @@ namespace redux {
             if(positive)normal={-normal.x,-normal.y,-normal.z};
             const float offset=dot(normal,a);
             if(std::any_of(planes.begin(),planes.end(),[&](const auto& plane){return dot(plane.first,normal)>0.999f&&std::abs(plane.second-offset)<=kPlaneEpsilon;}))continue;
-            planes.emplace_back(normal,offset);
+            planes.emplace_back(normal,offset);built.planes.push_back({{normal.x,normal.y,normal.z},offset});
             std::vector<std::uint16_t> face;V center{};
             for(std::size_t p=0;p<count;++p)if(std::abs(dot(normal,{points[p].x,points[p].y,points[p].z})-offset)<=kPlaneEpsilon) {
                 face.push_back(static_cast<std::uint16_t>(p));center.x+=points[p].x;center.y+=points[p].y;center.z+=points[p].z;
@@ -201,6 +201,105 @@ namespace redux {
         default:
             return false;
         }
+    }
+
+    namespace {
+        // The shape-local point of a world point: solves columns * q = point - origin.
+        bool toLocal(const float (&m)[3][3],const float (&origin)[3],const float (&point)[3],float (&out)[3]) {
+            const auto determinant=[](const float (&n)[3][3]) {
+                return n[0][0]*(n[1][1]*n[2][2]-n[2][1]*n[1][2])-n[1][0]*(n[0][1]*n[2][2]-n[2][1]*n[0][2])+n[2][0]*(n[0][1]*n[1][2]-n[1][1]*n[0][2]);
+            };
+            const float det=determinant(m);
+            if(!std::isfinite(det)||std::abs(det)<1e-12f)return false;
+            const float d[3]{point[0]-origin[0],point[1]-origin[1],point[2]-origin[2]};
+            for(int c=0;c<3;++c) {
+                float n[3][3];
+                for(int i=0;i<3;++i)for(int r=0;r<3;++r)n[i][r]=i==c?d[r]:m[i][r];
+                out[c]=determinant(n)/det;
+            }
+            return std::isfinite(out[0])&&std::isfinite(out[1])&&std::isfinite(out[2]);
+        }
+        ShapeView::Affine childFrame(const ShapeView::Affine& f,const float (&m)[16],const float (&s)[4]) {
+            ShapeView::Affine c{};
+            for(int column=0;column<3;++column) {
+                const float lx=m[column*4]*s[column],ly=m[column*4+1]*s[column],lz=m[column*4+2]*s[column];
+                c.column[column]={f.column[0].x*lx+f.column[1].x*ly+f.column[2].x*lz,
+                    f.column[0].y*lx+f.column[1].y*ly+f.column[2].y*lz,f.column[0].z*lx+f.column[1].z*ly+f.column[2].z*lz};
+            }
+            c.origin={f.origin.x+f.column[0].x*m[12]+f.column[1].x*m[13]+f.column[2].x*m[14],
+                f.origin.y+f.column[0].y*m[12]+f.column[1].y*m[13]+f.column[2].y*m[14],
+                f.origin.z+f.column[0].z*m[12]+f.column[1].z*m[13]+f.column[2].z*m[14]};
+            return c;
+        }
+    }
+    bool ShapeView::inside(std::uintptr_t address,const Affine& f,const Vec& p,int depth) {
+        if(!address||depth>kMaxDepth)return false;
+        auto* native=reinterpret_cast<RE::hknpShape*>(address);
+        const auto type=static_cast<int>(native->GetType());
+        float radius{};if(!read(address+offsetof(RE::hknpShape,convexRadius),radius)||!std::isfinite(radius)||radius<0)return false;
+        if(type==7||type==8) {
+            std::uintptr_t slots{};std::int32_t count{};
+            if(!read(address+kCompoundSlots,slots)||!read(address+kCompoundCount,count)||!slots||count<=0||count>kMaxCompoundChildren)return false;
+            for(std::int32_t i=0;i<count;++i) {
+                const auto slot=slots+static_cast<std::uintptr_t>(i)*kSlotStride;
+                std::uint8_t inactive{};std::uintptr_t child{};float m[16]{},s[4]{};
+                if(!read(slot+kSlotInactive,inactive)||inactive||!read(slot+kSlotShape,child)||!child||
+                    !RPS::Runtime::Memory::copyFrom(reinterpret_cast<const void*>(slot+kSlotTransform),m,sizeof(m))||!readVector(slot+kSlotScale,s))continue;
+                if(inside(child,childFrame(f,m,s),p,depth+1))return true;
+            }
+            return false;
+        }
+        if(type==11) {
+            std::uintptr_t inner{};float s[4]{},t[4]{};
+            if(!read(address+kScaledInner,inner)||!readVector(address+kScaledScale,s)||!readVector(address+kScaledTranslation,t))return false;
+            Affine c=f;
+            for(int column=0;column<3;++column){c.column[column].x*=s[column];c.column[column].y*=s[column];c.column[column].z*=s[column];}
+            c.origin={f.origin.x+f.column[0].x*t[0]+f.column[1].x*t[1]+f.column[2].x*t[2],
+                f.origin.y+f.column[0].y*t[0]+f.column[1].y*t[1]+f.column[2].y*t[2],f.origin.z+f.column[0].z*t[0]+f.column[1].z*t[1]+f.column[2].z*t[2]};
+            return inside(inner,c,p,depth+1);
+        }
+        const float m[3][3]{{f.column[0].x,f.column[0].y,f.column[0].z},{f.column[1].x,f.column[1].y,f.column[1].z},{f.column[2].x,f.column[2].y,f.column[2].z}};
+        const float origin[3]{f.origin.x,f.origin.y,f.origin.z},point[3]{p.x,p.y,p.z};
+        float q[3]{};
+        if(!toLocal(m,origin,point,q))return false;
+        switch(type) {
+        case 0: case 1: {
+            const int vertexCount=native->GetNumberOfSupportVertices();
+            if(vertexCount<4||vertexCount>static_cast<int>(kMaxHullVertices))return false;
+            alignas(16) std::array<float,256*4> buffer{};
+            const auto* raw=reinterpret_cast<const float*>(native->GetSupportVertices(reinterpret_cast<RE::hkcdVertex*>(buffer.data()),vertexCount));
+            if(!raw)return false;
+            std::vector<Vec> support;support.reserve(static_cast<std::size_t>(vertexCount));
+            for(int i=0;i<vertexCount;++i){const Vec v{raw[i*4],raw[i*4+1],raw[i*4+2]};if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))return false;support.push_back(v);}
+            const auto* cached=hull(address,support,radius);
+            if(cached->planes.size()<4)return false;
+            // Inside every face plane pushed out by the convex radius.
+            for(const auto& [normal,offset]:cached->planes)if(normal.x*q[0]+normal.y*q[1]+normal.z*q[2]-offset>radius)return false;
+            return true;
+        }
+        case 2: return q[0]*q[0]+q[1]*q[1]+q[2]*q[2]<=radius*radius;
+        case 3: {
+            float a[4]{},b[4]{};
+            if(!readVector(address+kCapsuleVertexA,a)||!readVector(address+kCapsuleVertexB,b))return false;
+            const V axis{b[0]-a[0],b[1]-a[1],b[2]-a[2]},rel{q[0]-a[0],q[1]-a[1],q[2]-a[2]};
+            const float lengthSquared=dot(axis,axis);
+            const float t=lengthSquared>1e-12f?std::clamp(dot(rel,axis)/lengthSquared,0.0f,1.0f):0.0f;
+            const V offset{rel.x-axis.x*t,rel.y-axis.y*t,rel.z-axis.z*t};
+            return dot(offset,offset)<=radius*radius;
+        }
+        default:
+            return false;
+        }
+    }
+    bool ShapeView::contains(const havok::Runtime& runtime,const havok::BodySample& body,const RE::NiPoint3& pointGame) {
+        const float toHavok=runtime.gameToHavok();
+        if(!body.valid||!std::isfinite(toHavok)||toHavok<=0||!std::isfinite(pointGame.x)||!std::isfinite(pointGame.y)||!std::isfinite(pointGame.z))return false;
+        Affine frame{};
+        frame.column[0]={body.raw.column0.x,body.raw.column0.y,body.raw.column0.z};
+        frame.column[1]={body.raw.column1.x,body.raw.column1.y,body.raw.column1.z};
+        frame.column[2]={body.raw.column2.x,body.raw.column2.y,body.raw.column2.z};
+        frame.origin={body.raw.translation.x,body.raw.translation.y,body.raw.translation.z};
+        return inside(body.identity.shape,frame,{pointGame.x*toHavok,pointGame.y*toHavok,pointGame.z*toHavok},0);
     }
 
     bool ShapeView::add(const havok::Runtime& runtime,const havok::BodySample& body,const Color& color,WorldDraw& draw) {
