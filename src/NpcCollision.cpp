@@ -27,12 +27,14 @@ namespace redux {
         actor.handle={};actor.form=0;actor.root=0;
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
+        profile::supplements.store(0,std::memory_order_relaxed);
         for(auto& actor:_actors)release(api,actor);
         _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;_view.reset();
         // Outside Update ROCK refuses the call; its own retirement already drops the mask.
         if(inUpdate)api.native->setDynamicObstacleLayers(api.owner,0);
     }
     void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root,ScanTrace* trace) {
+        const profile::Scope scope{profile::Section::NpcScan};
         for(auto& limb:actor.limbs)limb.seen=false;
         std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;
         std::size_t cursor=0,queued=1;bool truncated=false;
@@ -68,6 +70,7 @@ namespace redux {
         if(truncated&&_logInterval<=0)spdlog::warn("NPC discovery truncated: actor={:08X} nodes={}",actor.form,cursor);
     }
     void NpcCollision::discover(Services& api,const ni::Frame& frame) {
+        const profile::Scope scope{profile::Section::NpcDiscover};
         struct Candidate {RE::ActorHandle handle{};std::uint32_t form{};float distance{};};
         std::array<Candidate,npc::kActorCapacity> candidates{};std::size_t count=0;
         auto* processes=RE::ProcessLists::GetSingleton();auto* player=RE::PlayerCharacter::GetSingleton();

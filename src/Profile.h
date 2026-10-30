@@ -10,12 +10,12 @@
 // Off, each Scope costs one relaxed load.
 namespace redux::profile {
     enum class Section : std::uint32_t {
-        Frame, RagdollUpdate, NpcUpdate, FistUpdate, NpcStep, WeaponUpdate, WeaponStep, WeaponContact, HandContact,
-        DriveToPose, PostPhysics, NodeFromBody, Count
+        Frame, RagdollUpdate, NpcUpdate, NpcDiscover, NpcScan, FistUpdate, NpcStep, WeaponUpdate, MeleeUpdate, BladeUpdate,
+        WeaponStep, WeaponContact, HandContact, DriveToPose, PostPhysics, NodeFromBody, Count
     };
     inline constexpr std::array<const char*,static_cast<std::size_t>(Section::Count)> kNames{
-        "frame","ragdollUpdate","npcUpdate","fistUpdate","npcStep","weaponUpdate","weaponStep","weaponContact","handContact",
-        "driveToPose","postPhysics","nodeFromBody"};
+        "frame","ragdollUpdate","npcUpdate","npcDiscover","npcScan","fistUpdate","npcStep","weaponUpdate","meleeUpdate","bladeUpdate",
+        "weaponStep","weaponContact","handContact","driveToPose","postPhysics","nodeFromBody"};
     struct Totals {std::atomic<std::uint64_t> ticks{},calls{},maxTicks{};};
     inline std::atomic<bool> enabled{};
     inline std::array<Totals,static_cast<std::size_t>(Section::Count)> totals{};

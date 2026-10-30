@@ -443,6 +443,7 @@ namespace redux::active_ragdoll {
         owned={};
     }
     void Runtime::clear(bool worldLive) {
+        profile::ragdolls.store(0,std::memory_order_relaxed);
         for(auto& owned:_owned)release(owned,worldLive,"cleared");
         _world=0;_discovery=0;
     }
