@@ -12,6 +12,10 @@
 
 namespace redux {
     namespace {
+        // Redux's NPC shapes (33, and passive obstacles for its supplements)
+        // and ragdoll limbs (8: active ragdolls and native knockdowns, which
+        // ROCK reports only while bActiveRagdoll asks for them).
+        bool strikable(std::uint32_t layer){return layer==33||layer==8||layer==ni::kPassiveObstacleLayer;}
         std::uint64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
         // A tracked hand that jumps further than this in one physics frame was
         // repositioned (teleport, recentring), not swung.
@@ -127,7 +131,7 @@ namespace redux {
     }
     void PhysicalMelee::contact(Services& api,const ni::Contact& event) {
         if(_striker!=Striker::Weapon||!_armed||!_previousValid||event.weaponSlot!=_index||event.frame.world!=_world||event.weapon!=_weapon||
-            (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
+            !strikable(event.targetLayer)||!event.normalValid)return;
         havok::BodySample body{},weapon{};
         if(!api.read(event.target,body)||!api.read(event.weapon,weapon))return;
         const auto point=fromApi(event.pointWorld);
@@ -155,7 +159,7 @@ namespace redux {
     }
     void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
         if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
-            (event.targetLayer!=33&&event.targetLayer!=ni::kPassiveObstacleLayer)||!event.normalValid)return;
+            !strikable(event.targetLayer)||!event.normalValid)return;
         // Palm and fingers strike; the forearm only blocks.
         const bool forearm=event.part==ni::HandPart::Forearm;
         if(forearm){_outside.fetch_add(1,std::memory_order_relaxed);if(!telemetry::active())return;}
