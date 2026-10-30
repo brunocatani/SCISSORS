@@ -22,8 +22,7 @@ namespace scissors::configuration {
         Blood = 8,
         InvincibleNpcs = 9,
         ActiveRagdoll = 10,
-        ActiveRagdollClosestOnly = 11,
-        Profile = 12,
+        Profile = 11,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -57,8 +56,6 @@ namespace scissors::configuration {
             "Testing wounds: hits on NPCs deal no health or limb damage, never stagger and never push them, so they cannot die or be dismembered. Wounds and blood still appear. AI keeps running (the console's tai stops it). Applies live."},
         Metadata{Setting::ActiveRagdoll, Group::Developer, "bActiveRagdoll", false,
             "Experimental active ragdoll for human NPCs near you: their limbs become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting normally. Off keeps the regular NPC collision. Applies live."},
-        Metadata{Setting::ActiveRagdollClosestOnly, Group::Developer, "bActiveRagdollClosestOnly", false,
-            "Testing: active ragdoll takes only the single closest human NPC. Requires bActiveRagdoll. Applies live."},
         Metadata{Setting::Profile, Group::Developer, "bDebugProfile", false,
             "Logs once per second how long each SCISSORS Redux system took per frame, with the number of active ragdolls and NPC collision limbs. No gameplay effect. Applies live."},
     };

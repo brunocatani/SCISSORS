@@ -42,7 +42,7 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 
 ## Active ragdoll
 
-- `bActiveRagdoll` (developer, default off) adds human NPCs' own ragdolls to the world through the graph manager and turns on the keyframe hierarchy and powered controls in `hkbRagdollDriver::driveToPose`; native postPhysics maps the simulated pose back. Off restores regular Redux collision. `bActiveRagdollClosestOnly` limits it to the closest NPC for testing. Evidence and plan: `Docs/SCISSORS_Redux/docs/ActiveRagdoll.md`.
+- `bActiveRagdoll` (developer, default off) adds human NPCs' own ragdolls to the world through the graph manager and turns on the keyframe hierarchy and powered controls in `hkbRagdollDriver::driveToPose`; native postPhysics maps the simulated pose back. Off restores regular Redux collision. Evidence and plan: `Docs/SCISSORS_Redux/docs/ActiveRagdoll.md`.
 - Never call 0x140E62C80 (a knock and ragdoll state transition that sets the movement-gate flag at Actor+0x43C), and never write graph sync, the ragdoll-in-world cache, knock state, movement controllers, pathing or packages. Locomotion and AI stay native.
 - Native death, knockdown and get-up ragdolls belong to the engine. Every native add-ragdoll call on an owned graph manager hands the actor back on the calling thread (stop driving, remove Redux's ragdoll, let the native add run); Update then forgets it and re-acquires only after it is back to normal.
 - An owned actor keeps native locomotion only through two call-site answers: its movement query sees no ragdoll in the world, and it takes the early (pre-physics) move dispatch, because the graph update of an in-world ragdoll runs inside the physics step and a late move request is lost.

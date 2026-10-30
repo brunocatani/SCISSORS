@@ -489,7 +489,7 @@ namespace redux::active_ragdoll {
     void Runtime::discover(Services& api,const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
         std::array<Candidate,kActorCapacity> candidates{};std::size_t count=0;
-        const std::size_t limit=api.settings.activeRagdollClosestOnly?1:kActorCapacity;
+        constexpr std::size_t limit=kActorCapacity;
         auto* processes=RE::ProcessLists::GetSingleton();auto* player=RE::PlayerCharacter::GetSingleton();
         if(!processes||!player)return;
         const auto& handles=processes->highActorHandles;const auto total=(std::min)(handles.size(),256u);
