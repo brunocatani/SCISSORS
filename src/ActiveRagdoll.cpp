@@ -65,6 +65,9 @@ namespace redux::active_ragdoll {
         // furniture), not this.
         constexpr std::uintptr_t kKnockFlags=0x130;
         constexpr std::uint32_t kKnockShift=22,kKnockMask=0xF;
+        // Life state in the same word: bits 18-21 (Actor::IsDead, vtable slot
+        // 0xC0 at 0x140DDA8B0). CommonLibF4VR's bitfield is one bit low.
+        constexpr std::uint32_t kLifeShift=18,kLifeMask=0xF;
         constexpr std::uint32_t kHumanRace=0x00013746; // Fallout4.esm HumanRace; children excluded.
         constexpr float kReachGame=240.0f,kRetainGame=320.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
         // An owned actor that moves farther than this between two updates was
@@ -294,19 +297,37 @@ namespace redux::active_ragdoll {
             nodeFromBody(collision,world);
         }
         bool knocked(RE::Actor* actor);
+        std::uint32_t lifeState(const RE::Actor* actor) {
+            std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
+            return (flags>>kLifeShift)&kLifeMask;
+        }
         // Diagnostic: an owned actor's skinned bones leave his body (mesh
         // balled or stretched). Reports root, key bones (offset from the
         // reference, world scale) and Redux's drive calls since the last check.
         void tracePose(RE::Actor* actor,std::uint32_t form,bool assignedWorld,float owned,std::uint32_t drives,float& wait) {
-            static const RE::BSFixedString names[]{"Pelvis","SPINE2","Head","LArm_Hand","RArm_Hand","LLeg_Foot","RLeg_Foot"};
+            static constexpr const char* names[]{"Pelvis","SPINE2","Head","LArm_Hand","RArm_Hand","LLeg_Foot","RLeg_Foot"};
             auto* root=actor?actor->Get3D():nullptr;if(!root)return;
+            // Bounded walk by name (decal nodes skipped), like handNodesOf.
+            RE::NiAVObject* bones[std::size(names)]{};
+            {
+                std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
+                for(std::size_t cursor=0;cursor<count;++cursor) {
+                    auto* node=nodes[cursor];
+                    if(const auto* name=node->name.c_str())for(std::size_t i=0;i<std::size(names);++i)if(!bones[i]&&_stricmp(name,names[i])==0)bones[i]=node;
+                    if(auto* branch=node->IsNode()) {
+                        const auto& children=branch->GetRuntimeData().children;
+                        for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
+                            if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
+                    }
+                }
+            }
             const auto origin=actor->GetPosition();
             const auto length=[](const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);};
             const auto rootOffset=root->world.translate-origin;
             float farthest=0.0f,minScale=root->world.scale,maxScale=root->world.scale,head=-1.0f;bool finite=std::isfinite(length(rootOffset));
             RE::NiPoint3 offsets[std::size(names)]{};float scales[std::size(names)]{};bool found[std::size(names)]{};
             for(std::size_t i=0;i<std::size(names);++i) {
-                auto* node=root->GetObjectByName(names[i]);if(!node)continue;
+                auto* node=bones[i];if(!node)continue;
                 found[i]=true;offsets[i]=node->world.translate-origin;scales[i]=node->world.scale;
                 const float d=length(offsets[i]);finite&=std::isfinite(d)&&std::isfinite(scales[i]);
                 farthest=(std::max)(farthest,d);minScale=(std::min)(minScale,scales[i]);maxScale=(std::max)(maxScale,scales[i]);
@@ -315,10 +336,10 @@ namespace redux::active_ragdoll {
             const bool bad=!finite||farthest>220.0f||length(rootOffset)>60.0f||minScale<0.5f||maxScale>2.0f||(found[2]&&head<40.0f);
             if(!bad||wait>0.0f)return;
             wait=2.0f;
-            std::string bones;
-            for(std::size_t i=0;i<std::size(names);++i)if(found[i])bones+=fmt::format(" {}=({:.0f},{:.0f},{:.0f})x{:.2f}",names[i].c_str(),offsets[i].x,offsets[i].y,offsets[i].z,scales[i]);
-            spdlog::warn("RAGDOLL_POSE {:08X} owned={:.1f}s assignedWorld={} drives={} dead={} knocked={} root=({:.0f},{:.0f},{:.0f})x{:.2f} farthest={:.0f}{}",
-                form,owned,assignedWorld,drives,actor->IsDead(false),knocked(actor),rootOffset.x,rootOffset.y,rootOffset.z,root->world.scale,farthest,bones);
+            std::string text;
+            for(std::size_t i=0;i<std::size(names);++i)if(found[i])text+=fmt::format(" {}=({:.0f},{:.0f},{:.0f})x{:.2f}",names[i],offsets[i].x,offsets[i].y,offsets[i].z,scales[i]);
+            spdlog::warn("RAGDOLL_POSE {:08X} owned={:.1f}s assignedWorld={} drives={} life={} knocked={} root=({:.0f},{:.0f},{:.0f})x{:.2f} farthest={:.0f}{}",
+                form,owned,assignedWorld,drives,lifeState(actor),knocked(actor),rootOffset.x,rootOffset.y,rootOffset.z,root->world.scale,farthest,text);
         }
         bool knocked(RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
@@ -538,6 +559,14 @@ namespace redux::active_ragdoll {
         // Diagnostic: skeletons of actors in reach that Redux does not own
         // (dead, native ragdoll, blocked), reported like owned ones.
         for(auto& entry:_poseTraces)if(entry.form&&(entry.seconds-=kDiscoverySeconds)<=-10.0f)entry={};
+        for(auto& slot:_owned) {
+            if(!slot.form)continue;
+            auto actor=slot.handle.get();
+            std::uint32_t drives=0;const auto index=static_cast<std::size_t>(&slot-_owned.data());
+            for(std::size_t g=0;g<kGraphCapacity;++g)drives+=driveCounts[index*kGraphCapacity+g].exchange(0,std::memory_order_relaxed);
+            slot.poseTraceWait-=kDiscoverySeconds;
+            if(actor&&actor->GetFormID()==slot.form)tracePose(actor.get(),slot.form,slot.assignedWorld,slot.seconds,drives,slot.poseTraceWait);
+        }
         for(decltype(handles.size()) i=0;i<total;++i) {
             auto actor=handles[i].get();
             if(!actor||actor.get()==player||!actor->Get3D()||!human(actor.get()))continue;
@@ -605,12 +634,7 @@ namespace redux::active_ragdoll {
             bool same=!graphs.unsupported&&graphs.count==slot.graphCount;
             for(std::uint32_t i=0;same&&i<slot.graphCount;++i)same=graphs.graphs[i]==slot.graphs[i]&&graphs.drivers[i]==slot.drivers[i]&&read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);
             if(!same){release(slot,false,"graph changed");block(form);continue;}
-            {
-                std::uint32_t drives=0;const auto index=static_cast<std::size_t>(&slot-_owned.data());
-                for(std::size_t g=0;g<kGraphCapacity;++g)drives+=driveCounts[index*kGraphCapacity+g].exchange(0,std::memory_order_relaxed);
-                slot.seconds+=delta;slot.poseTraceWait-=delta;
-                tracePose(actor.get(),slot.form,slot.assignedWorld,slot.seconds,drives,slot.poseTraceWait);
-            }
+            slot.seconds+=delta;
             const auto position=actor->GetPosition();
             const float jumpX=position.x-slot.position.x,jumpY=position.y-slot.position.y,jumpZ=position.z-slot.position.z;
             slot.position=position;
