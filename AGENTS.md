@@ -10,7 +10,7 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 
 ## Rules
 
-- Behaviour starts only from what current ROCK implements, plus explicitly approved additions. Legacy `main_projects/SCISSORS` is excluded: never inspect it, copy it, reuse its runtime identity or modify its deployment.
+- Behaviour starts only from what current ROCK implements, plus explicitly approved additions. Legacy `main_projects/SCISSORS`, which Redux replaces, is a reference for native layouts and for its known failures, never a source of code: re-verify any address or layout it names before use, and never reuse its runtime identity or modify its deployment.
 - Redux binds ROCK's major-2 headers from `main_projects/ROCK/include/` (`ROCK_INCLUDE_DIR`) and reaches shared facilities only through ROCK's public interfaces. Never include ROCK-private headers, link its implementation or duplicate its services.
 - Redux creates, reads, drives and retires its own NPC bodies and constraints through RPS_Framework (`RPS::Runtime`, consumed from the framework's staged package via `RPSFramework_DIR`). Bodies and constraints are created and retired only on the thread that runs ROCK's NativeInteraction update callback, which owns both framework services; retirement goes through the framework's grace window.
 - Weapon state is kept per ROCK weapon slot (0 primary/right equip, 1 secondary/left equip). Every weapon-side call and callback carries its slot.
@@ -39,3 +39,10 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - A bullet wound goes where the bullet's line crosses the actor's posed skin (`decals::crossSkin`, the decal builder's own CPU skinning), never at the engine's contact, which lies on a collision capsule; a line through hair alone marks the nearest skin. The crossing reads only buffers with CPU copies, because a GPU readback on the hit thread stalls.
 - Kept wounds grow the actor's decal node without bound: every walk over an actor's scene (limbs, bones, parts) skips it with `decals::isDecalNode`.
 - All Redux call-site hooks share one trampoline allocated once at load.
+
+## Active ragdoll
+
+- `bActiveRagdoll` (developer, default off) adds human NPCs' own ragdolls to the world through the graph manager and turns on the keyframe hierarchy and powered controls in `hkbRagdollDriver::driveToPose`; native postPhysics maps the simulated pose back. Off restores regular Redux collision. `bActiveRagdollClosestOnly` limits it to the closest NPC for testing. Evidence and plan: `Docs/SCISSORS_Redux/docs/ActiveRagdoll.md`.
+- Never call 0x140E62C80 (a knock and ragdoll state transition that sets the movement-gate flag at Actor+0x43C), and never write graph sync, the ragdoll-in-world cache, knock state, movement controllers, pathing or packages. Locomotion and AI stay native.
+- Native death, knockdown and get-up ragdolls belong to the engine: release the actor without native removal and re-acquire only after it is back to normal.
+- Add, remove and graph-world changes run in ROCK's Update callback. The driveToPose hook only compares driver pointers from an atomic table and edits that call's generator output.

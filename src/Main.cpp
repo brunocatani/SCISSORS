@@ -9,6 +9,7 @@
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
+#include "ActiveRagdoll.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -21,6 +22,7 @@ namespace redux {
         const rock::api::core::Api* _core{};
         Services _services;
         NpcCollision _npcs;
+        active_ragdoll::Runtime _ragdoll;
         std::array<BladePenetration,kWeaponSlots> _blades{BladePenetration{0},BladePenetration{1}};
         using Striker=PhysicalMelee::Striker;
         std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{Striker::Weapon,0},PhysicalMelee{Striker::Weapon,1}};
@@ -64,6 +66,9 @@ namespace redux {
                 auto& app=self(value);
                 app.run([&] {
                     app._services.havok.bind(frame->world,frame->bhkWorld,frame->gameToHavok,frame->havokToGame);
+                    // Before NPC collision: limbs added to the world gain native
+                    // presence and their supplements retire in the same update.
+                    app._ragdoll.update(app._services,*frame);
                     app._npcs.update(app._services,*frame);
                     for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
                 });
@@ -80,6 +85,7 @@ namespace redux {
                     for(auto& fist:app._fists)fist.retire();
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
+                    app._ragdoll.clear(false);
                     app._services.havok.retireWorld();
                 },true);
             };
@@ -207,6 +213,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(redux::decals::install())(void)redux::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)redux::test_targets::install();
+        // Optional: a failed preflight leaves bActiveRagdoll without effect.
+        (void)redux::active_ragdoll::install();
         redux::runtime().initialize();
         if(!messages||!messages->RegisterListener(&redux::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;

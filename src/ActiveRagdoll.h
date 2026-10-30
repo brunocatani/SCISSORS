@@ -1,0 +1,46 @@
+#pragma once
+#include "Services.h"
+#include <RE/Bethesda/BSPointerHandle.h>
+#include <array>
+
+// Active ragdoll for human NPCs (PLANCK's method on FO4VR's Havok Behavior
+// driver). Redux adds the actor's own ragdoll to the world through the graph
+// manager and, in hkbRagdollDriver::driveToPose, turns on the keyframe
+// hierarchy (track 13) and powered (track 15) controls so the native driver
+// pulls dynamic limbs toward the animation; native postPhysics maps the
+// simulated pose back. Locomotion, AI, knock state and graph sync stay native:
+// Redux never writes them. Design and evidence: Docs/SCISSORS_Redux/docs/ActiveRagdoll.md.
+namespace redux::active_ragdoll {
+    // Load time: verifies the driveToPose call site and the graph-manager
+    // functions, then patches the call site. False leaves the feature off.
+    bool install();
+
+    class Runtime {
+    public:
+        static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4;
+        // ROCK NativeInteraction Update: game frame thread, outside the physics step.
+        void update(Services&,const ni::Frame&);
+        // Releases every owned actor. Native removal runs only while the actor's
+        // world is still live (Update and the disable path); Retire just forgets.
+        void clear(bool worldLive);
+    private:
+        struct Owned {
+            RE::ActorHandle handle{};
+            std::uint32_t form{};
+            std::uintptr_t root{},manager{};
+            std::array<std::uintptr_t,kGraphCapacity> graphs{},drivers{};
+            std::uint32_t graphCount{};
+            bool assignedWorld{};
+            RE::NiPoint3 position{}; // last update's, to tell placement from movement
+        };
+        struct Cooldown {std::uint32_t form{};float seconds{};};
+        std::array<Owned,kActorCapacity> _owned{};
+        std::array<Cooldown,kActorCapacity> _cooldowns{};
+        std::uintptr_t _world{};
+        float _discovery{},_logInterval{};
+        void acquire(const ni::Frame&,RE::Actor*,RE::ActorHandle);
+        void release(Owned&,bool removeNative,const char* reason);
+        void discover(Services&,const ni::Frame&);
+        void block(std::uint32_t form);
+    };
+}
