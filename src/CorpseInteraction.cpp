@@ -2,7 +2,6 @@
 #include "CorpseEquipment.h"
 #include "ActiveRagdoll.h"
 #include <RE/Bethesda/Actor.h>
-#include <Windows.h>
 #include <cstdio>
 
 namespace redux::corpse_interaction {
@@ -32,18 +31,10 @@ namespace redux::corpse_interaction {
                 // A limb of an active ragdoll is a physical body driven toward
                 // the animation: the hand holds it against the actor's motors.
                 havok::BodySample limb{};
-                const bool owned=active_ragdoll::owns(reference),readable=owned&&api.read(query.body,limb);
-                const bool inside=readable&&limb.identity.ownerNode&&
-                    corpse_equipment::nodeContainsNode(api,root,reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode),64);
-                const bool live=!query.farSelection&&readable&&dynamic(limb)&&(limb.filter&0x7F)==8&&inside;
-                static std::uint64_t lastTrace[2]{};
-                if(const auto now=GetTickCount64();now-lastTrace[query.farSelection?1:0]>=(query.farSelection?2000u:250u)) {
-                    lastTrace[query.farSelection?1:0]=now;
-                    const auto* bone=inside?reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode)->name.c_str():nullptr;
-                    spdlog::info("LIVE_GRAB classify: actor={:08X} body={} bone={} far={} owned={} readable={} layer={} flags={:08X} motionProps={:X} inside={} -> {}",
-                        reference->GetFormID(),query.body,bone?bone:"?",query.farSelection,owned,readable,limb.filter&0x7F,limb.flags,limb.motionProperties,inside,live?"live-limb":"blocked");
+                if(!query.farSelection&&active_ragdoll::owns(reference)&&api.read(query.body,limb)&&dynamic(limb)&&(limb.filter&0x7F)==8&&
+                    limb.identity.ownerNode&&corpse_equipment::nodeContainsNode(api,root,reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode),64)) {
+                    reply(output,ni::SelectionKind::DirectLiveLimb,"live-active-ragdoll-limb");return;
                 }
-                if(live){reply(output,ni::SelectionKind::DirectLiveLimb,"live-active-ragdoll-limb");return;}
                 reply(output,ni::SelectionKind::Blocked,"live-actor-not-supported");return;
             }
             if(query.farSelection) {

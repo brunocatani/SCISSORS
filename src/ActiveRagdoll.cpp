@@ -10,7 +10,6 @@
 #include <Windows.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
-#include <format>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -156,22 +155,6 @@ namespace redux::active_ragdoll {
                 static_cast<std::uint8_t>(data(master,mode)[6])==kComputeWorldFromModel)return Applied::Native;
             if(!usable(*master,rigid,sizeof(RigidControl))||!usable(*master,powered,sizeof(PoweredControl)))return Applied::Rejected;
             bool rigidOn=rigid.onFraction>0.0f&&rigid.numData>0;const bool poweredOn=powered.onFraction>0.0f&&powered.numData>0;
-            {
-                // Diagnostic: which graph tracks keyframe bones before Redux forces controls.
-                static std::atomic<std::uint64_t> lastTrace{};
-                const auto now=GetTickCount64();auto last=lastTrace.load(std::memory_order_relaxed);
-                if(now-last>=1000&&lastTrace.compare_exchange_strong(last,now,std::memory_order_relaxed)) {
-                    const auto unmapped=[&](const TrackHeader& h,bool on){std::string bones;if(!on)return std::string{"off"};
-                        const auto* idx=indices(master,h);for(std::int16_t i=0;i<h.capacity;++i)if(idx[i]<0)bones+=std::to_string(i)+",";return bones.empty()?std::string{"none"}:bones;};
-                    std::string kf="n/a";int targets=-1;
-                    if(master->numTracks>17){const auto& k=headers[17];if(usable(*master,k,4)&&k.onFraction>0.0f){kf.clear();
-                        for(std::int16_t i=0;i<k.numData;++i)if(reinterpret_cast<const float*>(data(master,k))[i]>=1.0f)kf+=std::to_string(i)+",";if(kf.empty())kf="none";}
-                        else kf=std::format("off(on={:.2f} flags={:02X})",k.onFraction,k.flags);}
-                    if(master->numTracks>18){const auto& t=headers[18];targets=(t.flags&kTrackDisabled)||t.onFraction<=0.0f?0:t.numData;}
-                    spdlog::info("RAGDOLL_TRACKS rigid on={:.2f} n={} cap={} unmapped=[{}] powered on={:.2f} n={} cap={} unmapped=[{}] keyframedBones=[{}] keyframeTargets={}",
-                        rigid.onFraction,rigid.numData,rigid.capacity,unmapped(rigid,rigidOn),powered.onFraction,powered.numData,powered.capacity,unmapped(powered,poweredOn),kf,targets);
-                }
-            }
             if(!rigidOn&&poweredOn) {
                 bool force=false;
                 for(std::int16_t i=0;i<powered.numData;++i)force|=reinterpret_cast<const PoweredControl*>(data(master,powered)+i*powered.elementSize)->maxForce>0.0f;
