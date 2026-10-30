@@ -66,5 +66,6 @@ namespace redux::held_actors {
         std::array<HandMotion,2> _hands{};
         float _footCooldown{};
         float _delta{};
+        RE::NiPoint3 _lastRoot{};
     };
 }

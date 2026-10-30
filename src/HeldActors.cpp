@@ -1,6 +1,7 @@
 #include "HeldActors.h"
 #include "ActiveRagdoll.h"
 #include <RE/Fallout.h>
+#include <Windows.h>
 #include <REL/Relocation.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -186,7 +187,9 @@ namespace redux::held_actors {
         if(!direct){release(held,actor);return;}
         const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
         const RE::NiPoint3 offset{limb.x-root.x,limb.y-root.y,0.0f};
+        bool acquired=false;
         if(!held.steering) {
+            acquired=true;
             // The limb's place relative to his body when grabbed is where he
             // keeps it; a save's release and retake keeps the same rest.
             if(!held.restValid) {
@@ -213,6 +216,19 @@ namespace redux::held_actors {
             bumpDirection(actor->currentProcess,0.0f);bump(actor,RE::PlayerCharacter::GetSingleton(),false,true);
             held.bumpWait=kIdleBumpSeconds;
             spdlog::info("Held NPC {:08X} animation-driven while led: bumped out of his idle",held.form);
+        }
+        {
+            // Diagnostic: led NPC's movement mode (controller+0x198: 2 path
+            // following, 8 planner direct; 0, 4, 5, 9 animation-driven), on
+            // every change and every 250 ms.
+            static std::uint64_t lastTrace{},since{};static std::uint32_t lastState{~0u};
+            const auto now=GetTickCount64();if(acquired)since=now;
+            std::uint32_t state{};std::memcpy(&state,static_cast<std::byte*>(direct)-0x140+0x198,4);
+            if(acquired||state!=lastState||now-lastTrace>=250) {
+                spdlog::info("HELD_MODE {:08X} t={:.2f} state={} animDriven={} error={:.1f} speed={:.0f} bumpWait={:.2f} moved={:.1f}",
+                    held.form,(now-since)/1000.0,state,animationDriven(mode),distance,speed,held.bumpWait,length(RE::NiPoint3{root.x-_lastRoot.x,root.y-_lastRoot.y,0.0f}));
+                lastTrace=now;lastState=state;_lastRoot=root;
+            }
         }
     }
     void Runtime::release(Held& held,RE::Actor* actor) noexcept {
