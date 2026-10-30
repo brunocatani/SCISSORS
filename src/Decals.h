@@ -36,8 +36,7 @@ namespace redux::decals {
     };
     // Game thread, or the native hit thread inside the blood handler (the same
     // context the vanilla placement uses). Returns false when refused. A
-    // skinned decal also covers the face parts it reaches (FaceGen heads,
-    // which the engine's walk skips), through static copies of those parts.
+    // skinned decal also covers the face parts it reaches (see keepAll).
     bool place(const Placement& placement) noexcept;
     // Game thread, every frame. Face copies waiting for the decal builder
     // follow the head bone, so their decals land where the hit was however
@@ -45,7 +44,10 @@ namespace redux::decals {
     void followHeads() noexcept;
     // Game thread. While on, decals neither expire nor give way to newer ones
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
-    // overridden); off restores the values the INIs loaded.
+    // overridden), and every skinned decal, vanilla blood included, also
+    // covers the face parts it reaches (FaceGen heads, which the engine's walk
+    // skips) through static copies of those parts. Off restores the values the
+    // INIs loaded and leaves faces to the engine.
     void keepAll(bool on) noexcept;
     // Where a line from `start` along `direction` meets an actor's skin as
     // currently posed, within `length`: distances to the first crossing (the

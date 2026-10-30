@@ -3,12 +3,16 @@
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <spdlog/spdlog.h>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace redux::decals {
@@ -61,7 +65,19 @@ namespace redux::decals {
         // Set only around a synchronous AddDecal on this thread: the skinned
         // path constructs its geometry decal inside that call (188AF0 -> 71EA10).
         thread_local const float* rotation{};
-        float skinRotation() noexcept {if(const auto* value=rotation)return *value;return random();}
+        // The first spin the engine rolled in this thread's current skinned
+        // walk, which a vanilla decal's face share reuses.
+        thread_local bool rolled{};thread_local float rolledSpin{};
+        float skinRotation() noexcept {
+            if(const auto* value=rotation)return *value;
+            const float value=random();
+            if(!rolled){rolled=true;rolledSpin=value;}
+            return value;
+        }
+        // Redux's own placement while its AddDecal runs on this thread.
+        thread_local const Placement* placing{};
+        // Blood on (keepAll): skinned decals cover faces.
+        std::atomic<bool> coverFaces{};
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
         }
@@ -204,59 +220,130 @@ namespace redux::decals {
         // projection and overlaps the texture square, at any depth: it computes
         // each vertex's depth and never tests it, and its only angle limit is
         // one vertex normal within ~87 degrees of the projection (|n.d| > 0.05).
-        // On a face that paints the nostril, the fold beside the nose and the
-        // lip behind a nose hit, stretched by 1/cos of their angle. A face copy
-        // therefore keeps only the triangles within `depth` of the wound's skin
-        // along the projection that face it within the angle whose cosine is
-        // `cosine`; the rest become degenerate (one index three times: no area,
-        // so the builder's facing test drops them), which keeps the part's
-        // segment ranges valid. Without a known skin depth only the angle holds.
-        struct Cover {RE::NiPoint3 into{},surface{};bool depthKnown{};float depth{},cosine{};};
-        // Marks the triangles a wound does not cover (see Cover) on the part as
-        // posed now; false when it covers none.
-        bool selectCovered(void* part,std::uintptr_t* blocks,std::uint16_t vertices,const Cover& cover,std::vector<std::uint16_t>& indices) {
-            thread_local std::vector<float> posed;
-            posed.resize(static_cast<std::size_t>(vertices)*4);
-            engine.skinOnCpu(part,posed.data(),nullptr,*engine.frame,blocks);
-            const auto& origin=at<RE::NiPoint3>(part,kWorld+0x30);
-            const auto point=[&](std::uint16_t i){return RE::NiPoint3{posed[i*4]+origin.x,posed[i*4+1]+origin.y,posed[i*4+2]+origin.z};};
-            const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
-            const auto inBand=[&](const RE::NiPoint3& p){return !cover.depthKnown||std::abs(dot(minus(p,cover.surface),cover.into))<=cover.depth;};
-            bool any=false;
-            for(std::size_t t=0;t+2<indices.size();t+=3) {
-                const auto i0=indices[t],i1=indices[t+1],i2=indices[t+2];
-                bool covered=i0<vertices&&i1<vertices&&i2<vertices;
-                if(covered) {
-                    const auto p0=point(i0),p1=point(i1),p2=point(i2);
-                    // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
-                    const auto n=cross(minus(p1,p0),minus(p2,p0));
-                    const float area=std::sqrt(dot(n,n));
-                    covered=std::isfinite(area)&&area>0.0f&&-dot(n,cover.into)>=cover.cosine*area&&inBand(p0)&&inBand(p1)&&inBand(p2);
-                }
-                if(covered)any=true;else indices[t+1]=indices[t+2]=indices[t];
-            }
-            return any;
-        }
-        // A static copy of one dynamic part carrying the triangles the wound
-        // covers, holding one reference; null when the part is not a usable
-        // face part or the wound covers none of it.
-        RE::NiPointer<RE::NiAVObject> staticCopy(void* part,const Cover& cover) {
+        // On a face that paints stretched shards wherever the face turns back
+        // toward the shot: the nostril, the fold beside the nose, the lip. A
+        // face copy therefore keeps the skin connected to the wound: triangles
+        // facing the projection within the angle whose cosine is `cosine` and
+        // inside the square's circle, reached across shared edges from those
+        // within kOnFace of the wound's skin point, or, when the wound lies on
+        // the body, from those within `seam` of it, so a wound by the neck runs
+        // on across the head mesh's seam. The rest become degenerate (one index
+        // three times: no area, so the builder's facing test drops them),
+        // which keeps the part's segment ranges valid.
+        struct Cover {RE::NiPoint3 into{},surface{};float side{},cosine{},seam{};};
+        constexpr float kOnFace=1.5f;
+        RE::NiPoint3 difference(const RE::NiPoint3& a,const RE::NiPoint3& b) {return {a.x-b.x,a.y-b.y,a.z-b.z};}
+        // A face part read back and posed as now, relative to the wound's skin
+        // point (the builder's steps, 14071F0D0). Owns its readback.
+        struct Posed {
+            void* part{};std::uintptr_t* blocks{};const std::uint16_t* indices{};std::uint32_t triangles{};
+            std::vector<RE::NiPoint3> points;
+            Posed()=default;Posed(const Posed&)=delete;Posed& operator=(const Posed&)=delete;
+            Posed(Posed&& other) noexcept:part(other.part),blocks(std::exchange(other.blocks,nullptr)),indices(other.indices),triangles(other.triangles),points(std::move(other.points)) {}
+            ~Posed(){if(blocks)engine.releaseReadBack(engine.renderer,blocks);}
+        };
+        bool pose(void* part,const RE::NiPoint3& surface,Posed& posed) {
             const auto desc=engine.vertexDesc(part);
             const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=at<std::uint32_t>(part,kTriangles);
             void* renderer=at<void*>(part,kRendererData);
-            if(desc&kHasPosition||!renderer||!vertices||!triangles)return {};
+            if(desc&kHasPosition||!renderer||!vertices||!triangles||!(desc&0xF))return false;
+            if((static_cast<std::uint32_t>(at<std::uint64_t>(part,kDesc)>>2)&0x3C)<8)return false;
+            posed.blocks=engine.readBack(engine.renderer,renderer,true);
+            if(!posed.blocks||!posed.blocks[5])return false;
+            posed.indices=reinterpret_cast<const std::uint16_t*>(posed.blocks[0]==0?posed.blocks[6]:static_cast<std::uint32_t>(posed.blocks[4])+posed.blocks[5]);
+            if(!posed.indices)return false;
+            posed.part=part;posed.triangles=triangles;
+            thread_local std::vector<float> skinned;
+            skinned.resize(static_cast<std::size_t>(vertices)*4);
+            engine.skinOnCpu(part,skinned.data(),nullptr,*engine.frame,posed.blocks);
+            const auto& origin=at<RE::NiPoint3>(part,kWorld+0x30);
+            posed.points.resize(vertices);
+            for(std::size_t i=0;i<vertices;++i)
+                posed.points[i]={skinned[i*4]+origin.x-surface.x,skinned[i*4+1]+origin.y-surface.y,skinned[i*4+2]+origin.z-surface.z};
+            return true;
+        }
+        // The part's index list with the triangles the wound does not cover
+        // made degenerate (see Cover), seeded within `seed` of the skin point;
+        // false when it covers none.
+        bool selectCovered(const Posed& posed,const Cover& cover,float seed,std::vector<std::uint16_t>& covered) {
+            const auto& points=posed.points;
+            const auto vertices=static_cast<std::uint32_t>(points.size());
+            const std::size_t count=posed.triangles;
+            covered.assign(posed.indices,posed.indices+count*3);
+            constexpr std::uint8_t kOut=0,kFacing=1,kCovered=2;
+            thread_local std::vector<std::uint8_t> state;state.assign(count,kOut);
+            thread_local std::vector<float> nearest;nearest.assign(count,0.0f);
+            const float circle=cover.side*0.71f;
+            for(std::size_t t=0;t<count;++t) {
+                const auto i0=covered[t*3],i1=covered[t*3+1],i2=covered[t*3+2];
+                if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
+                const auto &p0=points[i0],&p1=points[i1],&p2=points[i2];
+                // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
+                const auto n=cross(difference(p1,p0),difference(p2,p0));
+                const float area=std::sqrt(dot(n,n));
+                if(!std::isfinite(area)||area<=0.0f||-dot(n,cover.into)<cover.cosine*area)continue;
+                const RE::NiPoint3 centre{(p0.x+p1.x+p2.x)/3.0f,(p0.y+p1.y+p2.y)/3.0f,(p0.z+p1.z+p2.z)/3.0f};
+                const float along=dot(centre,cover.into);
+                if(dot(centre,centre)-along*along>circle*circle)continue;
+                state[t]=kFacing;nearest[t]=std::sqrt(std::min({dot(p0,p0),dot(p1,p1),dot(p2,p2)}));
+            }
+            // Edges join across UV seams too: vertices are welded by position.
+            thread_local std::unordered_map<std::uint64_t,std::uint32_t> welds;welds.clear();
+            thread_local std::vector<std::uint32_t> weldOf;weldOf.assign(vertices,UINT32_MAX);
+            const auto weld=[&](std::uint16_t i) {
+                if(weldOf[i]==UINT32_MAX) {
+                    const auto grid=[](float v){return static_cast<std::uint64_t>(std::llround(v*64.0f)+(1ll<<20))&0x1FFFFFu;};
+                    const auto& p=points[i];
+                    weldOf[i]=welds.try_emplace(grid(p.x)<<42|grid(p.y)<<21|grid(p.z),static_cast<std::uint32_t>(welds.size())).first->second;
+                }
+                return weldOf[i];
+            };
+            const auto edge=[&](std::size_t t,int e) {
+                const auto a=weld(covered[t*3+e]),b=weld(covered[t*3+(e+1)%3]);
+                return a<b?std::uint64_t{a}<<32|b:std::uint64_t{b}<<32|a;
+            };
+            // Per edge, a list of the facing triangles' half-edges along it.
+            thread_local std::unordered_map<std::uint64_t,std::uint32_t> firstHalf;firstHalf.clear();
+            thread_local std::vector<std::uint32_t> nextHalf;nextHalf.assign(count*3,UINT32_MAX);
+            thread_local std::vector<std::uint32_t> queue;queue.clear();
+            for(std::size_t t=0;t<count;++t) {
+                if(state[t]!=kFacing)continue;
+                for(int e=0;e<3;++e) {
+                    const auto half=static_cast<std::uint32_t>(t*3+e);
+                    const auto [slot,added]=firstHalf.try_emplace(edge(t,e),half);
+                    if(!added){nextHalf[half]=slot->second;slot->second=half;}
+                }
+                if(nearest[t]<=seed){state[t]=kCovered;queue.push_back(static_cast<std::uint32_t>(t));}
+            }
+            while(!queue.empty()) {
+                const std::size_t t=queue.back();queue.pop_back();
+                for(int e=0;e<3;++e) {
+                    const auto found=firstHalf.find(edge(t,e));
+                    for(auto half=found==firstHalf.end()?UINT32_MAX:found->second;half!=UINT32_MAX;half=nextHalf[half]) {
+                        const std::size_t other=half/3;
+                        if(state[other]==kFacing){state[other]=kCovered;queue.push_back(static_cast<std::uint32_t>(other));}
+                    }
+                }
+            }
+            bool any=false;
+            for(std::size_t t=0;t<count;++t) {
+                if(state[t]==kCovered)any=true;else covered[t*3+1]=covered[t*3+2]=covered[t*3];
+            }
+            return any;
+        }
+        // A static copy of a posed part carrying the given triangles, holding
+        // one reference; null when it cannot be built.
+        RE::NiPointer<RE::NiAVObject> staticCopy(const Posed& posed,const std::vector<std::uint16_t>& covered) {
+            void* part=posed.part;
+            const auto desc=engine.vertexDesc(part);
+            const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=posed.triangles;
             const std::uint32_t stride=static_cast<std::uint32_t>(desc&0xF)*4,copyStride=stride+8;
             const std::uint32_t dynamicStride=static_cast<std::uint32_t>(at<std::uint64_t>(part,kDesc)>>2)&0x3C;
-            if(!stride||dynamicStride<8)return {};
-            auto* blocks=engine.readBack(engine.renderer,renderer,true);
-            if(!blocks)return {};
-            const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
-            const auto* indices=reinterpret_cast<const std::uint16_t*>(blocks[0]==0?blocks[6]:static_cast<std::uint32_t>(blocks[4])+blocks[5]);
+            if(vertices!=posed.points.size()||covered.size()!=static_cast<std::size_t>(triangles)*3)return {};
+            const auto* records=reinterpret_cast<const std::byte*>(posed.blocks[5]);
             const auto copyDesc=staticDesc(desc);
             void* rendererData{};
-            std::vector<std::uint16_t> covered;
-            if(records&&indices)covered.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
-            if(records&&indices&&selectCovered(part,blocks,vertices,cover,covered)) {
+            {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
                 const float lift=configuration().faceWoundLift();
                 const bool normals=(desc&kHasNormal)!=0&&lift>0.0f;
@@ -281,7 +368,6 @@ namespace redux::decals {
                     engine.releaseVertexBuffer(engine.renderer,buffer);
                 }
             }
-            engine.releaseReadBack(engine.renderer,blocks);
             if(!rendererData)return {};
             if(*engine.heapState!=2)engine.heapInit(engine.heap,engine.heapState);
             void* memory=engine.allocate(engine.heap,0x1D0,0x10,true);
@@ -446,6 +532,106 @@ namespace redux::decals {
             for(std::uint16_t i=0;children&&i<count;++i)if(void* head=findHead(children[i],depth+1))return head;
             return nullptr;
         }
+        // Every skinned decal, vanilla or Redux's, takes its face share in the
+        // subtree walk AddDecal (140186D60) calls for a skinned record:
+        // 14018BE70(root, args) at 140186E78, args on AddDecal's stack (the
+        // record pointer, then the walk's counter and flags). After the walk
+        // has decaled the body, each face part's copy is walked with the same
+        // record (frame +0x00, position +0x30, projection +0x40, side +0x8C,
+        // read by 14071EA10) and the same spin, so the marks meet at seams.
+        constexpr std::uintptr_t kSkinnedWalk=0x18BE70,kSkinnedWalkSite=0x186E78;
+        constexpr std::size_t kRecordBytes=0xE8,kWalkArgs=0x18;
+        using SkinnedWalk=std::uint64_t(*)(void*,void*);
+        SkinnedWalk skinnedWalk{};
+        void coverFacesOf(void* root,const Record& record,const std::array<std::byte,kWalkArgs>& args,float spin) {
+            RE::NiPoint3 position{},direction{},into{};float side{};
+            std::memcpy(&position,record.bytes.data()+0x30,sizeof(position));
+            std::memcpy(&direction,record.bytes.data()+0x40,sizeof(direction));
+            std::memcpy(&side,record.bytes.data()+0x8C,sizeof(side));
+            if(!unit(direction,into)||!std::isfinite(side)||side<=0.0f)return;
+            // Face parts the decal cube can reach.
+            std::vector<void*> parts;findFaceParts(root,position,side*0.87f,parts,0);
+            if(parts.empty())return;
+            RE::NiPointer<RE::NiAVObject> head{static_cast<RE::NiAVObject*>(findHead(root,0))};
+            if(!head)return;
+            Cover cover{};cover.into=into;cover.side=side;cover.surface=position;
+            cover.cosine=std::cos(configuration().faceWoundAngle()*0.017453292f);
+            cover.seam=configuration().faceWoundSeam();
+            if(!(placing&&placing->onSurface)) {
+                // The skin under the decal's centre: where its projection line
+                // first meets the actor's skin. A contact on a collision capsule
+                // lies up to ~16 units before the skin (Blood.cpp skinPlacement).
+                constexpr float kBefore=12.0f,kSearch=32.0f;
+                const RE::NiPoint3 start{position.x-into.x*kBefore,position.y-into.y*kBefore,position.z-into.z*kBefore};
+                Crossing centre{};
+                if(crossSkin(static_cast<RE::NiAVObject*>(root),start,into,kSearch,0.0f,centre)&&centre.found)
+                    cover.surface={start.x+into.x*centre.entry,start.y+into.y*centre.entry,start.z+into.z*centre.entry};
+            }
+            std::vector<Posed> posed;posed.reserve(parts.size());
+            bool onFace=false;
+            for(void* part:parts) {
+                Posed one{};
+                if(!pose(part,cover.surface,one))continue;
+                for(const auto& p:one.points)if(dot(p,p)<=kOnFace*kOnFace){onFace=true;break;}
+                posed.push_back(std::move(one));
+            }
+            // A face wound starts at the hit; a body wound enters the head mesh
+            // near it, across the seam.
+            const float seed=onFace?kOnFace:cover.seam;
+            if(!(seed>0.0f))return;
+            std::vector<std::uint16_t> covered;
+            for(const auto& part:posed) {
+                if(!selectCovered(part,cover,seed,covered))continue;
+                auto copy=staticCopy(part,covered);
+                if(!copy)continue;
+                // The decal keeps its frame relative to its geometry's world
+                // transform (14071EA10) and is built frames later, with that
+                // transform and the pose of the moment (1407205D0, 141DB2BE0).
+                // A skinned part's own world transform is the actor's root, so
+                // a head that turns in its hit reaction meanwhile would carry
+                // the face away from the frame: the copy takes the head bone's
+                // transform instead and follows it until it is built.
+                followHead(copy.get(),head.get());
+                // The decal takes the source's parent (+0x28) with a reference
+                // and attaches its mesh only while that parent is in the scene
+                // (14071EA10, 1407202B0). The copy borrows the part's parent for
+                // the walk only; it is never one of the parent's children.
+                at<void*>(copy.get(),0x28)=at<void*>(part.part,0x28);
+                // The walk reassigns the record's +0x68 to each decaled
+                // geometry, releasing the previous one: hold the copy there and
+                // release whatever it holds afterwards, as AddDecal's callers do.
+                Record face=record;
+                copy->IncRefCount();
+                RE::NiAVObject* target=copy.get();face.set(0x68,target);
+                auto faceArgs=args;
+                const Record* pointer=&face;std::memcpy(faceArgs.data(),&pointer,sizeof(pointer));
+                const float* previous=rotation;rotation=&spin;
+                skinnedWalk(copy.get(),faceArgs.data());
+                rotation=previous;
+                RE::NiAVObject* held{};std::memcpy(&held,face.bytes.data()+0x68,sizeof(held));
+                if(held)held->DecRefCount();
+                at<void*>(copy.get(),0x28)=nullptr;
+                keep(std::move(copy),head);
+            }
+        }
+        std::uint64_t walkSkinned(void* root,void* args) {
+            const Record* source{};std::memcpy(&source,args,sizeof(source));
+            const bool faced=faces&&root&&source&&coverFaces.load(std::memory_order_acquire);
+            Record record{};std::array<std::byte,kWalkArgs> saved{};
+            // The walk rewrites the record's +0x68 and can drop the caller's
+            // reference to the root (the actor's scene still holds it).
+            RE::NiPointer<RE::NiAVObject> held{faced?static_cast<RE::NiAVObject*>(root):nullptr};
+            if(faced){std::memcpy(record.bytes.data(),source,kRecordBytes);std::memcpy(saved.data(),args,kWalkArgs);}
+            rolled=false;
+            const auto result=skinnedWalk(root,args);
+            if(faced) {
+                try {
+                    const float spin=rotation?*rotation:rolled?rolledSpin:random();
+                    coverFacesOf(root,record,saved,spin);
+                }catch(...) {}
+            }
+            return result;
+        }
     }
     bool install() {
         if(installed)return true;
@@ -484,7 +670,9 @@ namespace redux::decals {
             lea(base,0x1DB5B3B,kRenderer)&&lea(base,0x71F795,kRenderer)&&lea(base,0x1DB5E0F,kHeap)&&lea(base,0x71F7FC,kHeap)&&
             // CMP dword [heap state],2 before the builder's allocation.
             prefix(base,0x71F7E0,std::array<std::uint8_t,3>{0x83,0x3d,0x99})&&
-            base+0x71F7E0+7+*reinterpret_cast<const std::int32_t*>(base+0x71F7E2)==base+kHeapState;
+            base+0x71F7E0+7+*reinterpret_cast<const std::int32_t*>(base+0x71F7E2)==base+kHeapState&&
+            // AddDecal's call to the skinned subtree walk, after its record +0x68 test.
+            call(base,kSkinnedWalkSite,kSkinnedWalk)&&prefix(base,0x186E20,std::array<std::uint8_t,5>{0x48,0x83,0x7a,0x68,0x00});
         if(faces) {
             engine.heapInit=reinterpret_cast<HeapInit>(base+kHeapInit);engine.allocate=reinterpret_cast<Allocate>(base+kAllocate);
             engine.vertexDesc=reinterpret_cast<VertexDesc>(base+kVertexDesc);
@@ -499,10 +687,16 @@ namespace redux::decals {
             engine.heapState=reinterpret_cast<std::uint32_t*>(base+kHeapState);
             engine.readBackIndices=reinterpret_cast<ReadBackIndices>(base+kReadBackIndices);
             engine.skinOnCpu=reinterpret_cast<SkinOnCpu>(base+kSkinOnCpu);engine.frame=reinterpret_cast<const std::uint32_t*>(base+kFrame);
+            skinnedWalk=reinterpret_cast<SkinnedWalk>(base+kSkinnedWalk);
+            try {
+                F4SE::GetTrampoline().write_call<5>(base+kSkinnedWalkSite,reinterpret_cast<std::uintptr_t>(&walkSkinned));
+                FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+            }catch(...) {faces=false;spdlog::error("Decal walk hook failed; wounds skip faces");}
         }else spdlog::error("Face decal preflight failed; wounds skip faces");
         return true;
     }
     void keepAll(bool on) noexcept {
+        coverFaces.store(on,std::memory_order_release);
         if(on==kept||limitsBroken)return;
         try {
             const auto base=REL::Module::get().base();
@@ -584,53 +778,11 @@ namespace redux::decals {
         }catch(...) {rotation=nullptr;return false;}
     }
     bool place(const Placement& p) noexcept {
-        if(!addTo(p,p.skin))return false;
-        if(p.skin&&faces) {
-            try {
-                // Face parts the decal cube (side p.length) can reach.
-                std::vector<void*> parts;findFaceParts(p.skin,p.position,p.length*0.87f,parts,0);
-                RE::NiPointer<RE::NiAVObject> head{parts.empty()?nullptr:static_cast<RE::NiAVObject*>(findHead(p.skin,0))};
-                Cover cover{};
-                if(!head||!unit(p.into,cover.into))return true;
-                cover.depth=configuration().faceWoundDepth();
-                cover.cosine=std::cos(configuration().faceWoundAngle()*0.017453292f);
-                if(p.onSurface){cover.surface=p.position;cover.depthKnown=true;}
-                else {
-                    // The skin under the wound's centre: where its projection line
-                    // first meets a face part. A placement off a collision contact
-                    // sits up to ~16 units before the skin (Blood.cpp skinPlacement).
-                    constexpr float kBefore=12.0f,kSearch=32.0f;
-                    const RE::NiPoint3 start{p.position.x-cover.into.x*kBefore,p.position.y-cover.into.y*kBefore,p.position.z-cover.into.z*kBefore};
-                    Crossing centre{};
-                    for(void* part:parts)crossMesh(part,start,cover.into,kSearch,0.0f,centre);
-                    if(centre.found) {
-                        cover.surface={start.x+cover.into.x*centre.entry,start.y+cover.into.y*centre.entry,start.z+cover.into.z*centre.entry};
-                        cover.depthKnown=true;
-                    }
-                }
-                for(void* part:parts) {
-                    auto copy=staticCopy(part,cover);
-                    if(!copy)continue;
-                    // The decal keeps its frame relative to its geometry's world
-                    // transform (14071EA10) and is built frames later, with that
-                    // transform and the pose of the moment (1407205D0, 141DB2BE0).
-                    // A skinned part's own world transform is the actor's root, so
-                    // a head that turns in its hit reaction meanwhile would carry
-                    // the face away from the frame: the copy takes the head bone's
-                    // transform instead and follows it until it is built.
-                    followHead(copy.get(),head.get());
-                    // The decal takes the source's parent (+0x28) with a reference
-                    // and attaches its mesh only while that parent is in the scene
-                    // (14071EA10, 1407202B0). The copy borrows the part's parent for
-                    // the call only; it is never one of the parent's children.
-                    at<void*>(copy.get(),0x28)=at<void*>(part,0x28);
-                    addTo(p,copy.get());
-                    at<void*>(copy.get(),0x28)=nullptr;
-                    keep(std::move(copy),head);
-                }
-            }catch(...) {}
-        }
-        return true;
+        // A skinned placement's face share follows inside AddDecal (walkSkinned).
+        placing=&p;
+        const bool placed=addTo(p,p.skin);
+        placing=nullptr;
+        return placed;
     }
     void followHeads() noexcept {
         std::scoped_lock lock(keptLock);
