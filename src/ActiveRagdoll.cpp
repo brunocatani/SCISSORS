@@ -454,7 +454,8 @@ namespace redux::active_ragdoll {
                 const auto bones=read<std::uintptr_t>(skeleton+0x28);const int n=(std::min)(read<int>(skeleton+0x30),poseCount.load());
                 std::array<int,256> order{};for(int i=0;i<n;++i)order[i]=i;
                 std::sort(order.begin(),order.begin()+n,[](int a,int b){return poseAngles[a]>poseAngles[b];});
-                std::string text;for(int k=0;k<n&&k<16;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
+                std::string text;for(int k=0,shown=0;k<n&&shown<24;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
+                    if(name&&std::strncmp(reinterpret_cast<const char*>(name),"Weapon",6)==0)continue;++shown;
                     text+=fmt::format(" {}:{}={:.0f}",order[k],name?reinterpret_cast<const char*>(name):"?",poseAngles[order[k]]);}
                 int over=0;for(int i=0;i<n;++i)over+=poseAngles[i]>10.0f;
                 spdlog::info("AR diag bones: over10={}/{}{}",over,n,text);
