@@ -114,6 +114,20 @@ namespace redux {
         if(!supported&&!_blade.valid&&!active)return;
         std::uint32_t ownsPair=0;
         if(active)api.native->hasWeaponContactExclusion(api.owner,_slot,&_contact.target,&ownsPair);
+        // ROCK keeps an exclusion only while the target keeps the layer it was
+        // published on; a limb whose ragdoll enters or leaves the world moves
+        // between 33 and 8. The same body is excluded again on its new layer.
+        if(active&&!ownsPair) {
+            havok::BodySample live{};
+            if(target(api,live)) {
+                const auto layer=live.filter&0x7F;
+                api.native->clearWeaponContactExclusion(api.owner,_slot);
+                if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)==Status::Ok) {
+                    spdlog::info("BLADE exclusion renewed: slot={} target={} layer {}->{}",_slot,_contact.target.body,_contact.layer,layer);
+                    _contact.layer=layer;ownsPair=1;
+                } else _pair=false;
+            }
+        }
         if(active) {
             constexpr const char* kStepFailures[]{"","physics-world","physics-target-read","physics-target-identity","physics-timing","physics-teleport","physics-rotation","physics-anchor"};
             const auto failure=_physicsFailed.load(std::memory_order_acquire);
