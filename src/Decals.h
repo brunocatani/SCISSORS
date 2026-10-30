@@ -40,6 +40,20 @@ namespace redux::decals {
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
     // overridden); off restores the values the INIs loaded.
     void keepAll(bool on) noexcept;
+    // Where a line from `start` along `direction` meets an actor's skin as
+    // currently posed, within `length`: distances to the first crossing (the
+    // entry) and the last (the exit), with the skin's normals facing out of
+    // the body there. A line that crosses no skin (through hair, which is
+    // alpha tested and takes no decal) reports the skin vertex nearest to it
+    // within `reach`, with its outward normal. Skinned meshes are posed on the
+    // CPU the way the decal builder poses them, FaceGen parts included. Same
+    // threads as place().
+    struct Crossing {
+        bool found{},nearby{};
+        float entry{},exit{},nearDistance{};
+        RE::NiPoint3 entryNormal{},exitNormal{},nearPoint{},nearNormal{};
+    };
+    bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept;
     // The actor's decal node (BGSDecalNode, a child of its fade node), which
     // holds a node and meshes for every kept wound. Scene walks for limbs,
     // bones or body parts skip it: it grows without bound while decals stay.

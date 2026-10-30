@@ -82,7 +82,9 @@ namespace redux::blood {
         // heavy: a long or heavy edge (machete, sword, Shishkebab, axe) that
         // chops where a knife only cuts.
         // weapon and ammo: the forms the native hit carries, logged with its wound.
-        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{},weapon{},ammo{};bool heavy{};};
+        // skin: point lies on the posed skin (a bullet's crossing), not on a
+        // collision capsule; exit: where a bullet's line leaves the skin.
+        struct Hit {Vec point,outward,velocity,exit,exitOutward;Kind kind{};std::uint32_t target{},weapon{},ammo{};bool heavy{},skin{},exits{};};
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
@@ -165,18 +167,17 @@ namespace redux::blood {
             const float angle=(random.next()-0.5f)*0.35f;
             p.along=add(mul(up,std::cos(angle)),mul(cross(into,up),std::sin(angle)));
         }
-        decals::Placement skinPlacement(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Vec& point,const Vec& into) {
+        decals::Placement skinPlacement(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Vec& point,const Vec& into,bool onSkin=false) {
             decals::Placement p{};
             // A skinned decal is a cube: the engine reads only the record's +0x8C
             // size, for the texture square and the projection depth alike
-            // (geometry decal constructor 14071EA10). The hit lies on a collision
-            // capsule, up to ~10 units inside or outside the skin, so the box is
-            // centred kSkinLead back along the projection: with the padded body
-            // art (at least 24 units, tools/build_blood_art.py) it reaches 18
-            // units in front of the hit and 6 behind it, and the mark stays on
-            // the strike line (bench, 29 Oct 2026: a bullet's ragdoll hit lay
-            // ~8 units inside the chest).
-            p.position=sub(point,mul(into,kSkinLead));p.into=into;p.skin=skin;p.cell=cell;
+            // (geometry decal constructor 14071EA10). A point on the skin centres
+            // the box on itself. A contact on a collision capsule lies up to ~10
+            // units inside or outside the skin, so the box is centred kSkinLead
+            // back along the projection: with the padded body art (at least 24
+            // units, tools/build_blood_art.py) it reaches 18 units in front of
+            // the contact and 6 behind it.
+            p.position=onSkin?point:sub(point,mul(into,kSkinLead));p.into=into;p.skin=skin;p.cell=cell;
             // Blended: the art's graded alpha carries the soft blood around a
             // wound, which an alpha test cuts down to the dark core.
             p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;
@@ -232,6 +233,27 @@ namespace redux::blood {
             holes[nextHole]={hit.target,hit.point,now};nextHole=(nextHole+1)%holes.size();
             return false;
         }
+        // The engine reports a bullet's impact on the collision capsule it
+        // struck, which can sit well behind the skin (the gap between the chest
+        // capsules) or outside it (in the hair). The wound goes where the
+        // bullet's line crosses the posed skin instead: entering at the first
+        // crossing and leaving at the last one, searched kBulletSearch either
+        // side of the impact. A line through hair alone marks the skin nearest
+        // to it, within kUnderHair.
+        constexpr float kBulletSearch=60.0f;
+        constexpr float kUnderHair=10.0f;
+        constexpr float kThroughBody=4.0f; // a shorter crossing grazes the skin: no exit wound
+        void onSkin(RE::Actor& target,Hit& hit) {
+            Vec direction{};
+            if(!unit(hit.velocity,direction))return;
+            decals::Crossing crossing{};
+            const Vec start=sub(hit.point,mul(direction,kBulletSearch));
+            if(!decals::crossSkin(target.Get3D(),start,direction,2.0f*kBulletSearch,kUnderHair,crossing))return;
+            if(!crossing.found){hit.point=crossing.nearPoint;hit.outward=crossing.nearNormal;hit.skin=true;return;}
+            hit.point=add(start,mul(direction,crossing.entry));hit.outward=crossing.entryNormal;hit.skin=true;
+            hit.exits=crossing.exit-crossing.entry>=kThroughBody;
+            hit.exit=add(start,mul(direction,crossing.exit));hit.exitOutward=crossing.exitNormal;
+        }
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             static thread_local Random random{0x2545F491u};
@@ -241,9 +263,12 @@ namespace redux::blood {
             // A point or a bullet enters along its travel, so its wound lies where
             // that line meets the skin, as Blade & Sorcery projects its wounds;
             // the contact itself is on the collision capsule, off the skin.
-            // Edges and blunt faces mark the surface they press on.
+            // Edges and blunt faces mark the surface they press on. A wound found
+            // on the skin projects straight into it: along a steep line (a cheek,
+            // a temple) the builder keeps only triangles facing against the
+            // projection and inside its box, and drops most of the mark.
             const bool driven=hit.kind==Kind::Stab||hit.kind==Kind::Bullet;
-            auto p=skinPlacement(skin,cell,hit.point,driven?m.direction:mul(hit.outward,-1.0f));
+            auto p=skinPlacement(skin,cell,hit.point,driven&&!hit.skin?m.direction:mul(hit.outward,-1.0f),hit.skin);
             p.along=m.tangent;
             // Atlas sizes span each record's authored range (the marks fill
             // 20-75% of their cells); singles size from the catalogue.
@@ -268,6 +293,13 @@ namespace redux::blood {
             }
             const bool placed=place(p,choice,side);
             logWound(hit,p,side,placed);
+            if(hit.exits) {
+                auto exit=skinPlacement(skin,cell,hit.exit,mul(hit.exitOutward,-1.0f),true);
+                upright(exit,random);
+                const auto exitChoice=single(Family::NpcExit,random);
+                if(place(exit,exitChoice,skinSide(Family::NpcExit,exitChoice,random.next())))wounds.fetch_add(1,std::memory_order_relaxed);
+                else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            }
             if(placed) {
                 wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.kind)].fetch_add(1,std::memory_order_relaxed);
                 if(open)bloodRun(p,hit.outward,random.next(),random);
@@ -298,6 +330,7 @@ namespace redux::blood {
                 if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
                 hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
+                if(hit.kind==Kind::Bullet)onSkin(*target,hit);
                 wound(*target,hit);
                 {
                     std::scoped_lock lock(queueLock);
@@ -379,26 +412,6 @@ namespace redux::blood {
         }
         // Exit wound of a bullet: cast back along its path from beyond the body;
         // the pick ray stops on the first body, the far side of the victim.
-        void exitWound(Services& services,const rock::api::core::Snapshot& frame,const Hit& hit,std::uint32_t& budget) {
-            constexpr float kProbe=45.0f; // game units behind the entry; wider than a torso
-            if(!budget||!artBound.load(std::memory_order_acquire))return;
-            auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
-            auto* skin=actor?actor->Get3D():nullptr;auto* cell=actor?actor->GetParentCell():nullptr;
-            const auto m=motion(hit);
-            if(!skin||!cell)return;
-            auto request=ray(add(hit.point,mul(m.direction,kProbe)),mul(m.direction,-1.0f),kProbe-2.0f,frame,collision::WorldRaycastFilter::Selection);
-            collision::WorldRaycastResult result{};
-            --budget;++casts;
-            if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;return;}
-            if(!result.hit)return;
-            static Random random{0x6A09E667u};
-            const Vec exit{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
-            auto p=skinPlacement(skin,cell,exit,mul(m.direction,-1.0f));
-            upright(p,random);
-            const auto choice=single(Family::NpcExit,random);
-            if(place(p,choice,skinSide(Family::NpcExit,choice,random.next())))wounds.fetch_add(1,std::memory_order_relaxed);
-            else refusedWounds.fetch_add(1,std::memory_order_relaxed);
-        }
         void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
             std::size_t i=0;
             while(i<dropCount&&budget>0) {
@@ -531,7 +544,6 @@ namespace redux::blood {
             std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
             if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i) {
                 spawn(batch[i],now);
-                if(batch[i].kind==Kind::Bullet)exitWound(services,frame,batch[i],budget);
             }
             else {dropCount=0;stainCount=0;}
             castArcs(services,frame,budget);

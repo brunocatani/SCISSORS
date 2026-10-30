@@ -142,10 +142,21 @@ namespace redux::decals {
         using ReleaseVertexBuffer=void(*)(void*,void*);
         using SubIndexTriShape=void*(*)(void*,void*,std::uint64_t,std::uint16_t,std::uint32_t,std::uint32_t);
         using SetName=void(*)(void*,const void*);using SetSkin=void(*)(void*,void*);
+        // Skin crossings: the decal builder's own CPU pose of a mesh (14071F0D0
+        // reads the geometry back, then skins it with the current frame's bones).
+        // Every readback ends in 141D9FE20(vertex holder, index holder), which
+        // copies from the holders' CPU copies or else stalls on a GPU readback.
+        constexpr std::uintptr_t kReadBackIndices=0x1D90660,kSkinOnCpu=0x1DB2BE0,kFrame=0x65A2B48;
+        using ReadBackIndices=std::uintptr_t*(*)(void*,void*,bool);
+        // (geometry, positions out, normals out or null, frame, readback): one
+        // float4 per vertex each, positions relative to the world translation.
+        // A dynamic shape's positions come from its locked dynamic block.
+        using SkinOnCpu=void(*)(void*,float*,float*,std::uint32_t,std::uintptr_t*);
         struct Engine {
             HeapInit heapInit{};Allocate allocate{};VertexDesc vertexDesc{};ReadBack readBack{};ReleaseReadBack releaseReadBack{};
             LockDynamic lock{};UnlockDynamic unlock{};CreateVertexBuffer vertexBuffer{};CreateRendererData rendererData{};
             ReleaseVertexBuffer releaseVertexBuffer{};SubIndexTriShape subIndexTriShape{};SetName setName{};SetSkin setSkin{};
+            ReadBackIndices readBackIndices{};SkinOnCpu skinOnCpu{};const std::uint32_t* frame{};
             void* renderer{};void* heap{};std::uint32_t* heapState{};
         } engine;
         bool faces{};
@@ -235,6 +246,103 @@ namespace redux::decals {
                 for(std::uint16_t i=0;children&&i<count;++i)findFaceParts(children[i],position,reach,found,depth+1);
             }
         }
+        // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
+        // (+0x8) and not pending (+0x4C).
+        bool onCpu(void* holder) {return holder&&at<void*>(holder,0x8)&&!at<std::uint8_t>(holder,0x4C);}
+        // Where a line crosses one skinned mesh as currently posed: the nearest
+        // and farthest triangle hits within [0, length]. The builder's steps
+        // (14071F0D0): read the mesh back, take the custom index buffer a
+        // dismembered sub-index shape draws with (+0x200, its count at +0x1C0 of
+        // the +0x68 cast), skin on the CPU. Meshes without CPU copies are
+        // skipped: reading them back would stall the hit thread on the GPU.
+        void crossMesh(void* mesh,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) {
+            const auto vertices=at<std::uint16_t>(mesh,kVertices);
+            void* rendererData=at<void*>(mesh,kRendererData);
+            if(!vertices||!rendererData||!onCpu(at<void*>(rendererData,0x8))||!onCpu(at<void*>(rendererData,0x10)))return;
+            void* customBuffer=vcall<void*>(mesh,0x200);
+            void* subIndex=vcall<void*>(mesh,0x68);
+            const bool custom=customBuffer&&subIndex;
+            if(custom&&!onCpu(customBuffer))return;
+            auto* blocks=engine.readBack(engine.renderer,rendererData,true);
+            if(!blocks)return;
+            auto* customBlocks=custom?engine.readBackIndices(engine.renderer,customBuffer,true):nullptr;
+            const auto* indexBlocks=custom?customBlocks:blocks;
+            const std::uint32_t triangles=custom?at<std::uint32_t>(subIndex,0x1C0)/3:at<std::uint32_t>(mesh,kTriangles);
+            const auto* indices=indexBlocks&&indexBlocks[0]==0?reinterpret_cast<const std::uint16_t*>(indexBlocks[6]):nullptr;
+            if(indices&&blocks[0]==0&&blocks[5]&&triangles) {
+                thread_local std::vector<float> positions;
+                positions.resize(static_cast<std::size_t>(vertices)*4);
+                engine.skinOnCpu(mesh,positions.data(),nullptr,*engine.frame,blocks);
+                const auto& origin=at<RE::NiPoint3>(mesh,kWorld+0x30);
+                const auto point=[&](std::uint16_t i){return RE::NiPoint3{positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};};
+                const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
+                for(std::uint32_t t=0;t<triangles;++t) {
+                    const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                    if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
+                    const auto p0=point(i0),e1=minus(point(i1),p0),e2=minus(point(i2),p0);
+                    // Moller-Trumbore, both faces.
+                    const auto pv=cross(direction,e2);const float det=dot(e1,pv);
+                    if(std::abs(det)<1.0e-8f)continue;
+                    const float inverse=1.0f/det;const auto s=minus(start,p0);
+                    const float u=dot(s,pv)*inverse;if(u<0.0f||u>1.0f)continue;
+                    const auto q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
+                    const float distance=dot(e2,q)*inverse;if(distance<0.0f||distance>length)continue;
+                    RE::NiPoint3 normal{};if(!unit(cross(e1,e2),normal))continue;
+                    if(dot(normal,direction)>0.0f)normal={-normal.x,-normal.y,-normal.z}; // against the line
+                    if(!crossing.found||distance<crossing.entry){crossing.entry=distance;crossing.entryNormal=normal;}
+                    if(!crossing.found||distance>crossing.exit){crossing.exit=distance;crossing.exitNormal={-normal.x,-normal.y,-normal.z};}
+                    crossing.found=true;
+                }
+                // The vertex nearest the line, for a line that crosses no skin.
+                std::uint32_t nearest=vertices;float best=crossing.nearby?crossing.nearDistance*crossing.nearDistance:reach*reach;
+                for(std::uint32_t i=0;!crossing.found&&i<vertices;++i) {
+                    const auto rel=minus(point(static_cast<std::uint16_t>(i)),start);const float along=dot(rel,direction);
+                    if(along<0.0f||along>length)continue;
+                    const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
+                    const float d2=dot(aside,aside);
+                    if(d2<best){best=d2;nearest=i;}
+                }
+                if(nearest<vertices) {
+                    // Outward normal: skin triangles wind (v1-v0)x(v2-v0) out of
+                    // the body (bench: forehead and scalp, 29 Oct 2026).
+                    RE::NiPoint3 sum{};
+                    for(std::uint32_t t=0;t<triangles;++t) {
+                        const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                        if(i0!=nearest&&i1!=nearest&&i2!=nearest)continue;
+                        if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
+                        const auto p0=point(i0);const auto n=cross(minus(point(i1),p0),minus(point(i2),p0));
+                        sum={sum.x+n.x,sum.y+n.y,sum.z+n.z};
+                    }
+                    RE::NiPoint3 normal{};
+                    if(unit(sum,normal)){crossing.nearby=true;crossing.nearDistance=std::sqrt(best);crossing.nearPoint=point(static_cast<std::uint16_t>(nearest));crossing.nearNormal=normal;}
+                }
+            }
+            if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
+            engine.releaseReadBack(engine.renderer,blocks);
+        }
+        // The meshes of an actor a line can cross: skinned, opaque geometry
+        // (hair, lashes and eye wetness are alpha tested) without eye data,
+        // whose bound the line passes. FaceGen parts are posed live.
+        void crossTree(void* object,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing,int depth) {
+            if(!object||depth>16||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
+            if(at<std::uint64_t>(object,0x108)&1)return; // app culled
+            if(void* node=vcall<void*>(object,0x20)) {
+                auto** children=at<void**>(node,0x168);
+                const auto count=at<std::uint16_t>(node,0x172);
+                for(std::uint16_t i=0;children&&i<count;++i)crossTree(children[i],start,direction,length,reach,crossing,depth+1);
+                return;
+            }
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha))return;
+            const auto desc=engine.vertexDesc(object);
+            if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58)))return;
+            const auto& bound=at<std::array<float,4>>(object,kWorldBound);
+            const RE::NiPoint3 offset{bound[0]-start.x,bound[1]-start.y,bound[2]-start.z};
+            const float along=dot(offset,direction);
+            const RE::NiPoint3 aside{offset.x-direction.x*along,offset.y-direction.y*along,offset.z-direction.z*along};
+            const float radius=bound[3]+reach;
+            if(!std::isfinite(radius)||dot(aside,aside)>radius*radius)return;
+            crossMesh(object,start,direction,length,reach,crossing);
+        }
         // Copies stay referenced until the decal builder has used them (the
         // queue drops a decal whose geometry no one else holds, 140187E00).
         std::mutex keptLock;
@@ -277,6 +385,10 @@ namespace redux::decals {
             call(base,0x1DB5E16,kAllocate)&&call(base,0x71F811,kAllocate)&&call(base,0x1DB5DFC,kHeapInit)&&
             call(base,0x1DB5E48,kSubIndexTriShape)&&call(base,0x71F85C,kSubIndexTriShape)&&
             call(base,0x1DB601F,kSetName)&&call(base,0x1DB5F99,kSetSkin)&&
+            call(base,0x71F20F,kSkinOnCpu)&&call(base,0x1DB2AC9,kSkinOnCpu)&&call(base,0x71F3BC,kReadBackIndices)&&
+            // MOV R9D,[frame] before the builder's skinning call.
+            prefix(base,0x71F1F3,std::array<std::uint8_t,3>{0x44,0x8b,0x0d})&&
+            base+0x71F1F3+7+*reinterpret_cast<const std::int32_t*>(base+0x71F1F6)==base+kFrame&&
             lea(base,0x1DB5B3B,kRenderer)&&lea(base,0x71F795,kRenderer)&&lea(base,0x1DB5E0F,kHeap)&&lea(base,0x71F7FC,kHeap)&&
             // CMP dword [heap state],2 before the builder's allocation.
             prefix(base,0x71F7E0,std::array<std::uint8_t,3>{0x83,0x3d,0x99})&&
@@ -293,6 +405,8 @@ namespace redux::decals {
             engine.setName=reinterpret_cast<SetName>(base+kSetName);engine.setSkin=reinterpret_cast<SetSkin>(base+kSetSkin);
             engine.renderer=reinterpret_cast<void*>(base+kRenderer);engine.heap=reinterpret_cast<void*>(base+kHeap);
             engine.heapState=reinterpret_cast<std::uint32_t*>(base+kHeapState);
+            engine.readBackIndices=reinterpret_cast<ReadBackIndices>(base+kReadBackIndices);
+            engine.skinOnCpu=reinterpret_cast<SkinOnCpu>(base+kSkinOnCpu);engine.frame=reinterpret_cast<const std::uint32_t*>(base+kFrame);
         }else spdlog::error("Face decal preflight failed; wounds skip faces");
         return true;
     }
@@ -398,6 +512,14 @@ namespace redux::decals {
             }catch(...) {}
         }
         return true;
+    }
+    bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept {
+        crossing={};
+        RE::NiPoint3 along{};
+        if(!faces||!skin||!unit(direction,along)||!(length>0.0f))return false;
+        try {crossTree(skin,start,along,length,reach,crossing,0);}catch(...) {crossing={};}
+        if(crossing.found)crossing.nearby=false;
+        return crossing.found||crossing.nearby;
     }
     bool isDecalNode(const RE::NiAVObject* object) noexcept {
         const auto vtable=decalNodeVtable();
