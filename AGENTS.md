@@ -28,7 +28,7 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 
 ## Blood and wounds
 
-- Redux owns blood for every hit on an NPC (`bBloodEffects`, consumer, default on): it hooks the native blood handler's call site, suppresses only the handler's two vanilla decal placements and places its own wound and spatter through the engine's decal manager. Engine facts live in `Docs/SCISSORS_Redux/docs/BloodAndWounds.md`.
+- Redux owns blood for every hit on an NPC (`bBloodEffects`, consumer, default on): it hooks the native blood handler's call site, keeps the handler's own vanilla decals and places its own wound and spatter on top of them through the engine's decal manager. Engine facts live in `Docs/SCISSORS_Redux/docs/BloodAndWounds.md`.
 - The wound decal is placed on the hit thread, in the same context as the vanilla placement; spatter is simulated and stained only on the game thread through ROCK's `Surfaces` raycast within its per-frame budget.
 - After AddDecal, release whatever the record's parent field (+0x68) holds, not the node you set: the skinned walk reassigns it per geometry.
 - Blood art is bound by texture-set record in `SCISSORS_Redux.esp`. `tools/build_blood_art.py` merges single-texture families from decal library catalogues and processed-PNG folders (textures, `data/plugin` records, `src/BloodArtCatalogue.h`), chooses which libraries feed each family, and pads body art (needs Pillow, NumPy and DirectXTex texconv); rebuild the plugin from `data/plugin` with Spriggit. Directional art has its motion toward the top of the image; gunshot art bleeds toward the bottom.
@@ -36,4 +36,5 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - The native hit can be processed after the strike call returns: the blood handler finds its strike by target and impact location (`native_melee::submitted`), never through state of the submitting call.
 - While blood is on, decals are kept: `decals::keepAll` overrides the engine's decal lifetime, count, per-actor and per-frame settings (each checked by its setting name first) and restores the loaded values when blood turns off.
 - Faces (FaceGen BSDynamicTriShape) take skinned decals through a static copy of each reached part, built like the engine's dynamic-to-static converter and never attached to the scene. The copy borrows the part's parent only during AddDecal (the decal attaches its mesh only while that parent is in the scene) and stays referenced until the builder has used it. Never convert or alter the live part.
+- Kept wounds grow the actor's decal node without bound: every walk over an actor's scene (limbs, bones, parts) skips it with `decals::isDecalNode`.
 - All Redux call-site hooks share one trampoline allocated once at load.
