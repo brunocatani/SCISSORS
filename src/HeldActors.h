@@ -58,6 +58,8 @@ namespace redux::held_actors {
         };
         struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{};};
         Held* find(std::uint32_t form) noexcept;
+        // Publishes the led actors to the animation-driven handler.
+        void publishLed() noexcept;
         void steer(Services& api,Held& held,RE::Actor* actor) noexcept;
         void release(Held& held,RE::Actor* actor) noexcept;
         void knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept;

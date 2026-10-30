@@ -77,23 +77,25 @@ namespace redux::held_actors {
         const RE::BSFixedString* plannerDirectName{};
         bool installed{};
 
-        // Diagnostic: the animation events behind a led NPC's switches. The
-        // graph's AnimationDrivenHandler and MotionDrivenHandler (vtables
-        // 0x142D8D028 and 0x142D8D010, slot 1: handler, actor, event) are
-        // wrapped to log the event name for the led actor only.
-        std::atomic<std::uint32_t> tracedForm{};
+        // The graph's AnimationDrivenHandler (vtable 0x142D8D028, slot 1:
+        // handler, actor, tag; runs on animation worker threads) forces the
+        // controller animation-driven when an idle starts, ignoring direct
+        // control. His own package restarts its idle a couple of seconds
+        // after any bump, so while Redux leads an actor the request is not
+        // applied and he stays under direct control. Led actors are
+        // published as form IDs for those threads.
+        constexpr std::uintptr_t kAnimationDrivenHandlerSlot=0x2D8D028+8,kAnimationDrivenHandle=0xFF1DC0;
+        std::array<std::atomic<std::uint32_t>,2> ledForms{};
         using HandlerCall=bool(*)(void*,RE::Actor*,void*);
-        HandlerCall animationDrivenOriginal{},motionDrivenOriginal{};
-        const char* eventName(void* tag) {
-            __try{auto* entry=tag?*static_cast<const char**>(tag):nullptr;return entry?static_cast<const RE::BSFixedString*>(tag)->c_str():"<null>";}
-            __except(1){return "<unreadable>";}
+        HandlerCall animationDrivenOriginal{};
+        bool led(std::uint32_t form) {
+            for(const auto& slot:ledForms)if(form&&slot.load(std::memory_order_acquire)==form)return true;
+            return false;
         }
-        void logHandler(const char* kind,RE::Actor* actor,void* tag) {
-            if(actor&&actor->GetFormID()==tracedForm.load(std::memory_order_relaxed))
-                spdlog::info("HELD_EVENT {:08X} {} handler: event='{}' tag={} thread={}",actor->GetFormID(),kind,eventName(tag),tag,GetCurrentThreadId());
+        bool animationDrivenHandler(void* self,RE::Actor* actor,void* tag) {
+            if(actor&&led(actor->GetFormID())){spdlog::info("Held NPC {:08X} led: his idle's animation-driven request not applied",actor->GetFormID());return true;}
+            return animationDrivenOriginal(self,actor,tag);
         }
-        bool animationDrivenTrace(void* self,RE::Actor* actor,void* tag){logHandler("animation-driven",actor,tag);return animationDrivenOriginal(self,actor,tag);}
-        bool motionDrivenTrace(void* self,RE::Actor* actor,void* tag){logHandler("motion-driven",actor,tag);return motionDrivenOriginal(self,actor,tag);}
 
         // Fallout4.esm ActorCollideWithActor topics: the vanilla lines an NPC
         // says when the player bumps into him.
@@ -172,6 +174,9 @@ namespace redux::held_actors {
         // The interface vtables must hold exactly the verified functions.
         const auto* slots=reinterpret_cast<const std::uintptr_t*>(base+kPlannerDirectVtable);
         const auto* modeSlots=reinterpret_cast<const std::uintptr_t*>(base+kMovementModeVtable);
+        if(*reinterpret_cast<const std::uintptr_t*>(base+kAnimationDrivenHandlerSlot)!=base+kAnimationDrivenHandle) {
+            spdlog::error("Held NPC binary preflight failed at the animation-driven handler; held NPCs stay unaffected");return false;
+        }
         if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[5]!=base+kDirectRelease.rva||
             modeSlots[5]!=base+kAnimationDrivenQuery) {
             spdlog::error("Held NPC binary preflight failed at the movement controller vtables; held NPCs stay unaffected");return false;
@@ -184,14 +189,9 @@ namespace redux::held_actors {
         animationDriven=reinterpret_cast<ModeQuery>(base+kAnimationDrivenQuery);
         controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;movementModeVtable=base+kMovementModeVtable;
         plannerDirectName=reinterpret_cast<const RE::BSFixedString*>(base+kPlannerDirectName);
-        {
-            const auto animSlot=base+0x2D8D028+8,motionSlot=base+0x2D8D010+8;
-            animationDrivenOriginal=*reinterpret_cast<HandlerCall*>(animSlot);motionDrivenOriginal=*reinterpret_cast<HandlerCall*>(motionSlot);
-            if(reinterpret_cast<std::uintptr_t>(animationDrivenOriginal)==base+0xFF1DC0&&reinterpret_cast<std::uintptr_t>(motionDrivenOriginal)==base+0xFF1CB0) {
-                const auto anim=&animationDrivenTrace;const auto motion=&motionDrivenTrace;
-                REL::safe_write(animSlot,&anim,sizeof(anim));REL::safe_write(motionSlot,&motion,sizeof(motion));
-            } else spdlog::warn("HELD_EVENT handler vtables differ; graph events not traced");
-        }
+        animationDrivenOriginal=reinterpret_cast<HandlerCall>(base+kAnimationDrivenHandle);
+        const auto handler=&animationDrivenHandler;
+        REL::safe_write(base+kAnimationDrivenHandlerSlot,&handler,sizeof(handler));
         installed=true;spdlog::info("Held NPC behaviour ready: push, assault alarm, combat, dialogue, bump and planner direct-control functions verified");return true;
     }
     void bindNames() {
@@ -203,6 +203,9 @@ namespace redux::held_actors {
         }
     }
 
+    void Runtime::publishLed() noexcept {
+        for(std::size_t i=0;i<_held.size();++i)ledForms[i].store(_held[i].steering?_held[i].form:0,std::memory_order_release);
+    }
     Runtime::Held* Runtime::find(std::uint32_t form) noexcept {
         for(auto& held:_held)if(held.form==form)return &held;
         return nullptr;
@@ -223,7 +226,7 @@ namespace redux::held_actors {
                 const auto forward=forwardOf(heading),right=rightOf(heading);
                 held.rest={offset.x*right.x+offset.y*right.y,offset.x*forward.x+offset.y*forward.y,0.0f};held.restValid=true;
             }
-            directAcquire(direct);held.steering=true;tracedForm.store(held.form,std::memory_order_relaxed);
+            directAcquire(direct);held.steering=true;publishLed();
             spdlog::info("Held NPC {:08X} steered by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
         }
         const auto forward=forwardOf(heading),right=rightOf(heading);
@@ -260,7 +263,7 @@ namespace redux::held_actors {
     }
     void Runtime::release(Held& held,RE::Actor* actor) noexcept {
         if(!held.steering)return;
-        held.steering=false;tracedForm.store(0,std::memory_order_relaxed);
+        held.steering=false;publishLed();
         if(auto* direct=actor?plannerDirect(actor):nullptr){directSpeed(direct,0.0f);directRelease(direct);}
         spdlog::info("Held NPC {:08X} back to his own movement",held.form);
     }
