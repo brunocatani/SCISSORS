@@ -11,9 +11,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <string>
-#include <cstdio>
-#include <utility>
 
 namespace redux::active_ragdoll {
     namespace {
@@ -55,7 +52,7 @@ namespace redux::active_ragdoll {
         // GetKnockState (140E13A10, called exactly so by 140E62C80). 0 = normal.
         constexpr std::uintptr_t kActorState=0x128,kGetKnockState=0x128;
         constexpr std::uint32_t kHumanRace=0x00013746; // Fallout4.esm HumanRace; children excluded.
-        constexpr float kReachGame=240.0f,kRetainGame=3000.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f; // DIAG retain 320
+        constexpr float kReachGame=240.0f,kRetainGame=320.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
         // An owned actor that moves farther than this between two updates was
         // placed (console move, door, script), not walked: its ragdoll would be
         // dragged across the gap, so it is removed and re-added on the new pose
@@ -100,7 +97,6 @@ namespace redux::active_ragdoll {
         std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
         std::atomic<std::uint32_t> driveThread{};
         bool installed{};
-        constexpr bool kDiagNoForce=false; // DIAG
 
         using DriveToPose=void(*)(void*,float,void*,void*);
         using RagdollInWorld=char*(*)(void*,char**);
@@ -164,7 +160,6 @@ namespace redux::active_ragdoll {
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
             return Applied::Forced;
         }
-        std::atomic<std::uint32_t> diagMode{}; // DIAG
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
@@ -172,7 +167,6 @@ namespace redux::active_ragdoll {
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
-                if(kDiagNoForce){nativeCalls.fetch_add(1,std::memory_order_relaxed);break;} // DIAG
                 switch(apply(output,snap)) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
@@ -181,13 +175,6 @@ namespace redux::active_ragdoll {
                 break;
             }
             driveToPose(driver,deltaSeconds,context,output);
-            for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key) { // DIAG
-                auto* master=output?*static_cast<TrackMaster**>(output):nullptr;std::uint32_t m=0xFFFF;
-                if(master&&master->numTracks>static_cast<std::int32_t>(kModeTrack)){const auto& h=reinterpret_cast<TrackHeader*>(master+1)[kModeTrack];
-                    m=(h.numData>0&&h.onFraction>0.0f)?static_cast<std::uint8_t>(data(master,h)[6]):0xFE;}
-                diagMode.store(m|(static_cast<std::uint32_t>(read<std::uint8_t>(key+0x56))<<16)|(static_cast<std::uint32_t>(read<std::uint8_t>(key+0xB8))<<24)|(static_cast<std::uint32_t>(read<std::uint8_t>(key+0xB9))<<28));
-                break;
-            }
         }
         bool knocked(RE::Actor* actor) {
             auto* state=reinterpret_cast<std::byte*>(actor)+kActorState;
@@ -253,30 +240,6 @@ namespace redux::active_ragdoll {
             }
             return addRagdoll(manager,args);
         }
-        // DIAG move-request trace
-        using MoveRequest=void*(*)(RE::Actor*,float,float*,bool);MoveRequest moveRequest{};
-        std::atomic<std::uint32_t> diagMoves{},diagMovesNonZero{};std::atomic<float> diagMoveSum{},diagPosDelta{};
-        thread_local bool diagTraced{};
-        constexpr std::uintptr_t kDiagSites[]{0xDDDB30,0xDDDF98,0xDDDFC2,0xDDE31D,0xDDE349,0xDDE41E,0xDDE4AA,0xDDDCEE};
-        constexpr const char* kDiagSiteNames[]{"navMove","setVelKnock","setVel","setVel1800","zeroVel","setVelKnock2","deactivate","ddacd0"};
-        using Pass=std::uint64_t(*)(void*,void*,void*,void*);std::array<Pass,8> diagOriginal{};
-        std::array<std::atomic<std::uint32_t>,8> diagSiteCount{};std::array<std::atomic<std::uint64_t>,8> diagSiteLast{};
-        template<int I> std::uint64_t diagSite(void* a,void* b,void* c,void* d) noexcept {
-            const auto r=diagOriginal[I](a,b,c,d);
-            if(diagTraced){diagSiteCount[I].fetch_add(1);diagSiteLast[I].store(r);}
-            return r;
-        }
-        void* diagMove(RE::Actor* actor,float dt,float* t,bool mode) noexcept {
-            if(!actor||actor->GetFormID()!=0x0009C8FB)return moveRequest(actor,dt,t,mode);
-            struct Scope{Scope(){diagTraced=true;}~Scope(){diagTraced=false;}} scope;
-            const auto before=actor->GetPosition();
-            const float len=t?std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]):-1.0f;
-            auto* r=moveRequest(actor,dt,t,mode);
-            const auto after=actor->GetPosition();
-            diagMoves.fetch_add(1);if(len>0.001f)diagMovesNonZero.fetch_add(1);
-            diagMoveSum.store(diagMoveSum.load()+len);diagPosDelta.store(diagPosDelta.load()+std::sqrt((after.x-before.x)*(after.x-before.x)+(after.y-before.y)*(after.y-before.y)));
-            return r;
-        }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
         bool callTargets(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
@@ -319,8 +282,6 @@ namespace redux::active_ragdoll {
         }
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
-        [&]<int... I>(std::integer_sequence<int,I...>){((diagOriginal[I]=reinterpret_cast<Pass>(F4SE::GetTrampoline().write_call<5>(base+kDiagSites[I],reinterpret_cast<std::uintptr_t>(&diagSite<I>)))),...);}(std::make_integer_sequence<int,8>{}); // DIAG
-        moveRequest=reinterpret_cast<MoveRequest>(F4SE::GetTrampoline().write_call<5>(base+0xE0DB9A,reinterpret_cast<std::uintptr_t>(&diagMove))); // DIAG
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
         movementRoute=reinterpret_cast<MovementRoute>(F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute)));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
@@ -421,49 +382,6 @@ namespace redux::active_ragdoll {
     void Runtime::update(Services& api,const ni::Frame& frame) {
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         for(auto& entry:_cooldowns)if(entry.form&&(entry.seconds-=delta)<=0)entry={};
-        static float diagTimer=0;diagTimer-=delta;
-        if(diagTimer<=0){diagTimer=0.5f;
-        // DIAG movement trace
-        using Gate=bool(*)(RE::Actor*);using Controller=std::uintptr_t(*)(RE::Actor*);
-        const auto base=REL::Module::get().base();
-        RE::NiPointer<RE::TESObjectREFR> ref;
-        if(auto* form=RE::TESForm::GetFormByID(0x0009C8FB))if(auto* actor=form->As<RE::Actor>();actor&&actor->Get3D()) {
-            const auto a=reinterpret_cast<std::uintptr_t>(actor);
-            const auto process=read<std::uintptr_t>(a+0x300);const auto high=process?read<std::uintptr_t>(process+0x10):0;
-            const auto cc=reinterpret_cast<Controller>(base+0xDC42E0)(actor);
-            const auto body=cc?read<std::uintptr_t>(cc+0x470):0;
-            bool owned=false;for(const auto& slot:_owned)owned|=slot.form==0x0009C8FB;
-            const auto pos=actor->GetPosition();
-            if(cc)spdlog::info("AR diag support: layer={} count={} body={:X} dynamic={} state={} surfVel=({:.2f},{:.2f},{:.2f}) wantState={}",read<std::int32_t>(cc+0x420),read<std::int32_t>(cc+0x388),read<std::uintptr_t>(cc+0x390),
-                read<std::uint8_t>(cc+0x270),read<std::uint8_t>(cc+0x271),read<float>(cc+0x290),read<float>(cc+0x294),read<float>(cc+0x298),read<std::int32_t>(cc+0x304));
-            if(cc)spdlog::info("AR diag cc: flags={:08X} numCollisions={} pushCount={} bumped={:X} bumpedChar={:X} bumpedForce={:.2f} speedPct={:.2f} vel=({:.2f},{:.2f},{:.2f}) state54={}",read<std::uint32_t>(cc+0x300),read<std::uint32_t>(cc+0x434),
-                read<std::uint32_t>(cc+0x350),read<std::uintptr_t>(cc+0x3A0),read<std::uintptr_t>(cc+0x3A8),read<float>(cc+0x398),read<float>(cc+0x34C),read<float>(cc+0x250),read<float>(cc+0x254),read<float>(cc+0x258),
-                reinterpret_cast<int(*)(std::uintptr_t)>(base+0x1726960)(cc+0x2A0));
-            if(cc){const auto world=reinterpret_cast<std::uintptr_t(*)(std::uintptr_t)>(read<std::uintptr_t>(read<std::uintptr_t>(cc)+0x210))(cc);
-                int index=-1;std::uint32_t count=0;
-                if(world){const auto list=read<std::uintptr_t>(world+0xE8);count=read<std::uint32_t>(world+0xF8);
-                    for(std::uint32_t i=0;list&&i<count&&i<512;++i)if(read<std::uintptr_t>(list+8*i)==cc){index=static_cast<int>(i);break;}}
-                spdlog::info("AR diag rigid list: world={:X} count={} ccIndex={}",world,count,index);}
-            spdlog::info("AR diag mode: {:08X} (low16 track16 mode, 0x56 driver mode, B8 powered, B9 rigid)",diagMode.load());
-            {std::string t;for(int i=0;i<8;++i){char b[64];std::snprintf(b,sizeof(b)," %s=%u/%llX",kDiagSiteNames[i],diagSiteCount[i].exchange(0),static_cast<unsigned long long>(diagSiteLast[i].load()&0xFFFFFFFF));t+=b;}
-             spdlog::info("AR diag sites:{}",t);}
-            spdlog::info("AR diag moves: calls={} nonZero={} requested={:.1f} applied={:.1f}",diagMoves.exchange(0),diagMovesNonZero.exchange(0),diagMoveSum.exchange(0.0f),diagPosDelta.exchange(0.0f));
-            spdlog::info("AR diag: owned={} f43C={:08X} gate={} high58E={} high58F={} cc={:X} ccBody={:X} stepGate={} pos=({:.0f},{:.0f},{:.0f})",owned,
-                read<std::uint32_t>(a+0x43C),reinterpret_cast<Gate>(base+0xDCE360)(actor),high?read<std::uint8_t>(high+0x58E):255,
-                high?read<std::uint8_t>(high+0x58F):255,cc,body,body?read<std::uint8_t>(body+0xA8):255,pos.x,pos.y,pos.z);
-            havok::BodySample sample{};
-            const auto ccId=body?read<std::uint32_t>(body+0x10):0x7FFFFFFFu;
-            std::string filters;
-            for(const auto& slot:_owned)if(slot.form==0x0009C8FB)for(std::uint32_t g=0;g<slot.graphCount;++g) {
-                const auto iface=read<std::uintptr_t>(slot.drivers[g]+kDriverInterface);const auto ragdoll=iface?read<std::uintptr_t>(iface+0x18):0;
-                const auto ids=ragdoll?read<std::uintptr_t>(ragdoll+0x20):0;const auto n=ragdoll?read<std::uint32_t>(ragdoll+0x28):0;
-                for(std::uint32_t i=0;ids&&i<n&&i<20;++i){const auto id=read<std::uint32_t>(ids+4*i);char t[48];
-                    if(api.read(id,sample))std::snprintf(t,sizeof(t)," %u:%08X/%08X/%d",id,sample.filter,sample.flags,sample.island);else std::snprintf(t,sizeof(t)," %u:?",id);filters+=t;}
-            }
-            const bool ccRead=ccId!=0x7FFFFFFFu&&api.read(ccId,sample);
-            spdlog::info("AR diag filters: ccBody={} ccFilter={:08X} ccFlags={:08X} ragdoll={}",ccId,ccRead?sample.filter:0,ccRead?sample.flags:0,filters);
-        }
-        }
         if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld){clear(frame.worldReady&&frame.world==_world);return;}
         // Menus freeze graph updates; owned actors are held, not released.
         if(frame.menuBlocked||!frame.hmdValid)return;
@@ -494,7 +412,7 @@ namespace redux::active_ragdoll {
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
             const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
-            if(owned||calls)spdlog::info("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
+            if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
