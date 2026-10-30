@@ -226,6 +226,8 @@ namespace redux::active_ragdoll {
             }
             map.skeleton=skeleton;map.count=count;return &map;
         }
+        std::atomic<std::uint32_t> diagOwned{},diagMapped{},diagNoMap{};std::atomic<float> diagBefore{},diagAfter{}; // DIAG
+        float diagAngle(const Quat& a,const Quat& b){float d=std::fabs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w);if(d>1)d=1;return 2*std::acos(d)*57.29578f;} // DIAG
         void mapBack(void* driver,void* context,float weight,void* output) noexcept {
             const auto key=reinterpret_cast<std::uintptr_t>(driver);bool owned=false;
             for(std::size_t slot=0;key&&!owned&&slot<kDriverSlots;++slot)owned=ownedDrivers[slot].load(std::memory_order_acquire)==key;
@@ -235,6 +237,7 @@ namespace redux::active_ragdoll {
                 const auto& header=reinterpret_cast<TrackHeader*>(master+1)[kPoseTrack];
                 if(usable(*master,header,kPoseBoneBytes)&&header.elementSize==kPoseBoneBytes&&(map=handMap(key,header.numData)))pose=data(master,header);
             }
+            if(owned)diagOwned.fetch_add(1);if(owned&&!pose)diagNoMap.fetch_add(1);if(pose)diagMapped.fetch_add(1); // DIAG
             if(!pose){postPhysics(driver,context,weight,output);return;}
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
             for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
@@ -242,11 +245,12 @@ namespace redux::active_ragdoll {
             postPhysics(driver,context,weight,output);
             for(std::size_t h=0;h<2;++h) {
                 auto* rotation=pose+map->hands[h]*kPoseBoneBytes+kPoseRotation;Quat after{};std::memcpy(&after,rotation,sizeof(after));
+                if(h==0)diagBefore.store(diagAngle(before[0],after)); // DIAG
                 const Quat inverse{-after.x,-after.y,-after.z,after.w};const auto delta=multiply(inverse,before[h]);
                 const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
                 if(length<1e-6f)continue; // a half turn of pure swing: no twist to restore
                 const auto restored=multiply(after,Quat{delta.x/length,0.0f,0.0f,delta.w/length});
-                std::memcpy(rotation,&restored,sizeof(restored));
+                std::memcpy(rotation,&restored,sizeof(restored));if(h==0)diagAfter.store(diagAngle(before[0],restored)); // DIAG
             }
             for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
@@ -488,6 +492,7 @@ namespace redux::active_ragdoll {
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
             const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
+            spdlog::info("AR diag mapBack: owned={} mapped={} noMap={} rightHandBefore={:.0f} after={:.0f}",diagOwned.exchange(0),diagMapped.exchange(0),diagNoMap.exchange(0),diagBefore.load(),diagAfter.load()); // DIAG
             if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
