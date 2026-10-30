@@ -199,9 +199,48 @@ namespace redux::decals {
         // vertex normal (the record's UBYTE4 normal, bind space) by the
         // developer INI's fFaceWoundLift, which hides expression movement up
         // to that distance.
-        // A static copy of one dynamic part, holding one reference; null when
-        // the part is not a usable face part.
-        RE::NiPointer<RE::NiAVObject> staticCopy(void* part) {
+        // Which face triangles a wound covers. The decal builder (14071F0D0,
+        // 140721790, 140721230) keeps every whole triangle that faces the
+        // projection and overlaps the texture square, at any depth: it computes
+        // each vertex's depth and never tests it, and its only angle limit is
+        // one vertex normal within ~87 degrees of the projection (|n.d| > 0.05).
+        // On a face that paints the nostril, the fold beside the nose and the
+        // lip behind a nose hit, stretched by 1/cos of their angle. A face copy
+        // therefore keeps only the triangles within `depth` of the wound's skin
+        // along the projection that face it within the angle whose cosine is
+        // `cosine`; the rest become degenerate (one index three times: no area,
+        // so the builder's facing test drops them), which keeps the part's
+        // segment ranges valid. Without a known skin depth only the angle holds.
+        struct Cover {RE::NiPoint3 into{},surface{};bool depthKnown{};float depth{},cosine{};};
+        // Marks the triangles a wound does not cover (see Cover) on the part as
+        // posed now; false when it covers none.
+        bool selectCovered(void* part,std::uintptr_t* blocks,std::uint16_t vertices,const Cover& cover,std::vector<std::uint16_t>& indices) {
+            thread_local std::vector<float> posed;
+            posed.resize(static_cast<std::size_t>(vertices)*4);
+            engine.skinOnCpu(part,posed.data(),nullptr,*engine.frame,blocks);
+            const auto& origin=at<RE::NiPoint3>(part,kWorld+0x30);
+            const auto point=[&](std::uint16_t i){return RE::NiPoint3{posed[i*4]+origin.x,posed[i*4+1]+origin.y,posed[i*4+2]+origin.z};};
+            const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
+            const auto inBand=[&](const RE::NiPoint3& p){return !cover.depthKnown||std::abs(dot(minus(p,cover.surface),cover.into))<=cover.depth;};
+            bool any=false;
+            for(std::size_t t=0;t+2<indices.size();t+=3) {
+                const auto i0=indices[t],i1=indices[t+1],i2=indices[t+2];
+                bool covered=i0<vertices&&i1<vertices&&i2<vertices;
+                if(covered) {
+                    const auto p0=point(i0),p1=point(i1),p2=point(i2);
+                    // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
+                    const auto n=cross(minus(p1,p0),minus(p2,p0));
+                    const float area=std::sqrt(dot(n,n));
+                    covered=std::isfinite(area)&&area>0.0f&&-dot(n,cover.into)>=cover.cosine*area&&inBand(p0)&&inBand(p1)&&inBand(p2);
+                }
+                if(covered)any=true;else indices[t+1]=indices[t+2]=indices[t];
+            }
+            return any;
+        }
+        // A static copy of one dynamic part carrying the triangles the wound
+        // covers, holding one reference; null when the part is not a usable
+        // face part or the wound covers none of it.
+        RE::NiPointer<RE::NiAVObject> staticCopy(void* part,const Cover& cover) {
             const auto desc=engine.vertexDesc(part);
             const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=at<std::uint32_t>(part,kTriangles);
             void* renderer=at<void*>(part,kRendererData);
@@ -215,7 +254,9 @@ namespace redux::decals {
             const auto* indices=reinterpret_cast<const std::uint16_t*>(blocks[0]==0?blocks[6]:static_cast<std::uint32_t>(blocks[4])+blocks[5]);
             const auto copyDesc=staticDesc(desc);
             void* rendererData{};
-            if(records&&indices) {
+            std::vector<std::uint16_t> covered;
+            if(records&&indices)covered.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
+            if(records&&indices&&selectCovered(part,blocks,vertices,cover,covered)) {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
                 const float lift=configuration().faceWoundLift();
                 const bool normals=(desc&kHasNormal)!=0&&lift>0.0f;
@@ -236,7 +277,7 @@ namespace redux::decals {
                 engine.unlock(part);
                 std::uint32_t bytes=static_cast<std::uint32_t>(copy.size());
                 if(void* buffer=positions?engine.vertexBuffer(engine.renderer,&bytes,copy.data(),0,copyDesc):nullptr) {
-                    rendererData=engine.rendererData(engine.renderer,buffer,copyDesc,indices,triangles*3);
+                    rendererData=engine.rendererData(engine.renderer,buffer,copyDesc,covered.data(),triangles*3);
                     engine.releaseVertexBuffer(engine.renderer,buffer);
                 }
             }
@@ -549,8 +590,26 @@ namespace redux::decals {
                 // Face parts the decal cube (side p.length) can reach.
                 std::vector<void*> parts;findFaceParts(p.skin,p.position,p.length*0.87f,parts,0);
                 RE::NiPointer<RE::NiAVObject> head{parts.empty()?nullptr:static_cast<RE::NiAVObject*>(findHead(p.skin,0))};
+                Cover cover{};
+                if(!head||!unit(p.into,cover.into))return true;
+                cover.depth=configuration().faceWoundDepth();
+                cover.cosine=std::cos(configuration().faceWoundAngle()*0.017453292f);
+                if(p.onSurface){cover.surface=p.position;cover.depthKnown=true;}
+                else {
+                    // The skin under the wound's centre: where its projection line
+                    // first meets a face part. A placement off a collision contact
+                    // sits up to ~16 units before the skin (Blood.cpp skinPlacement).
+                    constexpr float kBefore=12.0f,kSearch=32.0f;
+                    const RE::NiPoint3 start{p.position.x-cover.into.x*kBefore,p.position.y-cover.into.y*kBefore,p.position.z-cover.into.z*kBefore};
+                    Crossing centre{};
+                    for(void* part:parts)crossMesh(part,start,cover.into,kSearch,0.0f,centre);
+                    if(centre.found) {
+                        cover.surface={start.x+cover.into.x*centre.entry,start.y+cover.into.y*centre.entry,start.z+cover.into.z*centre.entry};
+                        cover.depthKnown=true;
+                    }
+                }
                 for(void* part:parts) {
-                    auto copy=head?staticCopy(part):RE::NiPointer<RE::NiAVObject>{};
+                    auto copy=staticCopy(part,cover);
                     if(!copy)continue;
                     // The decal keeps its frame relative to its geometry's world
                     // transform (14071EA10) and is built frames later, with that

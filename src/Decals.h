@@ -28,6 +28,9 @@ namespace redux::decals {
         std::uint8_t parallaxPasses{};
         // Skinned decal on this subtree when set; world decal otherwise.
         RE::NiAVObject* skin{};
+        // Skinned: `position` lies on the skin (a bullet's crossing), rather
+        // than off a collision contact.
+        bool onSurface{};
         std::uint32_t bodyParts{}; // skinned: bit (limb + 1) per hit limb
         RE::TESObjectCELL* cell{};
     };
