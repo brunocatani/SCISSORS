@@ -501,13 +501,17 @@ namespace redux::active_ragdoll {
         const auto& handles=processes->highActorHandles;const auto total=(std::min)(handles.size(),256u);
         for(decltype(handles.size()) i=0;i<total;++i) {
             auto actor=handles[i].get();
-            if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D()||!human(actor.get()))continue;
+            if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
+            ++_scan.seen;
+            if(!human(actor.get())){++_scan.notHuman;continue;}
             const auto form=actor->GetFormID();bool owned=false,blocked=false;
             for(const auto& slot:_owned)owned|=slot.form==form&&slot.handle==handles[i];
             for(const auto& entry:_cooldowns)blocked|=entry.form==form;
-            if(blocked||knocked(actor.get()))continue;
+            if(blocked){++_scan.blocked;continue;}
+            if(knocked(actor.get())){++_scan.knocked;continue;}
             const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition),reach=owned?kRetainGame:kReachGame;
-            if(!std::isfinite(distance)||distance>reach*reach)continue;
+            if(std::isfinite(distance)&&(_scan.nearest<0||distance<_scan.nearest)){_scan.nearest=distance;_scan.nearestForm=form;}
+            if(!std::isfinite(distance)||distance>reach*reach){++_scan.outOfReach;continue;}
             std::size_t insert=0;while(insert<count&&candidates[insert].distance<=distance)++insert;
             if(insert>=limit)continue;
             if(count<limit)++count;
@@ -555,6 +559,11 @@ namespace redux::active_ragdoll {
         }
         _discovery-=delta;
         if(_discovery<=0){discover(frame);_discovery=kDiscoverySeconds;}
+        if((_scanReport-=delta)<=0) {
+            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} nearest={:08X} at {:.0f} units",
+                _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f);
+            _scan={};_scanReport=5.0f;
+        }
         _logInterval-=delta;
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
