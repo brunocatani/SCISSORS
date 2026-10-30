@@ -177,7 +177,8 @@ namespace redux::native_melee {
         const bool melee=type==Type::kHandToHand||type==Type::kOneHandSword||type==Type::kOneHandDagger||type==Type::kOneHandAxe||
             type==Type::kOneHandMace||type==Type::kTwoHandSword||type==Type::kTwoHandAxe;
         if(melee&&weapon->weaponData.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
-        return blade::family(weaponForm)!=blade::Family::None?Owner::Blade:Owner::Body;
+        if(blade::family(weaponForm)!=blade::Family::None)return Owner::Blade;
+        return melee?Owner::Body:Owner::Bash;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}
     bool submitted(std::uint32_t target,const RE::NiPoint3& location,Submitted& result) noexcept {

@@ -15,7 +15,7 @@ namespace redux {
     public:
         enum class Striker { Weapon, Hand };
     private:
-        enum class Surface { None, Blade, Body };
+        enum class Surface { None, Blade, Body, Bash };
         struct Contact {
             ni::BodyIdentity body{};
             std::uintptr_t world{};
@@ -27,6 +27,7 @@ namespace redux {
             blade::Stroke stroke{};
             bool rejected{}; // Recorded only for telemetry; never strikes.
             telemetry::Outcome reason{};
+            float strikerSpeed{}; // m/s: the striker's mean tracked speed when the contact arrived.
         };
         struct Pending {
             RE::ActorHandle actor{};
@@ -64,6 +65,11 @@ namespace redux {
         RE::NiTransform _sourceInWeapon{},_previousRequest{},_request{};
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
+        // The striker's tracked speed over the last kStrikerSpeedFrames frames
+        // (locomotion removed); its mean gates every stroke.
+        std::array<float,physical_melee::kStrikerSpeedFrames> _speeds{};
+        std::size_t _speedCount{},_speedNext{};
+        float _strikerSpeed{};
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
         std::uint64_t _lastReport{};
         [[nodiscard]] const char* label() const {return _striker==Striker::Weapon?"slot":"hand";}

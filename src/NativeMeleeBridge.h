@@ -8,8 +8,9 @@ namespace redux::native_melee {
     // How a player weapon form strikes physically. Native keeps the game's
     // own hits: automatic melee (continuous damage) and thrown weapons.
     // Blade: knife/sword families with a profiled blade surface. Body: every
-    // other weapon, a gun as a bash, and no weapon (form 0) as unarmed.
-    enum class Owner { Native, Blade, Body };
+    // other melee weapon, and no weapon (form 0) as unarmed. Bash: a gun (or
+    // any other non-melee weapon) struck with its whole body as a bash.
+    enum class Owner { Native, Blade, Body, Bash };
     Owner classify(std::uint32_t weaponForm); // Game thread.
     struct Strike {
         RE::Actor* target{}; // Borrowed for this synchronous call only.

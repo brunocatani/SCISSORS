@@ -35,6 +35,7 @@ namespace redux {
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;
         _contactCount=_pendingCount=0;_episodes.clear();
+        _speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;
         _hitMarkers={};_nextHitMarker=0;
     }
     PhysicalMelee::Surface PhysicalMelee::resolveSurface(Services& api,const ni::WeaponFrame& frame) {
@@ -42,7 +43,7 @@ namespace redux {
         if(_generation!=frame.generation||_form!=frame.form) {
             _generation=frame.generation;_form=frame.form;_source=ni::kInvalidBody;
             const auto owner=native_melee::classify(frame.form);
-            _surface=owner==native_melee::Owner::Native?Surface::None:Surface::Body;
+            _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
             if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
@@ -63,7 +64,7 @@ namespace redux {
                 if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
             }
             spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={}",_index,frame.form,_generation,
-                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":"native",_source);
+                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source);
         }
         if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
@@ -83,6 +84,15 @@ namespace redux {
         // manifold. HMD translation is removed so locomotion alone is not a swing.
         _previousValid=sampleValid;
         _armed=sampleValid&&history&&physics_math::translationDeltaGameUnits(_previousRequest,_request)<=recoveryDistance;
+        // PLANCK's hand-speed floor: the striker's own mean speed over the
+        // last frames, HMD translation (locomotion) removed.
+        if(!_armed){_speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;return;}
+        const RE::NiPoint3 moved{_request.translate.x-_previousRequest.translate.x-_hmdDelta.x,
+            _request.translate.y-_previousRequest.translate.y-_hmdDelta.y,_request.translate.z-_previousRequest.translate.z-_hmdDelta.z};
+        _speeds[_speedNext]=std::sqrt(blade::dot(moved,moved))/_delta/_gamePerMeter;
+        _speedNext=(_speedNext+1)%_speeds.size();_speedCount=(std::min)(_speedCount+1,_speeds.size());
+        float total{};for(std::size_t i=0;i<_speedCount;++i)total+=_speeds[i];
+        _strikerSpeed=_speedCount==_speeds.size()?total/static_cast<float>(_speedCount):0.0f;
     }
     void PhysicalMelee::emit(std::uint64_t frameIndex,const Contact& contact,telemetry::Outcome outcome,std::uint32_t actor,const char* bone) const {
         if(!telemetry::active())return;
@@ -110,7 +120,7 @@ namespace redux {
         RE::NiPoint3 unit{};
         const float closing=blade::normalized(normal,unit)?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
         const auto stroke=bladeWorld&&bladePoint?blade::stroke(math::worldVectorToLocal(*bladeWorld,velocity),*bladePoint,_maximum.y):blade::Stroke::Unknown;
-        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason};
+        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed};
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
         if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
         _queueBusy.clear(std::memory_order_release);
@@ -160,7 +170,8 @@ namespace redux {
     void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
         // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
-        const float minimumClosing=_striker==Striker::Hand?physical_melee::kMinimumHandClosingSpeedMeters:physical_melee::kMinimumClosingSpeedMeters;
+        using physical_melee::Kind;
+        const auto kind=_striker==Striker::Hand?Kind::Hand:_surface==Surface::Bash?Kind::Bash:Kind::Melee;
         using Outcome=telemetry::Outcome;
         for(std::size_t i=0;i<count;++i) {
             const auto& contact=_contacts[i];
@@ -193,9 +204,9 @@ namespace redux {
                 _weaponClashes.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
             }
             if(!std::isfinite(contact.closing)){emit(frameIndex,contact,Outcome::NoNormal,actor->GetFormID(),bone);continue;}
-            const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,minimumClosing});
+            const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,kind,contact.strikerSpeed});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
-            if(!_episodes.visit(actor->GetFormID(),frameIndex,qualified)) {
+            if(!_episodes.visit(actor->GetFormID(),contact.time,qualified)) {
                 emit(frameIndex,contact,qualified?Outcome::Latched:Outcome::Slow,actor->GetFormID(),bone);continue;
             }
             if(_pendingCount==_pending.size()) {
@@ -205,7 +216,8 @@ namespace redux {
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                 math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.closing,contact.body.body,contact.layer,
-                contact.surface,contact.stroke,physical_melee::damageScale(contact.closing)};
+                contact.surface,contact.stroke,physical_melee::damageScale(contact.closing)*
+                (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f)};
         }
     }
     void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity) {

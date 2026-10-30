@@ -3,11 +3,12 @@
 #include <limits>
 int main() {
     using namespace redux::physical_melee;
-    const Admission actual{true,true,true,true,2.0f,20};
+    const Admission actual{true,true,true,true,2.0f,20,Kind::Melee,2.0f};
     assert(accepts(actual));
     auto near=actual;near.contact=false;near.closingSpeedMeters=20;assert(!accepts(near));
     auto hilt=actual;hilt.strikingSurface=false;assert(!accepts(hilt));
-    auto push=actual;push.minimumClosingSpeedMeters=kMinimumHandClosingSpeedMeters;push.closingSpeedMeters=1.0f;assert(!accepts(push));
+    auto push=actual;push.kind=Kind::Hand;push.closingSpeedMeters=1.0f;assert(!accepts(push));
+    auto carried=actual;carried.strikerSpeedMeters=0.2f;assert(!accepts(carried)); // Walking or turning a still weapon into someone.
     auto resting=actual;resting.closingSpeedMeters=0;assert(!accepts(resting));
     auto withdrawing=actual;withdrawing.closingSpeedMeters=-3.0f;assert(!accepts(withdrawing));
     auto stale=actual;stale.ageMs=kMaximumContactAgeMs+1;assert(!accepts(stale));
@@ -17,16 +18,15 @@ int main() {
     assert(damageScale(std::numeric_limits<float>::quiet_NaN())==0&&damageScale(-1.0f)==0);
     assert(damageScale(kFullDamageClosingSpeedMeters)==1.0f);
     assert(damageScale(100.0f)==kMaximumDamageScale);
+    // One strike per contact with an actor, judged only as it begins.
     ContactEpisodes episodes;
-    assert(episodes.visit(100,1,true));
-    assert(!episodes.visit(100,1,true)); // Same actor, another limb/manifold.
-    assert(!episodes.visit(100,2,true));assert(!episodes.visit(100,3,true));
-    assert(episodes.visit(200,3,true)); // A distinct actor actually contacted.
-    assert(!episodes.visit(100,4,false));assert(!episodes.visit(100,5,true));
-    assert(episodes.visit(100,8,true)); // Separation, then a new contact.
-    episodes.clear();assert(!episodes.visit(100,9,false));
-    assert(episodes.visit(100,9,true)); // Slow first point must not consume a real stroke.
-    assert(!episodes.visit(100,9,true));
+    assert(episodes.visit(100,1000,true));
+    assert(!episodes.visit(100,1010,true)); // Same contact, another limb or manifold.
+    assert(episodes.visit(200,1010,true)); // A distinct actor actually contacted.
+    assert(!episodes.visit(300,2000,false));assert(!episodes.visit(300,2000+kImpactWindowMs+50,true)); // Touched, then pushed harder.
+    assert(episodes.visit(100,1010+kSeparationMs+1,true)); // Separation, then a new contact.
+    episodes.clear();assert(!episodes.visit(100,5000,false));
+    assert(episodes.visit(100,5010,true)); // A slow first point inside the window must not consume a real stroke.
     assert(suppressesNative(true,true,true,false));
     assert(!suppressesNative(false,true,true,false));
     assert(!suppressesNative(true,false,true,false)); // NPC attacks.
