@@ -1,4 +1,5 @@
 #include "ActiveRagdoll.h"
+#include "Decals.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
@@ -349,6 +350,22 @@ namespace redux::active_ragdoll {
             }
             return addRagdoll(manager,args);
         }
+        // The hand nodes of the actor's 3D, found by name with a bounded
+        // breadth-first walk (decal nodes skipped).
+        std::array<std::uintptr_t,2> handNodesOf(RE::NiAVObject* root) {
+            std::array<std::uintptr_t,2> hands{};if(!root)return hands;
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
+            for(std::size_t cursor=0;cursor<count&&(!hands[0]||!hands[1]);++cursor) {
+                auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str())for(std::size_t h=0;h<2;++h)if(!hands[h]&&_stricmp(name,kHandBones[h])==0)hands[h]=reinterpret_cast<std::uintptr_t>(node);
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
+                }
+            }
+            return hands;
+        }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
         bool callTargets(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
@@ -456,8 +473,7 @@ namespace redux::active_ragdoll {
         }
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,actor->GetPosition()};
-        std::array<std::uintptr_t,2> hands{};
-        if(auto* root=actor->Get3D())for(std::size_t h=0;h<2;++h)hands[h]=reinterpret_cast<std::uintptr_t>(root->GetObjectByName(RE::BSFixedString(kHandBones[h])));
+        const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
         spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} driverRemovesWhenIdle={} handNodes={}",
             slot->form,graphs.count,needsWorld,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
