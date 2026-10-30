@@ -22,6 +22,10 @@ namespace redux {
         bool reload();
         config::Status snapshot(config::Snapshot* result) const noexcept;
         config::Status setValue(config::Setting id, std::uint32_t value, std::string& error);
+        // Developer INI fFaceWoundLift: how far face-wound copies stand off the
+        // skin (game units), tuned by hand; read without locking on any thread.
+        float faceWoundLift() const noexcept {return _faceWoundLift.load(std::memory_order_relaxed);}
+        static constexpr float kDefaultFaceWoundLift = 0.75f;
     private:
         class Watcher;
         bool loadLocked();
@@ -30,6 +34,7 @@ namespace redux {
         std::filesystem::path _directory;
         std::string _loadError; // Guarded by _mutex; suppress repeated failed reads.
         std::atomic<std::uint64_t> _published{}; // revision in high 32 bits
+        std::atomic<float> _faceWoundLift{kDefaultFaceWoundLift};
         std::unique_ptr<Watcher> _watcher; // destroyed/joined before other state
     };
     Configuration& configuration();

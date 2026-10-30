@@ -4,6 +4,8 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <fstream>
 #include <optional>
 #include <stdexcept>
@@ -74,6 +76,19 @@ namespace redux {
                 }
             });
             return bits;
+        }
+        // A number key outside the switch table (developer tuning), clamped to
+        // its range; the default when absent.
+        float number(const Document& document,std::string_view key,float fallback,float low,float high) {
+            float result=fallback;
+            lines(document.text,[&](std::size_t,std::string_view line) {
+                const auto item=entry(line);if(!item||!equal(item->key,key))return;
+                float value{};const auto end=item->value.data()+item->value.size();
+                const auto parsed=std::from_chars(item->value.data(),end,value);
+                if(parsed.ec!=std::errc{}||parsed.ptr!=end||!std::isfinite(value))throw std::runtime_error(std::string("Invalid number: ")+std::string(key));
+                result=std::clamp(value,low,high);
+            });
+            return result;
         }
         void write(const std::filesystem::path& path,const std::string& text) {
             // Preserve all unrelated bytes from the latest file. Replace only
@@ -193,8 +208,9 @@ namespace redux {
         }catch(const std::exception& error){spdlog::error("Redux configuration initialization failed: {}",error.what());return false;}
     }
     bool Configuration::loadLocked() {
-        const auto bits=parse(read(path(config::Group::Consumer)),config::Group::Consumer)|
-            parse(read(path(config::Group::Developer)),config::Group::Developer);
+        const auto developer=read(path(config::Group::Developer));
+        const auto bits=parse(read(path(config::Group::Consumer)),config::Group::Consumer)|parse(developer,config::Group::Developer);
+        _faceWoundLift.store(number(developer,"fFaceWoundLift",kDefaultFaceWoundLift,0.0f,4.0f),std::memory_order_relaxed);
         const auto old=_published.load(std::memory_order_relaxed);
         if(old&&static_cast<std::uint32_t>(old)==bits)return true;
         auto revision=static_cast<std::uint32_t>(old>>32)+1;if(!revision)revision=1;

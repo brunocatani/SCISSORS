@@ -1,4 +1,5 @@
 #include "Decals.h"
+#include "Configuration.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -132,7 +133,7 @@ namespace redux::decals {
         // Geometry fields (BSGeometry/BSTriShape, VR).
         constexpr std::size_t kWorld=0x70,kWorldBound=0xB0,kAlpha=0x170,kShader=0x178,kSkin=0x180,kRendererData=0x188,
             kDesc=0x190,kTriangles=0x1A0,kVertices=0x1A4;
-        constexpr std::uint64_t kHasPosition=1ull<<44,kEyeData=1ull<<52;
+        constexpr std::uint64_t kHasPosition=1ull<<44,kHasNormal=1ull<<47,kEyeData=1ull<<52;
         using HeapInit=void(*)(void*,void*);using Allocate=void*(*)(void*,std::size_t,std::uint32_t,bool);
         using VertexDesc=std::uint64_t(*)(void*);
         using ReadBack=std::uintptr_t*(*)(void*,void*,bool);using ReleaseReadBack=void(*)(void*,std::uintptr_t*);
@@ -174,6 +175,30 @@ namespace redux::decals {
             }
             return result;
         }
+        // Half floats: the dynamic block's positions (141C43C80 writes half4).
+        float fromHalf(std::uint16_t h) {
+            const std::uint32_t sign=(h&0x8000u)<<16,exponent=(h>>10)&0x1Fu,mantissa=h&0x3FFu;
+            if(exponent==0)return (sign?-1.0f:1.0f)*static_cast<float>(mantissa)*(1.0f/16777216.0f);
+            const std::uint32_t bits=exponent==31?sign|0x7F800000u|(mantissa<<13):sign|((exponent+112)<<23)|(mantissa<<13);
+            float value{};std::memcpy(&value,&bits,4);return value;
+        }
+        std::uint16_t toHalf(float value) {
+            std::uint32_t bits{};std::memcpy(&bits,&value,4);
+            const std::uint16_t sign=static_cast<std::uint16_t>((bits>>16)&0x8000u);
+            const int exponent=static_cast<int>((bits>>23)&0xFFu)-112;
+            if(exponent<=0)return sign;
+            if(exponent>=31)return static_cast<std::uint16_t>(sign|0x7C00u);
+            const std::uint32_t rounded=(bits&0x7FFFFFu)+0x1000u; // round to nearest
+            if(rounded&0x800000u)return exponent+1>=31?static_cast<std::uint16_t>(sign|0x7C00u):static_cast<std::uint16_t>(sign|((exponent+1)<<10));
+            return static_cast<std::uint16_t>(sign|(exponent<<10)|(rounded>>13));
+        }
+        // A face wound is built on a copy of the face as it is at the hit, but
+        // the live face keeps animating (snarls, speech): where the skin moves
+        // (nose, lips, cheeks) the decal's triangles would sink under it and
+        // show in pieces. The copy therefore stands off the skin along each
+        // vertex normal (the record's UBYTE4 normal, bind space) by the
+        // developer INI's fFaceWoundLift, which hides expression movement up
+        // to that distance.
         // A static copy of one dynamic part, holding one reference; null when
         // the part is not a usable face part.
         RE::NiPointer<RE::NiAVObject> staticCopy(void* part) {
@@ -192,11 +217,20 @@ namespace redux::decals {
             void* rendererData{};
             if(records&&indices) {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
+                const float lift=configuration().faceWoundLift();
+                const bool normals=(desc&kHasNormal)!=0&&lift>0.0f;
+                const std::uint32_t normalOffset=static_cast<std::uint32_t>((desc>>16)&0xF)*4;
                 const auto* positions=engine.lock(part);
                 if(positions) {
                     for(std::size_t i=0;i<vertices;++i) {
                         std::memcpy(copy.data()+i*copyStride,positions+i*dynamicStride,8);
                         std::memcpy(copy.data()+i*copyStride+8,records+i*stride,stride);
+                        if(normals) {
+                            auto* half=reinterpret_cast<std::uint16_t*>(copy.data()+i*copyStride);
+                            const auto* normal=reinterpret_cast<const std::uint8_t*>(records+i*stride+normalOffset);
+                            for(int axis=0;axis<3;++axis)
+                                half[axis]=toHalf(fromHalf(half[axis])+(static_cast<float>(normal[axis])*(2.0f/255.0f)-1.0f)*lift);
+                        }
                     }
                 }
                 engine.unlock(part);
