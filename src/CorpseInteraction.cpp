@@ -36,9 +36,9 @@ namespace redux::corpse_interaction {
                 const bool inside=readable&&limb.identity.ownerNode&&
                     corpse_equipment::nodeContainsNode(api,root,reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode),64);
                 const bool live=!query.farSelection&&readable&&dynamic(limb)&&(limb.filter&0x7F)==8&&inside;
-                static std::uint64_t lastTrace{};
-                if(const auto now=GetTickCount64();now-lastTrace>=500) {
-                    lastTrace=now;
+                static std::uint64_t lastTrace[2]{};
+                if(const auto now=GetTickCount64();now-lastTrace[query.farSelection?1:0]>=(query.farSelection?2000u:250u)) {
+                    lastTrace[query.farSelection?1:0]=now;
                     spdlog::info("LIVE_GRAB classify: actor={:08X} body={} far={} owned={} readable={} layer={} flags={:08X} motionProps={:X} inside={} -> {}",
                         reference->GetFormID(),query.body,query.farSelection,owned,readable,limb.filter&0x7F,limb.flags,limb.motionProperties,inside,live?"live-limb":"blocked");
                 }
