@@ -106,6 +106,9 @@ int main()
     requested = physical;
     requested.translate.y -= 1;
     ok &= check(near(guide(blade, entry, target, requested, knifeDepth).weaponWorld.translate, requested.translate), "partial withdrawal slides freely");
+    requested.translate.y -= 7;
+    ok &= check(near(guide(blade, entry, target, requested, knifeDepth).weaponWorld.translate, requested.translate),
+        "full withdrawal follows the hand past the release clearance");
     ok &= check(!withdrawn(-3, 1) && !withdrawn(1, -3), "release requires both intent and physical tip to clear the entry");
     ok &= check(withdrawn(-3, -2), "withdrawal restores collision only after clearance");
 

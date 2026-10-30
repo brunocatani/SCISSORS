@@ -295,7 +295,11 @@ namespace redux::blade
         const auto requestedTip = math::localPointToWorld(requestedWeapon, blade.tipLocal);
         result.requestedDepth = dot(difference(requestedTip, entryTip), axis);
         if (!std::isfinite(result.requestedDepth)) return result;
-        const float depth = std::clamp(result.requestedDepth, -kWithdrawalClearanceGame - 1.0f, maximumDepthGame);
+        // Outward the hand leads as far as the slider's own limit, so the drive
+        // pulls the blade out with the hand's full lead and the release
+        // clearance is crossed at once, never crept toward.
+        const float withdrawal = (std::max)(maximumDepthGame, kWithdrawalClearanceGame + 1.0f);
+        const float depth = std::clamp(result.requestedDepth, -withdrawal, maximumDepthGame);
         result.weaponWorld.translate.x += axis.x * depth;
         result.weaponWorld.translate.y += axis.y * depth;
         result.weaponWorld.translate.z += axis.z * depth;

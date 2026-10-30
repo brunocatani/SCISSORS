@@ -231,7 +231,9 @@ namespace redux {
         // in or out, as the slider's axial friction for the next step.
         if(timed) {
             const float rate=(reached-_reached)/delta/perMeter;
-            const float friction=std::isfinite(rate)?(rate>=0?_resistance.in:_resistance.out)*std::abs(rate):0.0f;
+            // Only flesh resists: once the tip is back out of the entry, the
+            // blade slides free until it clears and releases.
+            const float friction=std::isfinite(rate)&&reached>0?(rate>=0?_resistance.in:_resistance.out)*std::abs(rate):0.0f;
             if(std::abs(friction-_friction)>1.0f) {
                 havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
                 if(guard.active()&&api.havok.constraints.setPrismaticFriction(guard,_slider,friction))_friction=friction;
