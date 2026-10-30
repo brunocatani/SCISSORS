@@ -43,7 +43,7 @@ namespace redux::active_ragdoll {
         float _discovery{},_logInterval{};
         void acquire(const ni::Frame&,RE::Actor*,RE::ActorHandle);
         void release(Owned&,bool removeNative,const char* reason);
-        void discover(Services&,const ni::Frame&);
+        void discover(const ni::Frame&);
         void block(std::uint32_t form);
     };
 }

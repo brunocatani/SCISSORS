@@ -486,7 +486,7 @@ namespace redux::active_ragdoll {
         spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} driverRemovesWhenIdle={} handNodes={}",
             slot->form,graphs.count,needsWorld,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
     }
-    void Runtime::discover(Services& api,const ni::Frame& frame) {
+    void Runtime::discover(const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
         std::array<Candidate,kActorCapacity> candidates{};std::size_t count=0;
         constexpr std::size_t limit=kActorCapacity;
@@ -546,7 +546,7 @@ namespace redux::active_ragdoll {
             if(distanceSquared(position,frame.hmdPosition)>kRetainGame*kRetainGame)release(slot,true,"out of range");
         }
         _discovery-=delta;
-        if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
+        if(_discovery<=0){discover(frame);_discovery=kDiscoverySeconds;}
         _logInterval-=delta;
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
