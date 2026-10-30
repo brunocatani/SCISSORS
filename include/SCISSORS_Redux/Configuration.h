@@ -24,6 +24,7 @@ namespace scissors::configuration {
         ActiveRagdoll = 10,
         Profile = 11,
         HeldNpcActionPoints = 12,
+        PassiveNpcs = 13,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -61,6 +62,8 @@ namespace scissors::configuration {
             "Logs once per second how long each SCISSORS Redux system took per frame, with the number of active ragdolls and NPC collision limbs. No gameplay effect. Applies live."},
         Metadata{Setting::HeldNpcActionPoints, Group::Consumer, "bHeldNpcCostsActionPoints", true,
             "Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live."},
+        Metadata{Setting::PassiveNpcs, Group::Developer, "bDebugPassiveNpcs", false,
+            "Testing on NPCs: no NPC notices you, starts a fight or attacks, even when you hit them. Turns the game's AI detection and combat AI off (the console's tdetect and tcai) and stops any combat that still starts. They keep walking and doing their routines. Off turns detection and combat AI back on. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

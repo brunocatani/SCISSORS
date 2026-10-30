@@ -6,6 +6,7 @@
 #include "PhysicalMelee.h"
 #include "NativeMeleeBridge.h"
 #include "TestTargets.h"
+#include "PassiveNpcs.h"
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
@@ -56,6 +57,7 @@ namespace redux {
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
             test_targets::enable(_services.settings.invincibleNpcs);
+            passive_npcs::update(_services.settings.passiveNpcs);
             blood::update(_services,frame);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
@@ -186,7 +188,7 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);test_targets::enable(false);_held.clear();
+                native_melee::enable(false);blood::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
                 _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
@@ -233,6 +235,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(redux::decals::install())(void)redux::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)redux::test_targets::install();
+        // Optional developer test mode; a failed preflight leaves AI untouched.
+        (void)redux::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
         (void)redux::active_ragdoll::install();
         // Optional: a failed preflight leaves held NPCs unaffected.
