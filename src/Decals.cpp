@@ -214,7 +214,9 @@ namespace redux::decals {
         // show in pieces. The copy therefore stands off the skin along each
         // vertex normal (the record's UBYTE4 normal, bind space) by the
         // developer INI's fFaceWoundLift, which hides expression movement up
-        // to that distance.
+        // to that distance. The lift scales with how squarely the skin faces
+        // the shot: skin the shot grazes (the top of the skull on a side hit)
+        // would show its lifted mark edge-on, as a sliver off the outline.
         // Which face triangles a wound covers. The decal builder (14071F0D0,
         // 140721790, 140721230) keeps every whole triangle that faces the
         // projection and overlaps the texture square, at any depth: it computes
@@ -264,31 +266,16 @@ namespace redux::decals {
             return true;
         }
         // The part's index list with the triangles the wound does not cover
-        // made degenerate (see Cover), seeded within `seed` of the skin point;
+        // made degenerate (see Cover), seeded within `seed` of the skin point,
+        // and each vertex's lift scale (how squarely its skin faces the shot);
         // false when it covers none.
-        bool selectCovered(const Posed& posed,const Cover& cover,float seed,std::vector<std::uint16_t>& covered) {
+        bool selectCovered(const Posed& posed,const Cover& cover,float seed,std::vector<std::uint16_t>& covered,std::vector<float>& lifts) {
             const auto& points=posed.points;
             const auto vertices=static_cast<std::uint32_t>(points.size());
             const std::size_t count=posed.triangles;
             covered.assign(posed.indices,posed.indices+count*3);
-            constexpr std::uint8_t kOut=0,kFacing=1,kCovered=2;
-            thread_local std::vector<std::uint8_t> state;state.assign(count,kOut);
-            thread_local std::vector<float> nearest;nearest.assign(count,0.0f);
-            const float circle=cover.side*0.71f;
-            for(std::size_t t=0;t<count;++t) {
-                const auto i0=covered[t*3],i1=covered[t*3+1],i2=covered[t*3+2];
-                if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
-                const auto &p0=points[i0],&p1=points[i1],&p2=points[i2];
-                // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
-                const auto n=cross(difference(p1,p0),difference(p2,p0));
-                const float area=std::sqrt(dot(n,n));
-                if(!std::isfinite(area)||area<=0.0f||dot(n,cover.into)>=0.0f)continue;
-                const RE::NiPoint3 centre{(p0.x+p1.x+p2.x)/3.0f,(p0.y+p1.y+p2.y)/3.0f,(p0.z+p1.z+p2.z)/3.0f};
-                const float along=dot(centre,cover.into);
-                if(dot(centre,centre)-along*along>circle*circle)continue;
-                state[t]=kFacing;nearest[t]=std::sqrt(std::min({dot(p0,p0),dot(p1,p1),dot(p2,p2)}));
-            }
-            // Edges join across UV seams too: vertices are welded by position.
+            // Edges join across UV seams too: vertices are welded by position,
+            // and welded vertices share one normal, so a mark has no cracks.
             thread_local std::unordered_map<std::uint64_t,std::uint32_t> welds;welds.clear();
             thread_local std::vector<std::uint32_t> weldOf;weldOf.assign(vertices,UINT32_MAX);
             const auto weld=[&](std::uint16_t i) {
@@ -299,6 +286,31 @@ namespace redux::decals {
                 }
                 return weldOf[i];
             };
+            constexpr std::uint8_t kOut=0,kFacing=1,kCovered=2;
+            thread_local std::vector<std::uint8_t> state;state.assign(count,kOut);
+            thread_local std::vector<float> nearest;nearest.assign(count,0.0f);
+            thread_local std::vector<RE::NiPoint3> normals;normals.assign(vertices,RE::NiPoint3{});
+            const float circle=cover.side*0.71f;
+            for(std::size_t t=0;t<count;++t) {
+                const auto i0=covered[t*3],i1=covered[t*3+1],i2=covered[t*3+2];
+                if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
+                const auto &p0=points[i0],&p1=points[i1],&p2=points[i2];
+                // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
+                const auto n=cross(difference(p1,p0),difference(p2,p0));
+                const float area=std::sqrt(dot(n,n));
+                if(!std::isfinite(area)||area<=0.0f)continue;
+                for(const auto i:{i0,i1,i2}){auto& sum=normals[weld(i)];sum={sum.x+n.x,sum.y+n.y,sum.z+n.z};}
+                if(dot(n,cover.into)>=0.0f)continue;
+                const RE::NiPoint3 centre{(p0.x+p1.x+p2.x)/3.0f,(p0.y+p1.y+p2.y)/3.0f,(p0.z+p1.z+p2.z)/3.0f};
+                const float along=dot(centre,cover.into);
+                if(dot(centre,centre)-along*along>circle*circle)continue;
+                state[t]=kFacing;nearest[t]=std::sqrt(std::min({dot(p0,p0),dot(p1,p1),dot(p2,p2)}));
+            }
+            lifts.assign(vertices,0.0f);
+            for(std::uint32_t i=0;i<vertices;++i) {
+                RE::NiPoint3 normal{};
+                if(weldOf[i]!=UINT32_MAX&&unit(normals[weldOf[i]],normal))lifts[i]=std::max(0.0f,-dot(normal,cover.into));
+            }
             const auto edge=[&](std::size_t t,int e) {
                 const auto a=weld(covered[t*3+e]),b=weld(covered[t*3+(e+1)%3]);
                 return a<b?std::uint64_t{a}<<32|b:std::uint64_t{b}<<32|a;
@@ -334,13 +346,13 @@ namespace redux::decals {
         }
         // A static copy of a posed part carrying the given triangles, holding
         // one reference; null when it cannot be built.
-        RE::NiPointer<RE::NiAVObject> staticCopy(const Posed& posed,const std::vector<std::uint16_t>& covered) {
+        RE::NiPointer<RE::NiAVObject> staticCopy(const Posed& posed,const std::vector<std::uint16_t>& covered,const std::vector<float>& lifts) {
             void* part=posed.part;
             const auto desc=engine.vertexDesc(part);
             const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=posed.triangles;
             const std::uint32_t stride=static_cast<std::uint32_t>(desc&0xF)*4,copyStride=stride+8;
             const std::uint32_t dynamicStride=static_cast<std::uint32_t>(at<std::uint64_t>(part,kDesc)>>2)&0x3C;
-            if(vertices!=posed.points.size()||covered.size()!=static_cast<std::size_t>(triangles)*3)return {};
+            if(vertices!=posed.points.size()||vertices!=lifts.size()||covered.size()!=static_cast<std::size_t>(triangles)*3)return {};
             const auto* records=reinterpret_cast<const std::byte*>(posed.blocks[5]);
             const auto copyDesc=staticDesc(desc);
             void* rendererData{};
@@ -358,7 +370,7 @@ namespace redux::decals {
                             auto* half=reinterpret_cast<std::uint16_t*>(copy.data()+i*copyStride);
                             const auto* normal=reinterpret_cast<const std::uint8_t*>(records+i*stride+normalOffset);
                             for(int axis=0;axis<3;++axis)
-                                half[axis]=toHalf(fromHalf(half[axis])+(static_cast<float>(normal[axis])*(2.0f/255.0f)-1.0f)*lift);
+                                half[axis]=toHalf(fromHalf(half[axis])+(static_cast<float>(normal[axis])*(2.0f/255.0f)-1.0f)*lift*lifts[i]);
                         }
                     }
                 }
@@ -579,10 +591,10 @@ namespace redux::decals {
             // near it, across the seam.
             const float seed=onFace?kOnFace:cover.seam;
             if(!(seed>0.0f))return;
-            std::vector<std::uint16_t> covered;
+            std::vector<std::uint16_t> covered;std::vector<float> lifts;
             for(const auto& part:posed) {
-                if(!selectCovered(part,cover,seed,covered))continue;
-                auto copy=staticCopy(part,covered);
+                if(!selectCovered(part,cover,seed,covered,lifts))continue;
+                auto copy=staticCopy(part,covered,lifts);
                 if(!copy)continue;
                 // The decal keeps its frame relative to its geometry's world
                 // transform (14071EA10) and is built frames later, with that
