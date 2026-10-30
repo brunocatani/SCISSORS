@@ -28,7 +28,7 @@ namespace redux {
         // units) the head mesh takes it on.
         float faceWoundLift() const noexcept {return _faceWoundLift.load(std::memory_order_relaxed);}
         float faceWoundSeam() const noexcept {return _faceWoundSeam.load(std::memory_order_relaxed);}
-        static constexpr float kDefaultFaceWoundLift = 0.75f, kDefaultFaceWoundSeam = 8.0f;
+        static constexpr float kDefaultFaceWoundLift = 0.1f, kDefaultFaceWoundSeam = 8.0f;
     private:
         class Watcher;
         bool loadLocked();
