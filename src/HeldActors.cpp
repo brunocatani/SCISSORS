@@ -1,6 +1,7 @@
 #include "HeldActors.h"
 #include "ActiveRagdoll.h"
 #include <RE/Fallout.h>
+#include <Windows.h>
 #include <REL/Relocation.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -178,6 +179,20 @@ namespace redux::held_actors {
         // Pitch, roll, heading; he faces the way he walks.
         const float angles[3]{0.0f,0.0f,speed>0.0f?std::atan2(error.x,error.y):heading};
         directAngles(direct,angles);directSpeed(direct,speed);
+        {
+            // Diagnostic: direct-control state while led (controller+0x198 movement
+            // state: 2 path following, 8 planner direct; +0x1A0..0x1A7 mode flags).
+            static std::uint64_t lastTrace{};static RE::NiPoint3 lastRoot{};
+            const auto now=GetTickCount64();
+            if(now-lastTrace>=250) {
+                const auto* controller=*reinterpret_cast<std::byte**>(reinterpret_cast<std::byte*>(actor)+kActorMovementController);
+                std::uint32_t state{};std::uint64_t flags{};std::memcpy(&state,controller+0x198,4);std::memcpy(&flags,controller+0x1A0,8);
+                const float moved=length(RE::NiPoint3{root.x-lastRoot.x,root.y-lastRoot.y,0.0f});
+                spdlog::info("HELD_STEER {:08X} body={} limbOffset=({:.0f},{:.0f}) rest=({:.0f},{:.0f}) error={:.1f} speed={:.0f} heading={:.2f} cmd={:.2f} state={} flags={:016X} moved={:.1f} in {} ms",
+                    held.form,held.body,offset.x,offset.y,rest.x,rest.y,distance,speed,heading,angles[2],state,flags,moved,now-lastTrace);
+                lastTrace=now;lastRoot=root;
+            }
+        }
     }
     void Runtime::release(Held& held,RE::Actor* actor) noexcept {
         if(!held.steering)return;
