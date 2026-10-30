@@ -1,7 +1,6 @@
 #include "HeldActors.h"
 #include "ActiveRagdoll.h"
 #include <RE/Fallout.h>
-#include <Windows.h>
 #include <REL/Relocation.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -83,9 +82,11 @@ namespace redux::held_actors {
         // control. His own package restarts its idle a couple of seconds
         // after any bump, so while Redux leads an actor the request is not
         // applied and he stays under direct control. Led actors are
-        // published as form IDs for those threads.
+        // published as form IDs for those threads. An idle asks every frame,
+        // so held-off requests are only counted, and reported per lead.
         constexpr std::uintptr_t kAnimationDrivenHandlerSlot=0x2D8D028+8,kAnimationDrivenHandle=0xFF1DC0;
         std::array<std::atomic<std::uint32_t>,2> ledForms{};
+        std::atomic<std::uint32_t> heldOffRequests{};
         using HandlerCall=bool(*)(void*,RE::Actor*,void*);
         HandlerCall animationDrivenOriginal{};
         bool led(std::uint32_t form) {
@@ -93,7 +94,7 @@ namespace redux::held_actors {
             return false;
         }
         bool animationDrivenHandler(void* self,RE::Actor* actor,void* tag) {
-            if(actor&&led(actor->GetFormID())){spdlog::info("Held NPC {:08X} led: his idle's animation-driven request not applied",actor->GetFormID());return true;}
+            if(actor&&led(actor->GetFormID())){heldOffRequests.fetch_add(1,std::memory_order_relaxed);return true;}
             return animationDrivenOriginal(self,actor,tag);
         }
 
@@ -217,9 +218,7 @@ namespace redux::held_actors {
         if(!direct){release(held,actor);return;}
         const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
         const RE::NiPoint3 offset{limb.x-root.x,limb.y-root.y,0.0f};
-        bool acquired=false;
         if(!held.steering) {
-            acquired=true;
             // The limb's place relative to his body when grabbed is where he
             // keeps it; a save's release and retake keeps the same rest.
             if(!held.restValid) {
@@ -247,25 +246,12 @@ namespace redux::held_actors {
             held.bumpWait=kIdleBumpSeconds;
             spdlog::info("Held NPC {:08X} animation-driven while led: bumped out of his idle",held.form);
         }
-        {
-            // Diagnostic: led NPC's movement mode (controller+0x198: 2 path
-            // following, 8 planner direct; 0, 4, 5, 9 animation-driven), on
-            // every change and every 250 ms.
-            static std::uint64_t lastTrace{},since{};static std::uint32_t lastState{~0u};
-            const auto now=GetTickCount64();if(acquired)since=now;
-            std::uint32_t state{};std::memcpy(&state,static_cast<std::byte*>(direct)-0x140+0x198,4);
-            if(acquired||state!=lastState||now-lastTrace>=250) {
-                spdlog::info("HELD_MODE {:08X} t={:.2f} state={} animDriven={} error={:.1f} speed={:.0f} bumpWait={:.2f} moved={:.1f}",
-                    held.form,(now-since)/1000.0,state,animationDriven(mode),distance,speed,held.bumpWait,length(RE::NiPoint3{root.x-_lastRoot.x,root.y-_lastRoot.y,0.0f}));
-                lastTrace=now;lastState=state;_lastRoot=root;
-            }
-        }
     }
     void Runtime::release(Held& held,RE::Actor* actor) noexcept {
         if(!held.steering)return;
         held.steering=false;publishLed();
         if(auto* direct=actor?plannerDirect(actor):nullptr){directSpeed(direct,0.0f);directRelease(direct);}
-        spdlog::info("Held NPC {:08X} back to his own movement",held.form);
+        spdlog::info("Held NPC {:08X} back to his own movement; animation-driven requests held off while led: {}",held.form,heldOffRequests.exchange(0,std::memory_order_relaxed));
     }
     void Runtime::knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept {
         auto* process=actor?actor->currentProcess:nullptr;if(!process)return;
