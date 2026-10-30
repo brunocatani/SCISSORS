@@ -11,7 +11,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <string>
 
 namespace redux::active_ragdoll {
     namespace {
@@ -19,6 +18,9 @@ namespace redux::active_ragdoll {
         // 1416A3EE0 (GraphPhysicsStepListener, before the whole physics update)
         // loads the driver from graph+0x208 and calls driveToPose once per step.
         constexpr std::uintptr_t kDriveToPose=0x177E7C0,kDriveCall=0x16A400F;
+        // 1416A40B0 (graph update) maps the simulated ragdoll pose back onto the
+        // animation pose through postPhysics; the driver is graph+0x208 again.
+        constexpr std::uintptr_t kPostPhysics=0x177FCE0,kPostPhysicsCall=0x16A429A;
         // BSAnimationGraphManager functions: each locks the manager (+0xC8) and
         // runs a functor per graph; the functor call at +0x8F identifies each one.
         constexpr std::uintptr_t kAddRagdoll=0xDB4CC0,kRemoveRagdoll=0xE26240,kSetWorld=0xDB4DF0,kFunctorCall=0x8F;
@@ -67,7 +69,7 @@ namespace redux::active_ragdoll {
         struct TrackHeader {std::int16_t capacity,numData,dataOffset,elementSize;float onFraction;std::uint8_t flags,type;std::uint16_t pad;};
         struct TrackMaster {std::int32_t numBytes,numTracks;std::uint8_t unused[8];};
         static_assert(sizeof(TrackHeader)==0x10&&sizeof(TrackMaster)==0x10);
-        constexpr std::uint32_t kRigidTrack=13,kPoweredTrack=15,kModeTrack=16;
+        constexpr std::uint32_t kPoseTrack=2,kRigidTrack=13,kPoweredTrack=15,kModeTrack=16;
         constexpr std::uint8_t kTrackDisabled=0x10,kComputeWorldFromModel=2;
         // hkaKeyFrameHierarchyUtility::ControlData (Havok defaults) and
         // hkbPoweredRagdollControlData. Gains and motor values are PLANCK's.
@@ -100,6 +102,8 @@ namespace redux::active_ragdoll {
         bool installed{};
 
         using DriveToPose=void(*)(void*,float,void*,void*);
+        using PostPhysics=void(*)(void*,void*,float,void*);
+        PostPhysics postPhysics{};
         using RagdollInWorld=char*(*)(void*,char**);
         RagdollInWorld ragdollInWorld{};
         using MovementRoute=bool(*)(RE::Actor*);
@@ -161,38 +165,11 @@ namespace redux::active_ragdoll {
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
             return Applied::Forced;
         }
-        // DIAG: widen every joint limit of an owned ragdoll once, to test whether
-        // the limits stop the drive from reaching the animation pose.
-        std::uintptr_t widened[16]{};
-        void widenOnce(std::uintptr_t driver) {
-            for(auto& w:widened){if(w==driver)return;if(!w){w=driver;break;}}
-            const auto iface=read<std::uintptr_t>(driver+0x70);const auto rag=iface?read<std::uintptr_t>(iface+0x18):0;
-            const auto world=rag?read<std::uintptr_t>(rag+0x18):0;const auto ids=rag?read<std::uintptr_t>(rag+0x30):0;
-            const int n=rag?read<int>(rag+0x38):0;
-            spdlog::info("AR diag widen: driver={:X} iface={:X} rag={:X} world={:X} constraints={}",driver,iface,rag,world,n);
-            if(!world||!ids||n<=0||n>64)return;
-            const auto table=read<std::uintptr_t>(world+0x128);
-            for(int i=0;i<n;++i){
-                const auto id=read<std::uint32_t>(ids+i*4);const auto entry=table+std::uintptr_t{id}*0x38;
-                const auto data=read<std::uintptr_t>(entry+8);if(!data)continue;
-                const auto type=(*reinterpret_cast<int(***)(std::uintptr_t)>(data))[0x20/8](data);
-                auto* f=reinterpret_cast<float*>(data);
-                if(type==7){
-                    spdlog::info("AR diag widen: c{} id={} bodies={}/{} ragdoll cone={:.2f} twist={:.2f}/{:.2f} planes={:.2f}/{:.2f}",i,id,read<int>(entry),read<int>(entry+4),
-                        f[0x15c/4],f[0x178/4],f[0x17c/4],f[0x138/4],f[0x13c/4]);
-                    f[0x15c/4]=3.1f;f[0x178/4]=-3.1f;f[0x17c/4]=3.1f;f[0x138/4]=-1.55f;f[0x13c/4]=1.55f;
-                } else if(type==2){
-                    spdlog::info("AR diag widen: c{} id={} bodies={}/{} hinge {:.2f}/{:.2f}",i,id,read<int>(entry),read<int>(entry+4),f[0xfc/4],f[0x100/4]);
-                    f[0xfc/4]=-3.1f;f[0x100/4]=3.1f;
-                } else spdlog::info("AR diag widen: c{} id={} type={}",i,id,type);
-            }
-        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
-                static std::uint32_t diagCalls=0;if(++diagCalls>400)widenOnce(key); // DIAG: after ~4 s of unwidened samples
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 switch(apply(output,snap)) {
@@ -203,6 +180,75 @@ namespace redux::active_ragdoll {
                 break;
             }
             driveToPose(driver,deltaSeconds,context,output);
+        }
+
+        // The human ragdoll holds each hand on a limited hinge off the forearm,
+        // which cannot twist about the forearm, so the mapped-back hand loses
+        // the animation's forearm twist (61 degrees on a two-handed bat grip,
+        // error axis the hand's long axis; widening the joint limits changes
+        // nothing). Each hand keeps the simulated swing and takes back the
+        // animation's twist about its long axis (local x); the bones below it
+        // (fingers, weapon) have no bodies and keep their animation pose.
+        struct Quat {float x,y,z,w;};
+        Quat multiply(const Quat& a,const Quat& b) {
+            return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
+        }
+        constexpr std::size_t kMaxPoseBones=256,kPoseBoneBytes=0x30,kPoseRotation=0x10; // hkQsTransform
+        constexpr std::uintptr_t kDriverCharacter=0x68,kCharacterSetup=0x78,kSetupSkeleton=0x20; // hkbCharacter -> setup -> hkaSkeleton
+        constexpr std::uintptr_t kSkeletonParents=0x18,kSkeletonBones=0x28,kSkeletonBoneCount=0x30,kBoneStride=0x10;
+        constexpr const char* kHandBones[]{"RArm_Hand","LArm_Hand"};
+        // Per postPhysics thread: the hand indices and the bones below them for
+        // the last skeleton seen (skeletons are shared per rig).
+        struct HandMap {std::uintptr_t skeleton{};std::int32_t count{};std::array<std::int16_t,2> hands{-1,-1};std::array<bool,kMaxPoseBones> below{};};
+        const char* boneName(std::uintptr_t bones,std::int32_t index) {
+            const auto name=read<std::uintptr_t>(bones+static_cast<std::uintptr_t>(index)*kBoneStride)&~std::uintptr_t{1}; // hkStringPtr owner bit
+            return reinterpret_cast<const char*>(name);
+        }
+        const HandMap* handMap(std::uintptr_t driver,std::int32_t poseBones) {
+            thread_local HandMap map{};
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto skeleton=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            const auto count=skeleton?read<std::int32_t>(skeleton+kSkeletonBoneCount):0;
+            const auto bones=skeleton?read<std::uintptr_t>(skeleton+kSkeletonBones):0,parents=skeleton?read<std::uintptr_t>(skeleton+kSkeletonParents):0;
+            if(!bones||!parents||count!=poseBones||count<=0||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
+            const auto still=[&](std::int16_t hand,const char* name){const auto* found=hand>=0?boneName(bones,hand):nullptr;return found&&std::strcmp(found,name)==0;};
+            if(map.skeleton==skeleton&&map.count==count&&still(map.hands[0],kHandBones[0])&&still(map.hands[1],kHandBones[1]))return &map;
+            map={};
+            for(std::int32_t i=0;i<count;++i)for(std::size_t h=0;h<2;++h){const auto* name=boneName(bones,i);if(name&&std::strcmp(name,kHandBones[h])==0)map.hands[h]=static_cast<std::int16_t>(i);}
+            if(map.hands[0]<0||map.hands[1]<0)return nullptr;
+            for(std::int32_t i=0;i<count;++i) {
+                // Parents precede children in Havok skeletons; the depth bound guards a malformed array.
+                auto parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(i)*2);
+                for(std::int32_t depth=0;parent>=0&&parent<count&&depth<count;++depth) {
+                    if(parent==map.hands[0]||parent==map.hands[1]){map.below[i]=true;break;}
+                    parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(parent)*2);
+                }
+            }
+            map.skeleton=skeleton;map.count=count;return &map;
+        }
+        void mapBack(void* driver,void* context,float weight,void* output) noexcept {
+            const auto key=reinterpret_cast<std::uintptr_t>(driver);bool owned=false;
+            for(std::size_t slot=0;key&&!owned&&slot<kDriverSlots;++slot)owned=ownedDrivers[slot].load(std::memory_order_acquire)==key;
+            auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
+            const HandMap* map=nullptr;std::byte* pose=nullptr;
+            if(master&&master->numTracks>static_cast<std::int32_t>(kPoseTrack)&&master->numTracks<128) {
+                const auto& header=reinterpret_cast<TrackHeader*>(master+1)[kPoseTrack];
+                if(usable(*master,header,kPoseBoneBytes)&&header.elementSize==kPoseBoneBytes&&(map=handMap(key,header.numData)))pose=data(master,header);
+            }
+            if(!pose){postPhysics(driver,context,weight,output);return;}
+            thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
+            for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
+            Quat before[2]{};for(std::size_t h=0;h<2;++h)std::memcpy(&before[h],pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
+            postPhysics(driver,context,weight,output);
+            for(std::size_t h=0;h<2;++h) {
+                auto* rotation=pose+map->hands[h]*kPoseBoneBytes+kPoseRotation;Quat after{};std::memcpy(&after,rotation,sizeof(after));
+                const Quat inverse{-after.x,-after.y,-after.z,after.w};const auto delta=multiply(inverse,before[h]);
+                const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
+                if(length<1e-6f)continue; // a half turn of pure swing: no twist to restore
+                const auto restored=multiply(after,Quat{delta.x/length,0.0f,0.0f,delta.w/length});
+                std::memcpy(rotation,&restored,sizeof(restored));
+            }
+            for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
         bool knocked(RE::Actor* actor) {
             auto* state=reinterpret_cast<std::byte*>(actor)+kActorState;
@@ -268,40 +314,6 @@ namespace redux::active_ragdoll {
             }
             return addRagdoll(manager,args);
         }
-        // DIAG pose error: animation pose before native postPhysics vs result.
-        using PostPhysics=void(*)(void*,void*,float,void*);PostPhysics postPhysics{};
-        struct PoseStat {std::atomic<std::uint32_t> samples{},bones{};std::atomic<float> mean{},max{};std::atomic<std::int32_t> worst{-1};std::atomic<std::uint64_t> top{};};
-        PoseStat poseStat{};
-        float poseAngles[256]{};float poseAxes[256][3]{};std::atomic<std::uintptr_t> poseSkeleton{};std::atomic<int> poseCount{};
-        float quatAngle(const float* a,const float* b) {
-            float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];dot=std::fabs(dot);if(dot>1.0f)dot=1.0f;
-            return 2.0f*std::acos(dot)*57.29578f;
-        }
-        void diagPostPhysics(void* driver,void* context,float value,void* output) noexcept {
-            const auto key=reinterpret_cast<std::uintptr_t>(driver);bool owned=false;
-            for(const auto& slot:ownedDrivers)owned|=key&&slot.load(std::memory_order_acquire)==key;
-            auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
-            if(!master||master->numTracks<3){postPhysics(driver,context,value,output);return;}
-            const auto& pose=reinterpret_cast<TrackHeader*>(master+1)[2];
-            const int count=(std::min)(static_cast<int>(pose.numData),256);
-            thread_local float before[256*12];
-            if(count>0)std::memcpy(before,data(master,pose),static_cast<std::size_t>(count)*48);
-            postPhysics(driver,context,value,output);
-            if(count<=0)return;
-            const auto* after=reinterpret_cast<const float*>(data(master,pose));
-            float sum=0,worst=0;int worstIndex=-1;std::uint64_t top=0;// top: bones above 20 deg (bit per index<64)
-            // hkbCharacter (driver+0x68) -> setup (+0x78) -> animation skeleton (+0x20).
-            const auto character=read<std::uintptr_t>(key+0x68);const auto setup=character?read<std::uintptr_t>(character+0x78):0;
-            poseSkeleton.store(setup?read<std::uintptr_t>(setup+0x20):0);poseCount.store(count);
-            for(int i=0;i<count;++i){const float angle=quatAngle(before+i*12+4,after+i*12+4);sum+=angle;poseAngles[i]=angle;
-                {// error axis in the bone's local frame: q_err = conj(before) * after
-                 const float* a=before+i*12+4;const float* b=after+i*12+4;const float ax=-a[0],ay=-a[1],az=-a[2],aw=a[3];
-                 const float x=aw*b[0]+ax*b[3]+ay*b[2]-az*b[1],y=aw*b[1]-ax*b[2]+ay*b[3]+az*b[0],z=aw*b[2]+ax*b[1]-ay*b[0]+az*b[3];
-                 const float l=std::sqrt(x*x+y*y+z*z);poseAxes[i][0]=l>1e-6f?x/l:0;poseAxes[i][1]=l>1e-6f?y/l:0;poseAxes[i][2]=l>1e-6f?z/l:0;}
-                if(angle>worst){worst=angle;worstIndex=i;}if(angle>20.0f&&i<64)top|=std::uint64_t{1}<<i;}
-            poseStat.samples.fetch_add(1);poseStat.bones.store(static_cast<std::uint32_t>(count));poseStat.mean.store(sum/count);
-            if(worst>poseStat.max.load()){poseStat.max.store(worst);poseStat.worst.store(worstIndex);}poseStat.top.fetch_or(top);
-        }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
         bool callTargets(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
@@ -332,14 +344,15 @@ namespace redux::active_ragdoll {
         const auto base=REL::Module::get().base();
         // The driver load right before the call (MOV RCX,[RDI+0x208]) pins the
         // per-step site; the manager functions are pinned by their functors.
-        const bool site=callTargets(base,kDriveCall,kDriveToPose)&&std::memcmp(reinterpret_cast<void*>(base+kDriveCall-0x17),"\x48\x8b\x8f\x08\x02\x00\x00",7)==0;
+        const bool site=callTargets(base,kDriveCall,kDriveToPose)&&std::memcmp(reinterpret_cast<void*>(base+kDriveCall-0x17),"\x48\x8b\x8f\x08\x02\x00\x00",7)==0&&
+            callTargets(base,kPostPhysicsCall,kPostPhysics)&&std::memcmp(reinterpret_cast<void*>(base+kPostPhysicsCall-4),"\x48\x8d\x55\xd7",4)==0;
         const bool movement=callTargets(base,kMovementRagdollQuery,kRagdollInWorld)&&std::memcmp(reinterpret_cast<void*>(base+kMovementRagdollQuery-4),"\x48\x8d\x55\x00",4)==0;
         const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&callTargets(base,kRouteLateCall,kMovementRoute);
         bool nativeAdds=true;for(const auto call:kNativeAddCalls)nativeAdds&=callTargets(base,call,kAddRagdoll);
         const bool manager=nativeAdds&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
             callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor);
         if(!site||!movement||!route||!manager) {
-            spdlog::error("Active ragdoll binary preflight failed (driveToPose site={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
+            spdlog::error("Active ragdoll binary preflight failed (driveToPose and postPhysics sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
         }
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
@@ -348,9 +361,9 @@ namespace redux::active_ragdoll {
         movementRoute=reinterpret_cast<MovementRoute>(F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute)));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
-        postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+0x16A429A,reinterpret_cast<std::uintptr_t>(&diagPostPhysics))); // DIAG
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
-        installed=true;spdlog::info("Active ragdoll ready: driveToPose step site, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add sites verified");return true;
+        postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
+        installed=true;spdlog::info("Active ragdoll ready: driveToPose and postPhysics sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add sites verified");return true;
     }
 
     void Runtime::block(std::uint32_t form) {
@@ -479,26 +492,6 @@ namespace redux::active_ragdoll {
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
-            if(poseStat.samples.load())spdlog::info("AR diag pose: samples={} bones={} meanDeg={:.1f} maxDeg={:.1f} worstBone={} over20={:016X}",poseStat.samples.exchange(0),
-                poseStat.bones.load(),poseStat.mean.load(),poseStat.max.exchange(0.0f),poseStat.worst.exchange(-1),poseStat.top.exchange(0)); // DIAG
-            if(const auto skeleton=poseSkeleton.load()) { // DIAG: hkaSkeleton bones +0x28 (hkaBone 0x10: name), count +0x30
-                const auto bones=read<std::uintptr_t>(skeleton+0x28);const int n=(std::min)(read<int>(skeleton+0x30),poseCount.load());
-                std::array<int,256> order{};for(int i=0;i<n;++i)order[i]=i;
-                std::sort(order.begin(),order.begin()+n,[](int a,int b){return poseAngles[a]>poseAngles[b];});
-                std::string text;for(int k=0,shown=0;k<n&&shown<8;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
-                    if(name&&std::strncmp(reinterpret_cast<const char*>(name),"Weapon",6)==0)continue;++shown;
-                    text+=fmt::format(" {}:{}={:.0f}({:.2f},{:.2f},{:.2f})",order[k],name?reinterpret_cast<const char*>(name):"?",poseAngles[order[k]],
-                        poseAxes[order[k]][0],poseAxes[order[k]][1],poseAxes[order[k]][2]);}
-                int over=0;for(int i=0;i<n;++i)over+=poseAngles[i]>10.0f;
-                spdlog::info("AR diag bones: over10={}/{}{}",over,n,text);
-                {// DIAG: roots of the error subtrees: erroneous bones whose parent is not.
-                 const auto parents=read<std::uintptr_t>(skeleton+0x18);std::string roots;
-                 for(int i=0;i<n;++i){const auto parent=read<std::int16_t>(parents+i*2);
-                     if(poseAngles[i]>10.0f&&(parent<0||poseAngles[parent]<=10.0f)){
-                         const auto nm=read<std::uintptr_t>(bones+i*0x10)&~std::uintptr_t{1};const auto pn=parent>=0?read<std::uintptr_t>(bones+parent*0x10)&~std::uintptr_t{1}:0;
-                         roots+=fmt::format(" {}:{}<-{}:{}",i,nm?reinterpret_cast<const char*>(nm):"?",parent,pn?reinterpret_cast<const char*>(pn):"-");}}
-                 spdlog::info("AR diag roots:{}",roots);}
-            }
             _logInterval=1.0f;
         }
     }
