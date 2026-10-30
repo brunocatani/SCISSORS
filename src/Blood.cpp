@@ -546,6 +546,7 @@ namespace redux::blood {
                 spawn(batch[i],now);
             }
             else {dropCount=0;stainCount=0;}
+            decals::followHeads();
             castArcs(services,frame,budget);
             placeStains(now);
             QueryPerformanceCounter(&end);

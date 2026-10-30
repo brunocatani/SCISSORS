@@ -132,7 +132,7 @@ namespace redux::decals {
         // Geometry fields (BSGeometry/BSTriShape, VR).
         constexpr std::size_t kWorld=0x70,kWorldBound=0xB0,kAlpha=0x170,kShader=0x178,kSkin=0x180,kRendererData=0x188,
             kDesc=0x190,kTriangles=0x1A0,kVertices=0x1A4;
-        constexpr std::uint64_t kHasPosition=1ull<<44,kHasNormal=1ull<<47,kEyeData=1ull<<52;
+        constexpr std::uint64_t kHasPosition=1ull<<44,kEyeData=1ull<<52;
         using HeapInit=void(*)(void*,void*);using Allocate=void*(*)(void*,std::size_t,std::uint32_t,bool);
         using VertexDesc=std::uint64_t(*)(void*);
         using ReadBack=std::uintptr_t*(*)(void*,void*,bool);using ReleaseReadBack=void(*)(void*,std::uintptr_t*);
@@ -174,31 +174,6 @@ namespace redux::decals {
             }
             return result;
         }
-        // Half floats: the dynamic block's positions (141C43C80 writes half4).
-        float fromHalf(std::uint16_t h) {
-            const std::uint32_t sign=(h&0x8000u)<<16,exponent=(h>>10)&0x1Fu,mantissa=h&0x3FFu;
-            std::uint32_t bits{};
-            if(exponent==0)return (sign?-1.0f:1.0f)*static_cast<float>(mantissa)*(1.0f/16777216.0f);
-            bits=exponent==31?sign|0x7F800000u|(mantissa<<13):sign|((exponent+112)<<23)|(mantissa<<13);
-            float value{};std::memcpy(&value,&bits,4);return value;
-        }
-        std::uint16_t toHalf(float value) {
-            std::uint32_t bits{};std::memcpy(&bits,&value,4);
-            const std::uint16_t sign=static_cast<std::uint16_t>((bits>>16)&0x8000u);
-            const int exponent=static_cast<int>((bits>>23)&0xFFu)-112;
-            if(exponent<=0)return sign;
-            if(exponent>=31)return static_cast<std::uint16_t>(sign|0x7C00u);
-            const std::uint32_t rounded=(bits&0x7FFFFFu)+0x1000u; // round to nearest
-            if(rounded&0x800000u)return exponent+1>=31?static_cast<std::uint16_t>(sign|0x7C00u):static_cast<std::uint16_t>(sign|((exponent+1)<<10));
-            return static_cast<std::uint16_t>(sign|(exponent<<10)|(rounded>>13));
-        }
-        // A face wound is built on a copy of the face as it is at the hit, but
-        // the live face keeps animating (hit reactions, snarls, speech): the
-        // decal's triangles would sink under the moving skin in places and
-        // show as scattered shards. The copy therefore stands kFaceLift off
-        // the skin along each vertex normal (the record's UBYTE4 normal, bind
-        // space), which hides expression movement up to that distance.
-        constexpr float kFaceLift=0.75f;
         // A static copy of one dynamic part, holding one reference; null when
         // the part is not a usable face part.
         RE::NiPointer<RE::NiAVObject> staticCopy(void* part) {
@@ -217,19 +192,11 @@ namespace redux::decals {
             void* rendererData{};
             if(records&&indices) {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
-                const bool normals=(desc&kHasNormal)!=0;
-                const std::uint32_t normalOffset=static_cast<std::uint32_t>((desc>>16)&0xF)*4;
                 const auto* positions=engine.lock(part);
                 if(positions) {
                     for(std::size_t i=0;i<vertices;++i) {
                         std::memcpy(copy.data()+i*copyStride,positions+i*dynamicStride,8);
                         std::memcpy(copy.data()+i*copyStride+8,records+i*stride,stride);
-                        if(normals) {
-                            auto* half=reinterpret_cast<std::uint16_t*>(copy.data()+i*copyStride);
-                            const auto* normal=reinterpret_cast<const std::uint8_t*>(records+i*stride+normalOffset);
-                            for(int axis=0;axis<3;++axis)
-                                half[axis]=toHalf(fromHalf(half[axis])+(static_cast<float>(normal[axis])*(2.0f/255.0f)-1.0f)*kFaceLift);
-                        }
                     }
                 }
                 engine.unlock(part);
@@ -377,15 +344,32 @@ namespace redux::decals {
             crossMesh(object,start,direction,length,reach,crossing);
         }
         // Copies stay referenced until the decal builder has used them (the
-        // queue drops a decal whose geometry no one else holds, 140187E00).
+        // queue drops a decal whose geometry no one else holds, 140187E00). The
+        // queue builds two decals a frame and every bullet queues up to six
+        // face copies, so the ring holds many.
+        struct Kept {RE::NiPointer<RE::NiAVObject> copy,head;};
         std::mutex keptLock;
-        std::array<RE::NiPointer<RE::NiAVObject>,32> keptCopies{};std::size_t nextKept{};
-        void keep(RE::NiPointer<RE::NiAVObject> copy) {
-            RE::NiPointer<RE::NiAVObject> oldest;
+        std::array<Kept,128> faceCopies{};std::size_t nextKept{};
+        void keep(RE::NiPointer<RE::NiAVObject> copy,RE::NiPointer<RE::NiAVObject> head) {
+            Kept oldest;
             {
                 std::scoped_lock lock(keptLock);
-                oldest=std::move(keptCopies[nextKept]);keptCopies[nextKept]=std::move(copy);nextKept=(nextKept+1)%keptCopies.size();
+                oldest=std::move(faceCopies[nextKept]);faceCopies[nextKept]={std::move(copy),std::move(head)};nextKept=(nextKept+1)%faceCopies.size();
             }
+        }
+        // A face copy carries the head bone's world rotation and translation
+        // (VR NiAVObject +0x70: rotate rows, then translate at +0xA0).
+        void followHead(void* copy,void* head) {std::memcpy(static_cast<std::byte*>(copy)+kWorld,static_cast<std::byte*>(head)+kWorld,0x3C);}
+        // The skeleton's head bone, which carries the face.
+        void* findHead(void* object,int depth) {
+            if(!object||depth>32||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return nullptr;
+            void* node=vcall<void*>(object,0x20);
+            if(!node)return nullptr;
+            const char* name=reinterpret_cast<RE::BSFixedString*>(static_cast<std::byte*>(object)+0x10)->c_str();
+            if(name&&_stricmp(name,"Head")==0)return object;
+            auto** children=at<void**>(node,0x168);const auto count=at<std::uint16_t>(node,0x172);
+            for(std::uint16_t i=0;children&&i<count;++i)if(void* head=findHead(children[i],depth+1))return head;
+            return nullptr;
         }
     }
     bool install() {
@@ -530,9 +514,18 @@ namespace redux::decals {
             try {
                 // Face parts the decal cube (side p.length) can reach.
                 std::vector<void*> parts;findFaceParts(p.skin,p.position,p.length*0.87f,parts,0);
+                RE::NiPointer<RE::NiAVObject> head{parts.empty()?nullptr:static_cast<RE::NiAVObject*>(findHead(p.skin,0))};
                 for(void* part:parts) {
-                    auto copy=staticCopy(part);
+                    auto copy=head?staticCopy(part):RE::NiPointer<RE::NiAVObject>{};
                     if(!copy)continue;
+                    // The decal keeps its frame relative to its geometry's world
+                    // transform (14071EA10) and is built frames later, with that
+                    // transform and the pose of the moment (1407205D0, 141DB2BE0).
+                    // A skinned part's own world transform is the actor's root, so
+                    // a head that turns in its hit reaction meanwhile would carry
+                    // the face away from the frame: the copy takes the head bone's
+                    // transform instead and follows it until it is built.
+                    followHead(copy.get(),head.get());
                     // The decal takes the source's parent (+0x28) with a reference
                     // and attaches its mesh only while that parent is in the scene
                     // (14071EA10, 1407202B0). The copy borrows the part's parent for
@@ -540,11 +533,15 @@ namespace redux::decals {
                     at<void*>(copy.get(),0x28)=at<void*>(part,0x28);
                     addTo(p,copy.get());
                     at<void*>(copy.get(),0x28)=nullptr;
-                    keep(std::move(copy));
+                    keep(std::move(copy),head);
                 }
             }catch(...) {}
         }
         return true;
+    }
+    void followHeads() noexcept {
+        std::scoped_lock lock(keptLock);
+        for(const auto& entry:faceCopies)if(entry.copy&&entry.head)followHead(entry.copy.get(),entry.head.get());
     }
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept {
         crossing={};

@@ -36,6 +36,10 @@ namespace redux::decals {
     // skinned decal also covers the face parts it reaches (FaceGen heads,
     // which the engine's walk skips), through static copies of those parts.
     bool place(const Placement& placement) noexcept;
+    // Game thread, every frame. Face copies waiting for the decal builder
+    // follow the head bone, so their decals land where the hit was however
+    // the head moves before the build.
+    void followHeads() noexcept;
     // Game thread. While on, decals neither expire nor give way to newer ones
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
     // overridden); off restores the values the INIs loaded.
