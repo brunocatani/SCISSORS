@@ -211,7 +211,6 @@ namespace redux {
         const auto developer=read(path(config::Group::Developer));
         const auto bits=parse(read(path(config::Group::Consumer)),config::Group::Consumer)|parse(developer,config::Group::Developer);
         _faceWoundLift.store(number(developer,"fFaceWoundLift",kDefaultFaceWoundLift,0.0f,4.0f),std::memory_order_relaxed);
-        _faceWoundAngle.store(number(developer,"fFaceWoundAngle",kDefaultFaceWoundAngle,5.0f,89.0f),std::memory_order_relaxed);
         _faceWoundSeam.store(number(developer,"fFaceWoundSeam",kDefaultFaceWoundSeam,0.0f,20.0f),std::memory_order_relaxed);
         const auto old=_published.load(std::memory_order_relaxed);
         if(old&&static_cast<std::uint32_t>(old)==bits)return true;

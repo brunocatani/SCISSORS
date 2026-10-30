@@ -220,17 +220,18 @@ namespace redux::decals {
         // projection and overlaps the texture square, at any depth: it computes
         // each vertex's depth and never tests it, and its only angle limit is
         // one vertex normal within ~87 degrees of the projection (|n.d| > 0.05).
-        // On a face that paints stretched shards wherever the face turns back
+        // On a face that paints separate pieces wherever the face turns back
         // toward the shot: the nostril, the fold beside the nose, the lip. A
         // face copy therefore keeps the skin connected to the wound: triangles
-        // facing the projection within the angle whose cosine is `cosine` and
-        // inside the square's circle, reached across shared edges from those
+        // the builder keeps (facing the projection, the body's rule too, so
+        // marks match at the neck seam; any steeper cut leaves straight-edged
+        // holes) inside the square's circle, reached across shared edges from those
         // within kOnFace of the wound's skin point, or, when the wound lies on
         // the body, from those within `seam` of it, so a wound by the neck runs
         // on across the head mesh's seam. The rest become degenerate (one index
         // three times: no area, so the builder's facing test drops them),
         // which keeps the part's segment ranges valid.
-        struct Cover {RE::NiPoint3 into{},surface{};float side{},cosine{},seam{};};
+        struct Cover {RE::NiPoint3 into{},surface{};float side{},seam{};};
         constexpr float kOnFace=1.5f;
         RE::NiPoint3 difference(const RE::NiPoint3& a,const RE::NiPoint3& b) {return {a.x-b.x,a.y-b.y,a.z-b.z};}
         // A face part read back and posed as now, relative to the wound's skin
@@ -281,7 +282,7 @@ namespace redux::decals {
                 // Outward normal (v1-v0)x(v2-v0), as the builder's facing test.
                 const auto n=cross(difference(p1,p0),difference(p2,p0));
                 const float area=std::sqrt(dot(n,n));
-                if(!std::isfinite(area)||area<=0.0f||-dot(n,cover.into)<cover.cosine*area)continue;
+                if(!std::isfinite(area)||area<=0.0f||dot(n,cover.into)>=0.0f)continue;
                 const RE::NiPoint3 centre{(p0.x+p1.x+p2.x)/3.0f,(p0.y+p1.y+p2.y)/3.0f,(p0.z+p1.z+p2.z)/3.0f};
                 const float along=dot(centre,cover.into);
                 if(dot(centre,centre)-along*along>circle*circle)continue;
@@ -555,7 +556,6 @@ namespace redux::decals {
             RE::NiPointer<RE::NiAVObject> head{static_cast<RE::NiAVObject*>(findHead(root,0))};
             if(!head)return;
             Cover cover{};cover.into=into;cover.side=side;cover.surface=position;
-            cover.cosine=std::cos(configuration().faceWoundAngle()*0.017453292f);
             cover.seam=configuration().faceWoundSeam();
             if(!(placing&&placing->onSurface)) {
                 // The skin under the decal's centre: where its projection line

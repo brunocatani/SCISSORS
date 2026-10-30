@@ -24,13 +24,11 @@ namespace redux {
         config::Status setValue(config::Setting id, std::uint32_t value, std::string& error);
         // Developer INI face-wound tuning, set by hand; read without locking on
         // any thread. fFaceWoundLift: how far face-wound copies stand off the
-        // skin (game units). fFaceWoundAngle: how steeply skin may turn away
-        // from the shot (degrees) and still take a face wound. fFaceWoundSeam:
-        // how far from a body wound (game units) the head mesh takes it on.
+        // skin (game units). fFaceWoundSeam: how far from a body wound (game
+        // units) the head mesh takes it on.
         float faceWoundLift() const noexcept {return _faceWoundLift.load(std::memory_order_relaxed);}
-        float faceWoundAngle() const noexcept {return _faceWoundAngle.load(std::memory_order_relaxed);}
         float faceWoundSeam() const noexcept {return _faceWoundSeam.load(std::memory_order_relaxed);}
-        static constexpr float kDefaultFaceWoundLift = 0.75f, kDefaultFaceWoundAngle = 60.0f, kDefaultFaceWoundSeam = 8.0f;
+        static constexpr float kDefaultFaceWoundLift = 0.75f, kDefaultFaceWoundSeam = 8.0f;
     private:
         class Watcher;
         bool loadLocked();
@@ -39,7 +37,7 @@ namespace redux {
         std::filesystem::path _directory;
         std::string _loadError; // Guarded by _mutex; suppress repeated failed reads.
         std::atomic<std::uint64_t> _published{}; // revision in high 32 bits
-        std::atomic<float> _faceWoundLift{kDefaultFaceWoundLift}, _faceWoundAngle{kDefaultFaceWoundAngle}, _faceWoundSeam{kDefaultFaceWoundSeam};
+        std::atomic<float> _faceWoundLift{kDefaultFaceWoundLift}, _faceWoundSeam{kDefaultFaceWoundSeam};
         std::unique_ptr<Watcher> _watcher; // destroyed/joined before other state
     };
     Configuration& configuration();
