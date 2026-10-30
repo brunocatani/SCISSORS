@@ -87,14 +87,14 @@ namespace redux {
                 const profile::Scope scope{profile::Section::NpcStep};
                 app.run([&]{app._services.havok.completedStep();app._npcs.step(app._services,*frame);});
             };
-            callbacks.retire=[](const ni::Frame*,void* value) noexcept {
+            callbacks.retire=[](const ni::Frame* frame,void* value) noexcept {
                 auto& app=self(value);
                 app.run([&] {
                     for(auto& melee:app._melee)melee.retire();
                     for(auto& fist:app._fists)fist.retire();
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
-                    app._ragdoll.clear(false);
+                    if(frame)app._ragdoll.retire(*frame);else app._ragdoll.clear(false);
                     app._held.clear();
                     app._services.havok.retireWorld();
                 },true);

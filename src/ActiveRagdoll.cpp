@@ -455,6 +455,9 @@ namespace redux::active_ragdoll {
         for(auto& owned:_owned)release(owned,worldLive,"cleared");
         _world=0;_discovery=0;
     }
+    void Runtime::retire(const ni::Frame& frame) {
+        clear(frame.world&&frame.bhkWorld&&frame.world==_world);
+    }
     void Runtime::acquire(const ni::Frame& frame,RE::Actor* actor,RE::ActorHandle handle) {
         Owned* slot=nullptr;for(auto& owned:_owned)if(!owned.form){slot=&owned;break;}
         if(!slot)return;

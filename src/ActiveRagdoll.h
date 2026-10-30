@@ -24,8 +24,12 @@ namespace redux::active_ragdoll {
         // ROCK NativeInteraction Update: game frame thread, outside the physics step.
         void update(Services&,const ni::Frame&);
         // Releases every owned actor. Native removal runs only while the actor's
-        // world is still live (Update and the disable path); Retire just forgets.
+        // world is still live (Update and the disable path).
         void clear(bool worldLive);
+        // ROCK's Retire: also sent for interrupted frames (Pip-Boy and other
+        // menus) while the world lives on. Redux's ragdolls are then removed,
+        // never left in the world undriven; a lost world is only forgotten.
+        void retire(const ni::Frame&);
     private:
         struct Owned {
             RE::ActorHandle handle{};
