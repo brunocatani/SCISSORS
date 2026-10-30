@@ -53,7 +53,11 @@ namespace redux {
         return result.valid;
     }
     bool BladePenetration::target(Services& api,havok::BodySample& body) {
-        return _contact.valid&&_contact.world==_world&&api.read(_contact.target.body,body)&&body.identity==_contact.target&&(body.filter&0x7F)==_contact.layer;
+        if(!_contact.valid||_contact.world!=_world||!api.read(_contact.target.body,body)||body.identity!=_contact.target)return false;
+        // An NPC's limbs move between BipedNoCC (33) and Biped (8) when its
+        // ragdoll enters or leaves the world; the body and blade stay.
+        const auto layer=body.filter&0x7F;
+        return layer==_contact.layer||(penetrable(layer)&&penetrable(_contact.layer));
     }
     void BladePenetration::contact(Services& api,const ni::Contact& event) {
         if(!_blade.valid||event.weaponSlot!=_slot||event.frame.world!=_world||event.weapon!=_weapon||!penetrable(event.targetLayer)||
@@ -83,7 +87,7 @@ namespace redux {
         }
         _depth=_reached=_friction=0;_deep=_skewered=_drag=false;
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
-        _contact={};_contacts.clear();_physicsFailed.store(false,std::memory_order_release);
+        _contact={};_contacts.clear();_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
     void BladePenetration::retire(Services& api) {
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
@@ -110,9 +114,13 @@ namespace redux {
         if(!supported&&!_blade.valid&&!active)return;
         std::uint32_t ownsPair=0;
         if(active)api.native->hasWeaponContactExclusion(api.owner,_slot,&_contact.target,&ownsPair);
-        if(active&&(frame.frame.world!=_world||!supported||frame.supportOwnsPose||_physicsFailed.load(std::memory_order_acquire)||!ownsPair||
-            blade::dot(next.axisLocal,_blade.axisLocal)<0.999f||blade::dot(blade::difference(next.tipLocal,_blade.tipLocal),blade::difference(next.tipLocal,_blade.tipLocal))>0.01f)) {
-            abandon("source-or-target-invalid");return;
+        if(active) {
+            constexpr const char* kStepFailures[]{"","physics-world","physics-target-read","physics-target-identity","physics-timing","physics-teleport","physics-rotation","physics-anchor"};
+            const auto failure=_physicsFailed.load(std::memory_order_acquire);
+            const char* reason=frame.frame.world!=_world?"world-changed":!supported?"blade-unsupported":frame.supportOwnsPose?"support-owns-pose":
+                failure!=StepFailure::None?kStepFailures[static_cast<std::size_t>(failure)]:!ownsPair?"contact-exclusion-lost":
+                blade::dot(next.axisLocal,_blade.axisLocal)<0.999f||blade::dot(blade::difference(next.tipLocal,_blade.tipLocal),blade::difference(next.tipLocal,_blade.tipLocal))>0.01f?"blade-geometry-changed":nullptr;
+            if(reason){abandon(reason);return;}
         }
         _blade=next;_world=frame.frame.world;_weapon=frame.body;_scale=frame.requestedWeapon.scale;_center=fromApi(frame.centerWeaponLocal);
         if(!_blade.valid||frame.supportOwnsPose||_unavailable)return;
@@ -185,7 +193,7 @@ namespace redux {
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);
             const std::string_view bone=owner&&owner->name.c_str()?owner->name.c_str():"";
             _part=blade::part(bone);
-            _physicsFailed.store(false,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
+            _physicsFailed.store(StepFailure::None,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
             spdlog::info("BLADE entered: slot={} weapon={} target={} layer={} bone={} by={} speed={:.2f}m/s travel={:.2f} normal={:.2f} pressure={:.1f}gu maximumDepth={:.1f}gu",
                 _slot,_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,entry.pressure,depth);
             if(telemetry::active()) {
@@ -196,6 +204,7 @@ namespace redux {
                 telemetry::write(_frameIndex,p);
             }
         } else if(!target(api,targetBody)){abandon("target-lost");return;}
+        else _contact.layer=targetBody.filter&0x7F;
         const auto& targetPose=targetBody.world;
         const auto command=blade::guide(_blade,_entry,targetPose,requested,depth);
         const auto actual=blade::guide(_blade,_entry,targetPose,physical,depth);
@@ -239,12 +248,15 @@ namespace redux {
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {
         if(!_slider.valid())return true;
         havok::BodySample body{};
-        if(_physicsFailed.load(std::memory_order_acquire)||frame.world!=_world||!target(api,body)||!frame.timingValid||frame.timingFallback||
-            !std::isfinite(frame.substepSeconds)||frame.substepSeconds<=0.000001f||frame.substepSeconds>0.25f||
-            physics_math::translationDeltaGameUnits(_lastTarget,body.world)>physics_math::kDivergenceTeleportDistanceGameUnits||
-            physics_math::rotationDeltaDegrees(_lastTarget,body.world)>90||!_anchor.drive(api.havok,body.raw,frame.substepSeconds)) {
-            _physicsFailed.store(true,std::memory_order_release);return false;
-        }
+        if(_physicsFailed.load(std::memory_order_acquire)!=StepFailure::None)return false;
+        const auto fail=[&](StepFailure failure){_physicsFailed.store(failure,std::memory_order_release);return false;};
+        if(frame.world!=_world)return fail(StepFailure::World);
+        if(!_contact.valid||!api.read(_contact.target.body,body))return fail(StepFailure::TargetRead);
+        if(!target(api,body))return fail(StepFailure::TargetIdentity);
+        if(!frame.timingValid||frame.timingFallback||!std::isfinite(frame.substepSeconds)||frame.substepSeconds<=0.000001f||frame.substepSeconds>0.25f)return fail(StepFailure::Timing);
+        if(physics_math::translationDeltaGameUnits(_lastTarget,body.world)>physics_math::kDivergenceTeleportDistanceGameUnits)return fail(StepFailure::Teleport);
+        if(physics_math::rotationDeltaDegrees(_lastTarget,body.world)>90)return fail(StepFailure::Rotation);
+        if(!_anchor.drive(api.havok,body.raw,frame.substepSeconds))return fail(StepFailure::Anchor);
         _lastTarget=body.world;
         if(_drag&&!drag(api,body,frame.substepSeconds))_drag=false;
         return true;

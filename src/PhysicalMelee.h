@@ -71,6 +71,8 @@ namespace redux {
         std::size_t _speedCount{},_speedNext{};
         float _strikerSpeed{};
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
+        // The latest weapon clash, for the per-second report (game thread).
+        std::array<char,32> _clashBone{};std::uint32_t _clashLayer{},_clashActor{};
         std::uint64_t _lastReport{};
         [[nodiscard]] const char* label() const {return _striker==Striker::Weapon?"slot":"hand";}
         Surface resolveSurface(Services&,const ni::WeaponFrame&);

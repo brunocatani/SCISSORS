@@ -53,7 +53,7 @@ namespace redux::native_melee {
         // default unarmed form), and the HitData builder (1042950) reads the
         // weapon only from that instance. apply() checks the index is free.
         constexpr std::uint32_t kUnarmedEquipIndex=2;
-        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{};float weapon{},limb{};};
+        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{},built{},otherTarget{};float weapon{},limb{};};
         thread_local Context* current{};
         struct Recent {Submitted strike{};std::uint64_t time{};};
         std::mutex recentLock;
@@ -96,8 +96,9 @@ namespace redux::native_melee {
             auto* context=current;
             if(!context||projectile||!data||context->applied) {impact(data,projectile);return;}
             const auto attacker=data->aggressor.get(),target=data->target.get();
+            context->built=true;
             if(attacker.get()!=RE::PlayerCharacter::GetSingleton()||target.get()!=context->strike->target) {
-                impact(data,projectile);return;
+                context->otherTarget=true;impact(data,projectile);return;
             }
             const auto& strike=*context->strike;
             const auto copy=[](auto& output,const RE::NiPoint3& input){output.x=input.x;output.y=input.y;output.z=input.z;};
@@ -225,16 +226,24 @@ namespace redux::native_melee {
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
     bool apply(const Strike& strike,Damage* damage) {
         auto* player=RE::PlayerCharacter::GetSingleton();
-        if(!enabled.load(std::memory_order_acquire)||current||!player||!strike.target||strike.target==player||
-            strike.target->IsDead(false)||!strike.node||!strike.node->collisionObject||
-            (!strike.unarmed&&strike.weaponSlot>1)||!std::isfinite(strike.damageScale)||strike.damageScale<=0)return false;
+        // Each refusal is logged: strikes are deliberate and rare.
+        const auto refuse=[&](const char* reason){
+            spdlog::info("PHYSICAL_MELEE native refused: target={:08X} node={} reason={}",strike.target?strike.target->GetFormID():0u,
+                strike.node&&strike.node->name.c_str()?strike.node->name.c_str():"",reason);
+            return false;
+        };
+        if(!enabled.load(std::memory_order_acquire))return refuse("disabled");
+        if(current||!player||!strike.target||strike.target==player)return refuse("invalid-call");
+        if(strike.target->IsDead(false))return refuse("target-dead");
+        if(!strike.node||!strike.node->collisionObject)return refuse("node-without-collision");
+        if((!strike.unarmed&&strike.weaponSlot>1)||!std::isfinite(strike.damageScale)||strike.damageScale<=0)return refuse("invalid-strike");
         // Native equip index of the strike: the engine default for the primary,
         // 1 for the second weapon. E57EB0 passes it through E5F8B0/E50A40 to
         // E803D0, which matches it by value against each equipped item's
         // index in the actor's process list; an absent index yields no weapon.
         const auto equipIndex=strike.unarmed?kUnarmedEquipIndex:strike.weaponSlot==0?*defaultEquipIndex:1u;
-        if(weapon(player,equipIndex)!=(strike.unarmed?0u:strike.weaponForm))return false;
-        if(isWeaponContact(strike.target,strike.node))return false;
+        if(weapon(player,equipIndex)!=(strike.unarmed?0u:strike.weaponForm))return refuse("equipped-weapon-mismatch");
+        if(isWeaponContact(strike.target,strike.node))return refuse("weapon-contact");
         const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
         auto* part=data&&index<26?data->partArray[index]:nullptr;
         if(!part||part->data.type>=26){spdlog::warn("PHYSICAL_MELEE rejected: unmapped limb target={:08X} node={}",strike.target->GetFormID(),strike.node->name.c_str());return false;}
@@ -246,6 +255,7 @@ namespace redux::native_melee {
         // hit path itself is intact, including hit events and strike effects.
         hit(player,strike.target,equipIndex,nullptr);
         if(damage)*damage={context.weapon,context.limb};
+        if(!context.applied)(void)refuse(!context.built?"engine-built-no-hit":context.otherTarget?"engine-hit-other-target":"impact-not-applied");
         // The torso is the whole body to the engine; only limbs and heads sever.
         const auto struck=part->data.type;
         if(strike.sever&&context.applied&&struck!=0) {

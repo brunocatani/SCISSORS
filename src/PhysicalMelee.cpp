@@ -205,7 +205,9 @@ namespace redux {
             // A blocked weapon clash must not consume the actor's flesh-hit
             // latch: the striker can subsequently slide onto an actual limb.
             if(native_melee::isWeaponContact(actor.get(),node)) {
-                _weaponClashes.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
+                _weaponClashes.fetch_add(1,std::memory_order_relaxed);
+                std::snprintf(_clashBone.data(),_clashBone.size(),"%s",bone?bone:"");_clashLayer=contact.layer;_clashActor=actor->GetFormID();
+                emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
             }
             if(!std::isfinite(contact.closing)){emit(frameIndex,contact,Outcome::NoNormal,actor->GetFormID(),bone);continue;}
             const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,kind,contact.strikerSpeed});
@@ -339,8 +341,8 @@ namespace redux {
             _lastReport=currentTime;
             const auto dropped=_dropped.exchange(0),stationary=_stationary.exchange(0),outside=_outside.exchange(0);
             const auto clashes=_weaponClashes.exchange(0);
-            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: {}={} slow={} offSurface={} weaponClash={} overflow={}",
-                label(),_index,stationary,outside,clashes,dropped);
+            if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: {}={} slow={} offSurface={} weaponClash={} (last actor={:08X} layer={} bone={}) overflow={}",
+                label(),_index,stationary,outside,clashes,_clashActor,_clashLayer,_clashBone.data(),dropped);
         }
     }
 }

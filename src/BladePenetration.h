@@ -65,7 +65,9 @@ namespace redux {
         RE::NiPoint3 _previousHmd{};
         bool _previousValid{};
         ShapeView _shapes;
-        std::atomic<bool> _physicsFailed{};
+        // Why the physics step gave up the slider (0 = it did not), for the release log.
+        enum class StepFailure : std::uint8_t { None, World, TargetRead, TargetIdentity, Timing, Teleport, Rotation, Anchor };
+        std::atomic<StepFailure> _physicsFailed{StepFailure::None};
         bool resolve(Services&,const ni::WeaponFrame&,blade::Blade&);
         bool target(Services&,havok::BodySample&);
         bool drag(Services&,const havok::BodySample&,float seconds);
