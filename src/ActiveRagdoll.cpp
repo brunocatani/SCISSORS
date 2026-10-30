@@ -272,7 +272,7 @@ namespace redux::active_ragdoll {
         using PostPhysics=void(*)(void*,void*,float,void*);PostPhysics postPhysics{};
         struct PoseStat {std::atomic<std::uint32_t> samples{},bones{};std::atomic<float> mean{},max{};std::atomic<std::int32_t> worst{-1};std::atomic<std::uint64_t> top{};};
         PoseStat poseStat{};
-        float poseAngles[256]{};std::atomic<std::uintptr_t> poseSkeleton{};std::atomic<int> poseCount{};
+        float poseAngles[256]{};float poseAxes[256][3]{};std::atomic<std::uintptr_t> poseSkeleton{};std::atomic<int> poseCount{};
         float quatAngle(const float* a,const float* b) {
             float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];dot=std::fabs(dot);if(dot>1.0f)dot=1.0f;
             return 2.0f*std::acos(dot)*57.29578f;
@@ -294,6 +294,10 @@ namespace redux::active_ragdoll {
             const auto character=read<std::uintptr_t>(key+0x68);const auto setup=character?read<std::uintptr_t>(character+0x78):0;
             poseSkeleton.store(setup?read<std::uintptr_t>(setup+0x20):0);poseCount.store(count);
             for(int i=0;i<count;++i){const float angle=quatAngle(before+i*12+4,after+i*12+4);sum+=angle;poseAngles[i]=angle;
+                {// error axis in the bone's local frame: q_err = conj(before) * after
+                 const float* a=before+i*12+4;const float* b=after+i*12+4;const float ax=-a[0],ay=-a[1],az=-a[2],aw=a[3];
+                 const float x=aw*b[0]+ax*b[3]+ay*b[2]-az*b[1],y=aw*b[1]-ax*b[2]+ay*b[3]+az*b[0],z=aw*b[2]+ax*b[1]-ay*b[0]+az*b[3];
+                 const float l=std::sqrt(x*x+y*y+z*z);poseAxes[i][0]=l>1e-6f?x/l:0;poseAxes[i][1]=l>1e-6f?y/l:0;poseAxes[i][2]=l>1e-6f?z/l:0;}
                 if(angle>worst){worst=angle;worstIndex=i;}if(angle>20.0f&&i<64)top|=std::uint64_t{1}<<i;}
             poseStat.samples.fetch_add(1);poseStat.bones.store(static_cast<std::uint32_t>(count));poseStat.mean.store(sum/count);
             if(worst>poseStat.max.load()){poseStat.max.store(worst);poseStat.worst.store(worstIndex);}poseStat.top.fetch_or(top);
@@ -481,9 +485,10 @@ namespace redux::active_ragdoll {
                 const auto bones=read<std::uintptr_t>(skeleton+0x28);const int n=(std::min)(read<int>(skeleton+0x30),poseCount.load());
                 std::array<int,256> order{};for(int i=0;i<n;++i)order[i]=i;
                 std::sort(order.begin(),order.begin()+n,[](int a,int b){return poseAngles[a]>poseAngles[b];});
-                std::string text;for(int k=0,shown=0;k<n&&shown<24;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
+                std::string text;for(int k=0,shown=0;k<n&&shown<8;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
                     if(name&&std::strncmp(reinterpret_cast<const char*>(name),"Weapon",6)==0)continue;++shown;
-                    text+=fmt::format(" {}:{}={:.0f}",order[k],name?reinterpret_cast<const char*>(name):"?",poseAngles[order[k]]);}
+                    text+=fmt::format(" {}:{}={:.0f}({:.2f},{:.2f},{:.2f})",order[k],name?reinterpret_cast<const char*>(name):"?",poseAngles[order[k]],
+                        poseAxes[order[k]][0],poseAxes[order[k]][1],poseAxes[order[k]][2]);}
                 int over=0;for(int i=0;i<n;++i)over+=poseAngles[i]>10.0f;
                 spdlog::info("AR diag bones: over10={}/{}{}",over,n,text);
             }
