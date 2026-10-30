@@ -240,6 +240,32 @@ namespace redux::active_ragdoll {
             }
             return addRagdoll(manager,args);
         }
+        // DIAG pose error: animation pose before native postPhysics vs result.
+        using PostPhysics=void(*)(void*,void*,float,void*);PostPhysics postPhysics{};
+        struct PoseStat {std::atomic<std::uint32_t> samples{},bones{};std::atomic<float> mean{},max{};std::atomic<std::int32_t> worst{-1};std::atomic<std::uint64_t> top{};};
+        PoseStat poseStat{};
+        float quatAngle(const float* a,const float* b) {
+            float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];dot=std::fabs(dot);if(dot>1.0f)dot=1.0f;
+            return 2.0f*std::acos(dot)*57.29578f;
+        }
+        void diagPostPhysics(void* driver,void* context,float value,void* output) noexcept {
+            const auto key=reinterpret_cast<std::uintptr_t>(driver);bool owned=false;
+            for(const auto& slot:ownedDrivers)owned|=key&&slot.load(std::memory_order_acquire)==key;
+            auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
+            if(!master||master->numTracks<3){postPhysics(driver,context,value,output);return;}
+            const auto& pose=reinterpret_cast<TrackHeader*>(master+1)[2];
+            const int count=(std::min)(static_cast<int>(pose.numData),256);
+            thread_local float before[256*12];
+            if(count>0)std::memcpy(before,data(master,pose),static_cast<std::size_t>(count)*48);
+            postPhysics(driver,context,value,output);
+            if(count<=0)return;
+            const auto* after=reinterpret_cast<const float*>(data(master,pose));
+            float sum=0,worst=0;int worstIndex=-1;std::uint64_t top=0;// top: bones above 20 deg (bit per index<64)
+            for(int i=0;i<count;++i){const float angle=quatAngle(before+i*12+4,after+i*12+4);sum+=angle;
+                if(angle>worst){worst=angle;worstIndex=i;}if(angle>20.0f&&i<64)top|=std::uint64_t{1}<<i;}
+            poseStat.samples.fetch_add(1);poseStat.bones.store(static_cast<std::uint32_t>(count));poseStat.mean.store(sum/count);
+            if(worst>poseStat.max.load()){poseStat.max.store(worst);poseStat.worst.store(worstIndex);}poseStat.top.fetch_or(top);
+        }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
         bool callTargets(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
@@ -286,6 +312,7 @@ namespace redux::active_ragdoll {
         movementRoute=reinterpret_cast<MovementRoute>(F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute)));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
+        postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+0x16A429A,reinterpret_cast<std::uintptr_t>(&diagPostPhysics))); // DIAG
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
         installed=true;spdlog::info("Active ragdoll ready: driveToPose step site, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add sites verified");return true;
     }
@@ -416,6 +443,8 @@ namespace redux::active_ragdoll {
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
+            if(poseStat.samples.load())spdlog::info("AR diag pose: samples={} bones={} meanDeg={:.1f} maxDeg={:.1f} worstBone={} over20={:016X}",poseStat.samples.exchange(0),
+                poseStat.bones.load(),poseStat.mean.load(),poseStat.max.exchange(0.0f),poseStat.worst.exchange(-1),poseStat.top.exchange(0)); // DIAG
             _logInterval=1.0f;
         }
     }
