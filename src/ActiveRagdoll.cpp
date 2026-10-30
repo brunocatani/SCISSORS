@@ -267,13 +267,15 @@ namespace redux::active_ragdoll {
         NodeFromBody nodeFromBody{};
         // Every dynamic body's node passes here each frame; only an owned
         // hand's write is turned by its twist (new row j = sum_i T[i][j] row i).
+        std::atomic<std::uint32_t> diagCalls{},diagHits{};std::atomic<float> diagTwist{}; // DIAG
         void twistedNodeFromBody(void* collision,float* world) noexcept {
+            diagCalls.fetch_add(1,std::memory_order_relaxed); // DIAG
             const auto node=collision?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collision)+kCollisionNode):0;
             for(std::size_t i=0;node&&i<handNodes.size();++i) {
                 if(handNodes[i].load(std::memory_order_acquire)!=node)continue;
                 const auto packed=handTwists[i].load(std::memory_order_relaxed);
                 float x{},w{};const auto a=static_cast<std::uint32_t>(packed),b=static_cast<std::uint32_t>(packed>>32);std::memcpy(&x,&a,4);std::memcpy(&w,&b,4);
-                const float c=1.0f-2.0f*x*x,s=2.0f*x*w; // rotation about x: T[1][1]=T[2][2]=c, T[2][1]=s, T[1][2]=-s
+                const float c=1.0f-2.0f*x*x,s=2.0f*x*w;diagHits.fetch_add(1,std::memory_order_relaxed);if(i==0)diagTwist.store(2.0f*std::asin((std::min)(1.0f,std::fabs(x)))*57.29578f); // DIAG // rotation about x: T[1][1]=T[2][2]=c, T[2][1]=s, T[1][2]=-s
                 float y[3],z[3];
                 for(int k=0;k<3;++k){y[k]=c*world[4+k]+s*world[8+k];z[k]=-s*world[4+k]+c*world[8+k];}
                 for(int k=0;k<3;++k){world[4+k]=y[k];world[8+k]=z[k];}
@@ -525,6 +527,7 @@ namespace redux::active_ragdoll {
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
             const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
+            spdlog::info("AR diag node: calls={} handHits={} rightTwist={:.0f} nodes={:X}/{:X}",diagCalls.exchange(0),diagHits.exchange(0),diagTwist.load(),handNodes[0].load(),handNodes[1].load()); // DIAG
             if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
