@@ -21,6 +21,11 @@ namespace redux::active_ragdoll {
         // 1416A40B0 (graph update) maps the simulated ragdoll pose back onto the
         // animation pose through postPhysics; the driver is graph+0x208 again.
         constexpr std::uintptr_t kPostPhysics=0x177FCE0,kPostPhysicsCall=0x16A429A;
+        // bhkNPCollisionObject's world update (141E09890) writes a dynamic
+        // body's transform onto its scene node (141E06B00: node world +0x70,
+        // rows are the local axes, translation +0xA0). Ragdoll bone nodes take
+        // their bodies' transforms here, after the graph wrote the pose.
+        constexpr std::uintptr_t kNodeFromBody=0x1E06B00,kNodeFromBodyCall=0x1E09B56,kCollisionNode=0x10;
         // BSAnimationGraphManager functions: each locks the manager (+0xC8) and
         // runs a functor per graph; the functor call at +0x8F identifies each one.
         constexpr std::uintptr_t kAddRagdoll=0xDB4CC0,kRemoveRagdoll=0xE26240,kSetWorld=0xDB4DF0,kFunctorCall=0x8F;
@@ -183,12 +188,14 @@ namespace redux::active_ragdoll {
         }
 
         // The human ragdoll holds each hand on a limited hinge off the forearm,
-        // which cannot twist about the forearm, so the mapped-back hand loses
-        // the animation's forearm twist (61 degrees on a two-handed bat grip,
-        // error axis the hand's long axis; widening the joint limits changes
-        // nothing). Each hand keeps the simulated swing and takes back the
-        // animation's twist about its long axis (local x); the bones below it
-        // (fingers, weapon) have no bodies and keep their animation pose.
+        // which cannot twist about the forearm, so the simulated hand loses the
+        // animation's forearm twist (61 degrees on a two-handed bat grip, error
+        // axis the hand's long axis; widening the joint limits changes
+        // nothing). The hand node is written from its body, so the twist goes
+        // back there: postPhysics measures it per hand (animation against the
+        // mapped-back simulation, twist about local x) and the body-to-node
+        // write applies it, keeping the simulated swing. The bones below the
+        // hands (fingers, weapon) have no bodies and keep their animation pose.
         struct Quat {float x,y,z,w;};
         Quat multiply(const Quat& a,const Quat& b) {
             return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
@@ -226,33 +233,53 @@ namespace redux::active_ragdoll {
             }
             map.skeleton=skeleton;map.count=count;return &map;
         }
-        std::atomic<std::uint32_t> diagOwned{},diagMapped{},diagNoMap{};std::atomic<float> diagBefore{},diagAfter{}; // DIAG
-        float diagAngle(const Quat& a,const Quat& b){float d=std::fabs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w);if(d>1)d=1;return 2*std::acos(d)*57.29578f;} // DIAG
+        // Per owner slot and hand (right, left): the hand's scene node, and the
+        // twist (x and w of a quaternion about local x) postPhysics measured.
+        std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity*2> handNodes{};
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*2> handTwists{};
+        std::uint64_t packTwist(float x,float w){std::uint32_t a{},b{};std::memcpy(&a,&x,4);std::memcpy(&b,&w,4);return std::uint64_t{a}|(std::uint64_t{b}<<32);}
+        constexpr std::uint64_t kNoTwist=std::uint64_t{0x3F800000}<<32; // x 0, w 1
         void mapBack(void* driver,void* context,float weight,void* output) noexcept {
-            const auto key=reinterpret_cast<std::uintptr_t>(driver);bool owned=false;
-            for(std::size_t slot=0;key&&!owned&&slot<kDriverSlots;++slot)owned=ownedDrivers[slot].load(std::memory_order_acquire)==key;
+            const auto key=reinterpret_cast<std::uintptr_t>(driver);std::size_t owner=Runtime::kActorCapacity;
+            for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key){owner=slot/Runtime::kGraphCapacity;break;}
+            const bool owned=owner<Runtime::kActorCapacity;
             auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
             const HandMap* map=nullptr;std::byte* pose=nullptr;
             if(master&&master->numTracks>static_cast<std::int32_t>(kPoseTrack)&&master->numTracks<128) {
                 const auto& header=reinterpret_cast<TrackHeader*>(master+1)[kPoseTrack];
                 if(usable(*master,header,kPoseBoneBytes)&&header.elementSize==kPoseBoneBytes&&(map=handMap(key,header.numData)))pose=data(master,header);
             }
-            if(owned)diagOwned.fetch_add(1);if(owned&&!pose)diagNoMap.fetch_add(1);if(pose)diagMapped.fetch_add(1); // DIAG
             if(!pose){postPhysics(driver,context,weight,output);return;}
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
             for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
             Quat before[2]{};for(std::size_t h=0;h<2;++h)std::memcpy(&before[h],pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
             postPhysics(driver,context,weight,output);
             for(std::size_t h=0;h<2;++h) {
-                auto* rotation=pose+map->hands[h]*kPoseBoneBytes+kPoseRotation;Quat after{};std::memcpy(&after,rotation,sizeof(after));
-                if(h==0)diagBefore.store(diagAngle(before[0],after)); // DIAG
+                Quat after{};std::memcpy(&after,pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(after));
                 const Quat inverse{-after.x,-after.y,-after.z,after.w};const auto delta=multiply(inverse,before[h]);
                 const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
-                if(length<1e-6f)continue; // a half turn of pure swing: no twist to restore
-                const auto restored=multiply(after,Quat{delta.x/length,0.0f,0.0f,delta.w/length});
-                std::memcpy(rotation,&restored,sizeof(restored));if(h==0)diagAfter.store(diagAngle(before[0],restored)); // DIAG
+                // A half turn of pure swing has no twist to restore.
+                handTwists[owner*2+h].store(length<1e-6f?kNoTwist:packTwist(delta.x/length,delta.w/length),std::memory_order_relaxed);
             }
             for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
+        }
+        using NodeFromBody=void(*)(void*,float*);
+        NodeFromBody nodeFromBody{};
+        // Every dynamic body's node passes here each frame; only an owned
+        // hand's write is turned by its twist (new row j = sum_i T[i][j] row i).
+        void twistedNodeFromBody(void* collision,float* world) noexcept {
+            const auto node=collision?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collision)+kCollisionNode):0;
+            for(std::size_t i=0;node&&i<handNodes.size();++i) {
+                if(handNodes[i].load(std::memory_order_acquire)!=node)continue;
+                const auto packed=handTwists[i].load(std::memory_order_relaxed);
+                float x{},w{};const auto a=static_cast<std::uint32_t>(packed),b=static_cast<std::uint32_t>(packed>>32);std::memcpy(&x,&a,4);std::memcpy(&w,&b,4);
+                const float c=1.0f-2.0f*x*x,s=2.0f*x*w; // rotation about x: T[1][1]=T[2][2]=c, T[2][1]=s, T[1][2]=-s
+                float y[3],z[3];
+                for(int k=0;k<3;++k){y[k]=c*world[4+k]+s*world[8+k];z[k]=-s*world[4+k]+c*world[8+k];}
+                for(int k=0;k<3;++k){world[4+k]=y[k];world[8+k]=z[k];}
+                break;
+            }
+            nodeFromBody(collision,world);
         }
         bool knocked(RE::Actor* actor) {
             auto* state=reinterpret_cast<std::byte*>(actor)+kActorState;
@@ -285,8 +312,9 @@ namespace redux::active_ragdoll {
             }
             return false;
         }
-        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count) {
+        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,2>& hands) {
             for(std::size_t i=0;i<ownedManagers.size();++i)if(ownedManagers[i].load(std::memory_order_relaxed)==manager) {
+                for(std::size_t h=0;h<2;++h){handTwists[i*2+h].store(kNoTwist,std::memory_order_relaxed);handNodes[i*2+h].store(hands[h],std::memory_order_release);}
                 for(std::uint32_t g=0;g<count;++g){snapSteps[i*Runtime::kGraphCapacity+g].store(kSnapSteps,std::memory_order_relaxed);
                     ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
                 return;
@@ -298,6 +326,7 @@ namespace redux::active_ragdoll {
                 auto expected=manager;
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
                 ownedActors[i].store(0,std::memory_order_release);
+                for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
             }
@@ -349,14 +378,15 @@ namespace redux::active_ragdoll {
         // The driver load right before the call (MOV RCX,[RDI+0x208]) pins the
         // per-step site; the manager functions are pinned by their functors.
         const bool site=callTargets(base,kDriveCall,kDriveToPose)&&std::memcmp(reinterpret_cast<void*>(base+kDriveCall-0x17),"\x48\x8b\x8f\x08\x02\x00\x00",7)==0&&
-            callTargets(base,kPostPhysicsCall,kPostPhysics)&&std::memcmp(reinterpret_cast<void*>(base+kPostPhysicsCall-4),"\x48\x8d\x55\xd7",4)==0;
+            callTargets(base,kPostPhysicsCall,kPostPhysics)&&std::memcmp(reinterpret_cast<void*>(base+kPostPhysicsCall-4),"\x48\x8d\x55\xd7",4)==0&&
+            callTargets(base,kNodeFromBodyCall,kNodeFromBody)&&std::memcmp(reinterpret_cast<void*>(base+kNodeFromBodyCall-4),"\x0f\x29\x55\xb7",4)==0;
         const bool movement=callTargets(base,kMovementRagdollQuery,kRagdollInWorld)&&std::memcmp(reinterpret_cast<void*>(base+kMovementRagdollQuery-4),"\x48\x8d\x55\x00",4)==0;
         const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&callTargets(base,kRouteLateCall,kMovementRoute);
         bool nativeAdds=true;for(const auto call:kNativeAddCalls)nativeAdds&=callTargets(base,call,kAddRagdoll);
         const bool manager=nativeAdds&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
             callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor);
         if(!site||!movement||!route||!manager) {
-            spdlog::error("Active ragdoll binary preflight failed (driveToPose and postPhysics sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
+            spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
         }
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
@@ -367,7 +397,8 @@ namespace redux::active_ragdoll {
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
         postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
-        installed=true;spdlog::info("Active ragdoll ready: driveToPose and postPhysics sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add sites verified");return true;
+        nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&twistedNodeFromBody)));
+        installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add sites verified");return true;
     }
 
     void Runtime::block(std::uint32_t form) {
@@ -423,9 +454,11 @@ namespace redux::active_ragdoll {
         }
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,actor->GetPosition()};
-        publishDrivers(manager,graphs.drivers.data(),graphs.count);
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} driverRemovesWhenIdle={}",
-            slot->form,graphs.count,needsWorld,removeWhenIdle);
+        std::array<std::uintptr_t,2> hands{};
+        if(auto* root=actor->Get3D())for(std::size_t h=0;h<2;++h)hands[h]=reinterpret_cast<std::uintptr_t>(root->GetObjectByName(RE::BSFixedString(kHandBones[h])));
+        publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} driverRemovesWhenIdle={} handNodes={}",
+            slot->form,graphs.count,needsWorld,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
     }
     void Runtime::discover(Services& api,const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
@@ -492,7 +525,6 @@ namespace redux::active_ragdoll {
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
             const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
-            spdlog::info("AR diag mapBack: owned={} mapped={} noMap={} rightHandBefore={:.0f} after={:.0f}",diagOwned.exchange(0),diagMapped.exchange(0),diagNoMap.exchange(0),diagBefore.load(),diagAfter.load()); // DIAG
             if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
