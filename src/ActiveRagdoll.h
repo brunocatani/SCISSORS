@@ -39,10 +39,13 @@ namespace redux::active_ragdoll {
             std::uint32_t graphCount{};
             bool assignedWorld{};
             RE::NiPoint3 position{}; // last update's, to tell placement from movement
+            float seconds{};         // diagnostic: owned time
+            float poseTraceWait{};   // diagnostic: next skeleton report
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
         std::array<Cooldown,kActorCapacity> _cooldowns{};
+        std::array<Cooldown,16> _poseTraces{}; // diagnostic: actors Redux does not own
         std::uintptr_t _world{};
         float _discovery{},_logInterval{},_scanReport{};
         // Why discovery passed over actors since the last report (game thread).
