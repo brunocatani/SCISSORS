@@ -65,6 +65,9 @@ namespace redux::active_ragdoll {
         // furniture), not this.
         constexpr std::uintptr_t kKnockFlags=0x130;
         constexpr std::uint32_t kKnockShift=22,kKnockMask=0xF;
+        // Life state in the same word, bits 18-21 (Actor::IsDead, vtable slot
+        // 0xC0 at 0x140DDA8B0): 3 unconscious, 8 bleedout.
+        constexpr std::uint32_t kLifeShift=18,kLifeMask=0xF,kLifeUnconscious=3,kLifeBleedout=8;
         // Sit/sleep state (sitting, sleeping, furniture): non-zero exactly when
         // bits 19-20 of Actor+0x134 are set (ActorState slot 0x25 at
         // 0x140E13A10; Kill and RagdollStartHandler test the same 0x180000).
@@ -113,9 +116,9 @@ namespace redux::active_ragdoll {
         std::array<std::atomic<std::uintptr_t>,kDriverSlots> ownedDrivers{};
         std::array<std::atomic<std::uint32_t>,kDriverSlots> snapSteps{};
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedActors{},ownedManagers{};
-        // Per owner: seated or special-idle actors go limp on a hit (limpOnHit,
-        // set by acquire); limp is set by the hit hook on any thread.
-        std::array<std::atomic<bool>,Runtime::kActorCapacity> limpOnHit{},limp{};
+        // Per owner: a seated or special-idle actor that dies or passes out
+        // goes limp (set by Update, read by the drive hook).
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> limp{};
         std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
         std::atomic<std::uint32_t> driveThread{};
         bool installed{};
@@ -314,9 +317,11 @@ namespace redux::active_ragdoll {
         }
         // The engine gives an actor's graphs the physics world only while this
         // is clear (0x140DC7760 asks slot 0x25 and passes null otherwise): a
-        // seated actor is posed outside the physics step. Its driven ragdoll
-        // follows the pose until a hit, after which the limbs collapse onto
-        // the root, so such an actor goes limp on a hit (applyLimp).
+        // seated actor is posed outside the physics step, and its graph world
+        // is the one Redux assigned. When such an actor dies or passes out,
+        // removing Redux's ragdoll and clearing that world leaves the engine's
+        // own ragdoll on a graph without a world: the limbs collapse onto the
+        // root. Redux keeps the ragdoll and world and makes it limp instead.
         bool seated(const RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kSitSleepFlags,sizeof(flags));
             return (flags&kSitSleepMask)!=0;
@@ -324,6 +329,12 @@ namespace redux::active_ragdoll {
         bool knocked(RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
             return ((flags>>kKnockShift)&kKnockMask)!=0;
+        }
+        // Dead, dying, unconscious, bleedout or knocked down.
+        bool downed(RE::Actor* actor) {
+            std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
+            const auto life=(flags>>kLifeShift)&kLifeMask;
+            return actor->IsDead(false)||life==kLifeUnconscious||life==kLifeBleedout||knocked(actor);
         }
         // Movement thread (actor update or the graph physics step): compares
         // pointers only, like drive.
@@ -344,11 +355,11 @@ namespace redux::active_ragdoll {
             return late;
         }
         // Drivers are published by acquire after a successful add.
-        bool publishOwner(std::uintptr_t actor,std::uintptr_t manager,bool limpWhenHit) {
+        bool publishOwner(std::uintptr_t actor,std::uintptr_t manager) {
             for(std::size_t i=0;i<ownedManagers.size();++i) {
                 std::uintptr_t empty=0;
                 if(ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel)) {
-                    limp[i].store(false,std::memory_order_relaxed);limpOnHit[i].store(limpWhenHit,std::memory_order_relaxed);
+                    limp[i].store(false,std::memory_order_relaxed);
                     ownedActors[i].store(actor,std::memory_order_release);return true;
                 }
             }
@@ -368,7 +379,7 @@ namespace redux::active_ragdoll {
                 auto expected=manager;
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
                 ownedActors[i].store(0,std::memory_order_release);
-                limpOnHit[i].store(false,std::memory_order_relaxed);limp[i].store(false,std::memory_order_relaxed);
+                limp[i].store(false,std::memory_order_relaxed);
                 for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
@@ -431,11 +442,6 @@ namespace redux::active_ragdoll {
         }
     }
 
-    void struck(const void* actor) noexcept {
-        const auto key=reinterpret_cast<std::uintptr_t>(actor);
-        for(std::size_t i=0;key&&i<ownedActors.size();++i)
-            if(ownedActors[i].load(std::memory_order_acquire)==key&&limpOnHit[i].load(std::memory_order_relaxed))limp[i].store(true,std::memory_order_release);
-    }
     bool owns(const void* actor) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(actor);
         for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
@@ -520,13 +526,13 @@ namespace redux::active_ragdoll {
         // The graph's world must be set for its physics step listener and for
         // add-to-world; Redux clears it again only if it set it (PLANCK's rule).
         // The engine withholds it from seated actors and special idles, whose
-        // ragdolls go limp on a hit (see seated()).
+        // ragdolls go limp when they die or pass out (see seated()).
         if(needsWorld){SetWorldArgs args{reinterpret_cast<void*>(frame.bhkWorld),false};(void)setWorld(holder.get(),&args);}
-        const bool limpWhenHit=needsWorld||seated(actor);
+        const bool limpWhenDown=needsWorld||seated(actor);
         // Published before the add: the next movement update must not see a
         // ragdolled actor and deactivate its character controller.
         const auto manager=reinterpret_cast<std::uintptr_t>(holder.get());
-        if(!publishOwner(reinterpret_cast<std::uintptr_t>(actor),manager,limpWhenHit)){if(needsWorld){SetWorldArgs args{};(void)setWorld(holder.get(),&args);}return;}
+        if(!publishOwner(reinterpret_cast<std::uintptr_t>(actor),manager)){if(needsWorld){SetWorldArgs args{};(void)setWorld(holder.get(),&args);}return;}
         bool added=false;(void)addRagdoll(holder.get(),&added);
         if(!added) {
             (void)claimOwner(manager);
@@ -535,11 +541,11 @@ namespace redux::active_ragdoll {
             block(actor->GetFormID());return;
         }
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
-            graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenHit,false,actor->GetPosition()};
+            graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpOnHit={} driverRemovesWhenIdle={} handNodes={}",
-            slot->form,graphs.count,needsWorld,limpWhenHit,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={}",
+            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
     }
     void Runtime::discover(const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
@@ -589,16 +595,27 @@ namespace redux::active_ragdoll {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root){release(slot,false,"unloaded");continue;}
+            // A seated or special-idle actor that dies or passes out keeps
+            // Redux's ragdoll and world, limp like a dead one (see seated()).
+            // A native add claims it as for any owner; it is let go without
+            // removal out of range, and removed if the actor recovers.
+            if(slot.limpWhenDown) {
+                const auto index=static_cast<std::size_t>(&slot-_owned.data());
+                const bool down=downed(actor.get());
+                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
+                if(limp[index].load(std::memory_order_relaxed)) {
+                    if(!published(slot.manager)){release(slot,false,"native ragdoll");continue;}
+                    if(!down){release(slot,true,"recovered");continue;}
+                    if(distanceSquared(actor->GetPosition(),frame.hmdPosition)>kRetainGame*kRetainGame)release(slot,false,"out of range (limp)");
+                    continue;
+                }
+            }
             // Native death and knockdown ragdolls belong to the engine, which
             // also removes the ragdoll after get-up. Death is seen here before
             // the engine's death ragdoll is added: Redux's own is removed now
             // (release removes only while Redux still holds the owner), never
             // left in the world undriven for the native add to find.
             if(actor->IsDead(false)){release(slot,true,"dead");continue;}
-            if(slot.limpOnHit&&!slot.limpLogged) {
-                const auto index=static_cast<std::size_t>(&slot-_owned.data());
-                if(limp[index].load(std::memory_order_acquire)){slot.limpLogged=true;spdlog::info("Active ragdoll limp: actor={:08X} hit while seated or in a special idle",slot.form);}
-            }
             // release() empties the slot: the form is kept for the block.
             const auto form=slot.form;
             if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form);continue;}
