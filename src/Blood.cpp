@@ -265,7 +265,8 @@ namespace redux::blood {
                 else{choice=atlas(Atlas::Blunt,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/2.5f);spin(p,random);}
                 break;
             case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,choice,(m.closing-1.5f)/3.0f);spin(p,random);break;
-            default:choice=single(Family::NpcEntry,random);side=skinSide(Family::NpcEntry,choice,random.next());upright(p,random);open=true;break;
+            // Gunshot art carries its own bleeding; no separate run below it.
+            default:choice=single(Family::NpcEntry,random);side=skinSide(Family::NpcEntry,choice,random.next());upright(p,random);break;
             }
             const bool placed=place(p,choice,side);
             logWound(hit,p,side,placed);
@@ -400,10 +401,8 @@ namespace redux::blood {
             auto p=skinPlacement(skin,cell,exit,mul(m.direction,-1.0f));
             upright(p,random);
             const auto choice=single(Family::NpcExit,random);
-            if(place(p,choice,skinSide(Family::NpcExit,choice,random.next()))) {
-                wounds.fetch_add(1,std::memory_order_relaxed);
-                bloodRun(p,m.direction,random.next(),random);
-            }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(place(p,choice,skinSide(Family::NpcExit,choice,random.next())))wounds.fetch_add(1,std::memory_order_relaxed);
+            else refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
             std::size_t i=0;
