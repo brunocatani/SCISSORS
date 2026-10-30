@@ -23,34 +23,39 @@ namespace redux::held_actors {
         constexpr Function kAssaultAlarm{0xDD46B0,"\x44\x88\x44\x24\x18\x55\x41\x55\x41\x56"sv,"assault alarm"};
         // Same native, afterwards: process, actor, target, null.
         constexpr Function kStartCombat{0xE8F700,"\x48\x8b\xc4\x53\x56\x57"sv,"start combat"};
-        // Actor.EvaluatePackage: actor, 0, reset AI.
-        constexpr Function kEvaluatePackage{0xDD0440,"\x40\x53\x56\x57\x48\x83\xec\x60"sv,"evaluate package"};
-        // ReferenceAlias.ForceRefTo: quest, alias ID, reference (quest running).
-        constexpr Function kForceAlias{0x5C5B70,"\x40\x55\x56\x41\x57\x48\x83\xec\x30"sv,"force alias"};
-        // ReferenceAlias.Clear: quest, alias (optional alias).
-        constexpr Function kClearAlias{0x5C5A00,"\x48\x85\xd2\x0f\x84\x83\x00\x00\x00"sv,"clear alias"};
         // ObjectReference.Say: speaker, topic, null, speak-as, target, in head.
         constexpr Function kSay{0x1493100,"\x48\x89\x5c\x24\x10\x48\x89\x6c\x24\x18\x56\x57"sv,"say"};
-        constexpr Function kFunctions[]{kPushActorAway,kAssaultAlarm,kStartCombat,kEvaluatePackage,kForceAlias,kClearAlias,kSay};
+        // IMovementPlannerDirectControl on MovementControllerNPC: take control
+        // (flag +0x1A3 switches the controller from movement state 2, path
+        // follower and avoiders, to state 8, the Planner Direct Control
+        // agent), movement angles, speed, release.
+        constexpr Function kDirectAcquire{0xFA78F0,"\x48\x83\xec\x28\x80\x79\x63\x00"sv,"direct control acquire"};
+        constexpr Function kDirectAngles{0xFA7970,""sv,"direct control angles"};
+        constexpr Function kDirectSpeed{0xFA79F0,""sv,"direct control speed"};
+        constexpr Function kDirectRelease{0xFA7AF0,""sv,"direct control release"};
+        constexpr Function kFunctions[]{kPushActorAway,kAssaultAlarm,kStartCombat,kSay,kDirectAcquire};
+
+        // MovementControllerNPC vtable and its IMovementPlannerDirectControl
+        // vtable (slots 1-3 and 5 above); the engine's own BSFixedString
+        // naming that interface for the controller's query (vtable slot 3).
+        constexpr std::uintptr_t kControllerVtable=0x2D87B28,kPlannerDirectVtable=0x2D87CB8,kPlannerDirectName=0x5B34840;
+        constexpr std::size_t kActorMovementController=0x318;
+        constexpr std::string_view kPlannerDirectInterface="IMovementPlannerDirectControl"sv;
 
         using PushActorAway=void(*)(RE::AIProcess*,RE::Actor*,const RE::NiPoint3*,float);
         using AssaultAlarm=void(*)(RE::Actor*,RE::Actor*,bool);
         using StartCombat=void(*)(RE::AIProcess*,RE::Actor*,RE::Actor*,void*);
-        using EvaluatePackage=void(*)(RE::Actor*,bool,bool);
-        using ForceAlias=void(*)(RE::TESQuest*,std::uint32_t,RE::TESObjectREFR*);
-        using ClearAlias=void(*)(RE::TESQuest*,RE::BGSBaseAlias*);
         using Say=void(*)(RE::TESObjectREFR*,RE::TESForm*,void*,RE::Actor*,RE::TESObjectREFR*,bool);
-        PushActorAway pushActorAway{};AssaultAlarm assaultAlarm{};StartCombat startCombat{};EvaluatePackage evaluatePackage{};
-        ForceAlias forceAlias{};ClearAlias clearAlias{};Say say{};
+        using QueryInterface=void*(*)(void*,const RE::BSFixedString*);
+        using DirectCall=void(*)(void*);
+        using DirectAngles=void(*)(void*,const float*);
+        using DirectSpeed=void(*)(void*,float);
+        PushActorAway pushActorAway{};AssaultAlarm assaultAlarm{};StartCombat startCombat{};Say say{};
+        DirectCall directAcquire{},directRelease{};DirectAngles directAngles{};DirectSpeed directSpeed{};
+        std::uintptr_t controllerVtable{},plannerDirectVtable{};
+        const RE::BSFixedString* plannerDirectName{};
         bool installed{};
 
-        // SCISSORS_Redux.esp: a start-enabled quest whose two optional
-        // aliases carry ReduxHeldNpcFollowPlayer (FollowPlayer template,
-        // near follow 50-90 units).
-        constexpr char kPlugin[]="SCISSORS_Redux.esp";
-        constexpr std::uint32_t kEscortQuest=0xB00;
-        RE::TESQuest* escort{};
-        std::array<RE::BGSBaseAlias*,2> aliases{};
         // Fallout4.esm ActorCollideWithActor topics: the vanilla lines an NPC
         // says when the player bumps into him.
         constexpr std::uint32_t kBumpTopics[]{0x0004789A,0x000711BE};
@@ -64,8 +69,11 @@ namespace redux::held_actors {
         constexpr float kYankMetresPerSecond=1.5f,kUnitsPerMetre=70.0f;
         constexpr float kGrabKnockdownHealth=6.0f;
         constexpr float kActionPointsPerSecond=3.0f,kHostileActionPointsPerSecond=10.0f,kHealthInfluence=0.8f;
-        // The escort stays while the hand lets go and grabs again.
-        constexpr float kReleaseGraceSeconds=1.0f;
+        // Steering (PLANCK's keep-offset on the hand): the actor walks to keep
+        // the held limb where it was, relative to his body, when grabbed.
+        // Speed in game units per second for each unit of error beyond the
+        // dead zone, capped at a run.
+        constexpr float kSteerDeadZoneGame=8.0f,kSteerGain=5.0f,kSteerMaxSpeed=350.0f;
         // A held foot or calf this far (horizontally) from the actor's root
         // pulls his leg out from under him: PLANCK's 35-unit bone displacement
         // measured against the standing pose.
@@ -79,21 +87,37 @@ namespace redux::held_actors {
             const float base=actor->GetPermanentActorValue(*values->health);
             return base>0.0f?std::clamp(actor->GetActorValue(*values->health)/base,0.0f,1.0f):1.0f;
         }
+        bool bodyPosition(Services& api,std::uint32_t body,RE::NiPoint3& out) {
+            havok::BodySample sample{};if(!api.read(body,sample))return false;
+            out=sample.world.translate;return true;
+        }
         bool footBone(Services& api,std::uint32_t body) {
             havok::BodySample sample{};
             if(!api.read(body,sample)||!sample.identity.ownerNode)return false;
             const std::string_view name=reinterpret_cast<RE::NiAVObject*>(sample.identity.ownerNode)->name.c_str();
             return std::ranges::find(kFootBones,name)!=std::end(kFootBones);
         }
-        bool footPulled(Services& api,std::uint32_t body,RE::Actor* actor) {
-            havok::BodySample sample{};if(!api.read(body,sample))return false;
-            const auto root=actor->GetPosition();const float x=sample.world.translate.x-root.x,y=sample.world.translate.y-root.y;
-            return x*x+y*y>kFootYankGame*kFootYankGame;
+        // Release also reaches dead or knocked actors: their controller keeps the mode.
+        RE::Actor* loadedActor(std::uint32_t form,RE::ObjectRefHandle handle) {
+            auto* object=form?RE::TESForm::GetFormByID(form):nullptr;auto* actor=object?object->As<RE::Actor>():nullptr;
+            return actor&&!actor->IsDeleted()&&actor->GetHandle()==handle?actor:nullptr;
         }
         RE::Actor* liveActor(std::uint32_t form) {
             auto* object=form?RE::TESForm::GetFormByID(form):nullptr;auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&!actor->IsDisabled()&&!actor->IsDead(false)&&actor->Get3D()?actor:nullptr;
         }
+        // The actor's planner direct-control interface, or null when his
+        // movement controller is missing or not an NPC controller.
+        void* plannerDirect(RE::Actor* actor) {
+            auto* controller=*reinterpret_cast<void**>(reinterpret_cast<std::byte*>(actor)+kActorMovementController);
+            if(!controller||*static_cast<std::uintptr_t*>(controller)!=controllerVtable)return nullptr;
+            const auto query=reinterpret_cast<QueryInterface>((*static_cast<std::uintptr_t**>(controller))[3]);
+            auto* direct=query(controller,plannerDirectName);
+            return direct&&*static_cast<std::uintptr_t*>(direct)==plannerDirectVtable?direct:nullptr;
+        }
+        // Heading (radians, FO4: forward = (sin h, cos h)) and local axes.
+        RE::NiPoint3 forwardOf(float heading){return {std::sin(heading),std::cos(heading),0.0f};}
+        RE::NiPoint3 rightOf(float heading){return {std::cos(heading),-std::sin(heading),0.0f};}
     }
 
     bool install() {
@@ -103,42 +127,67 @@ namespace redux::held_actors {
             if(std::memcmp(reinterpret_cast<const void*>(base+function.rva),function.prologue.data(),function.prologue.size())!=0) {
                 spdlog::error("Held NPC binary preflight failed at {} (0x{:X}); held NPCs stay unaffected",function.name,function.rva);return false;
             }
+        // The interface vtable must hold exactly the verified functions.
+        const auto* slots=reinterpret_cast<const std::uintptr_t*>(base+kPlannerDirectVtable);
+        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[5]!=base+kDirectRelease.rva) {
+            spdlog::error("Held NPC binary preflight failed at the planner direct-control vtable; held NPCs stay unaffected");return false;
+        }
         pushActorAway=reinterpret_cast<PushActorAway>(base+kPushActorAway.rva);assaultAlarm=reinterpret_cast<AssaultAlarm>(base+kAssaultAlarm.rva);
-        startCombat=reinterpret_cast<StartCombat>(base+kStartCombat.rva);evaluatePackage=reinterpret_cast<EvaluatePackage>(base+kEvaluatePackage.rva);
-        forceAlias=reinterpret_cast<ForceAlias>(base+kForceAlias.rva);clearAlias=reinterpret_cast<ClearAlias>(base+kClearAlias.rva);
-        say=reinterpret_cast<Say>(base+kSay.rva);
-        installed=true;spdlog::info("Held NPC behaviour ready: push, assault alarm, combat, package, alias and dialogue functions verified");return true;
+        startCombat=reinterpret_cast<StartCombat>(base+kStartCombat.rva);say=reinterpret_cast<Say>(base+kSay.rva);
+        directAcquire=reinterpret_cast<DirectCall>(base+kDirectAcquire.rva);directAngles=reinterpret_cast<DirectAngles>(base+kDirectAngles.rva);
+        directSpeed=reinterpret_cast<DirectSpeed>(base+kDirectSpeed.rva);directRelease=reinterpret_cast<DirectCall>(base+kDirectRelease.rva);
+        controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;
+        plannerDirectName=reinterpret_cast<const RE::BSFixedString*>(base+kPlannerDirectName);
+        installed=true;spdlog::info("Held NPC behaviour ready: push, assault alarm, combat, dialogue and planner direct-control functions verified");return true;
     }
-    void bindPlugin() {
-        escort=nullptr;aliases={};
-        auto* data=RE::TESDataHandler::GetSingleton();
-        auto* quest=data&&data->LookupModByName(kPlugin)?data->LookupForm<RE::TESQuest>(kEscortQuest,kPlugin):nullptr;
-        if(!quest||quest->aliases.size()<aliases.size()){spdlog::error("{} escort quest {:06X} missing; held NPCs will not follow",kPlugin,kEscortQuest);return;}
-        for(std::size_t i=0;i<aliases.size();++i)aliases[i]=quest->aliases[static_cast<std::uint32_t>(i)];
-        escort=quest;spdlog::info("Held NPC escort bound: quest {:08X} with {} aliases",quest->GetFormID(),aliases.size());
+    void bindNames() {
+        // The interface name is created by static initialization; checked
+        // once the game is running.
+        if(installed&&std::string_view{plannerDirectName->c_str()}!=kPlannerDirectInterface) {
+            spdlog::error("Held NPC planner direct-control name is '{}', not {}; held NPCs stay unaffected",plannerDirectName->c_str(),kPlannerDirectInterface);
+            installed=false;
+        }
     }
 
     Runtime::Held* Runtime::find(std::uint32_t form) noexcept {
         for(auto& held:_held)if(held.form==form)return &held;
         return nullptr;
     }
-    void Runtime::follow(Held& held,bool on) noexcept {
-        if(!escort||on==(held.alias>=0))return;
-        auto* actor=liveActor(held.form);
-        if(on) {
-            // The quest must be running (StartGameEnabled) to take a reference.
-            if(!actor||!(escort->data.flags&1))return;
-            int free=0;for(const auto& other:_held)if(other.alias==free)free=1;
-            for(const auto& other:_held)if(other.alias==free)return;
-            forceAlias(escort,aliases[free]->aliasID,actor);evaluatePackage(actor,false,false);held.alias=free;_aliasesFilled=true;
-        } else {
-            clearAlias(escort,aliases[held.alias]);held.alias=-1;
-            if(actor)evaluatePackage(actor,false,false);
+    void Runtime::steer(Services& api,Held& held,RE::Actor* actor) noexcept {
+        RE::NiPoint3 limb{};
+        if(!actor||!held.hands||!bodyPosition(api,held.body,limb)){release(held,actor);return;}
+        auto* direct=plannerDirect(actor);
+        if(!direct){release(held,actor);return;}
+        const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
+        const RE::NiPoint3 offset{limb.x-root.x,limb.y-root.y,0.0f};
+        if(!held.steering) {
+            // The limb's place relative to his body when grabbed is where he
+            // keeps it; a save's release and retake keeps the same rest.
+            if(!held.restValid) {
+                const auto forward=forwardOf(heading),right=rightOf(heading);
+                held.rest={offset.x*right.x+offset.y*right.y,offset.x*forward.x+offset.y*forward.y,0.0f};held.restValid=true;
+            }
+            directAcquire(direct);held.steering=true;
+            spdlog::info("Held NPC {:08X} steered by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
         }
-        spdlog::info("Held NPC {:08X} {} the player",held.form,on?"follows":"stops following");
+        const auto forward=forwardOf(heading),right=rightOf(heading);
+        const RE::NiPoint3 rest{right.x*held.rest.x+forward.x*held.rest.y,right.y*held.rest.x+forward.y*held.rest.y,0.0f};
+        const RE::NiPoint3 error{offset.x-rest.x,offset.y-rest.y,0.0f};
+        const float distance=length(error);
+        const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
+        // Pitch, roll, heading; he faces the way he walks.
+        const float angles[3]{0.0f,0.0f,speed>0.0f?std::atan2(error.x,error.y):heading};
+        directAngles(direct,angles);directSpeed(direct,speed);
+    }
+    void Runtime::release(Held& held,RE::Actor* actor) noexcept {
+        if(!held.steering)return;
+        held.steering=false;
+        if(auto* direct=actor?plannerDirect(actor):nullptr){directSpeed(direct,0.0f);directRelease(direct);}
+        spdlog::info("Held NPC {:08X} back to his own movement",held.form);
     }
     void Runtime::knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept {
         auto* process=actor?actor->currentProcess:nullptr;if(!process)return;
+        if(auto* held=find(actor->GetFormID()))release(*held,actor);
         RE::NiPoint3 away{direction.x,direction.y,0.0f};float size=length(away);
         if(size<1e-3f){const auto player=RE::PlayerCharacter::GetSingleton()->GetPosition(),self=actor->GetPosition();away={self.x-player.x,self.y-player.y,0.0f};size=length(away);}
         if(size>1e-3f)away*=1.0f/size;
@@ -154,12 +203,12 @@ namespace redux::held_actors {
         std::uint64_t command{};const auto status=api.grab->requestForceRelease(api.owner,&request,&command);
         if(status!=Status::Ok)spdlog::warn("Held NPC release refused: hand={} status={}",static_cast<unsigned>(state.hand),static_cast<unsigned>(status));
     }
-    void Runtime::clear() noexcept {
-        // Clearing an empty alias is a no-op in the engine.
-        if(escort&&_aliasesFilled)for(auto* alias:aliases)clearAlias(escort,alias);
-        _aliasesFilled=false;_held={};_hands={};_footCooldown=0;
+    void Runtime::releaseMovement() noexcept {
+        for(auto& held:_held)if(held.steering)release(held,loadedActor(held.form,held.handle));
     }
-    void Runtime::loaded() noexcept {_aliasesFilled=true;clear();}
+    void Runtime::clear() noexcept {
+        releaseMovement();_held={};_hands={};_footCooldown=0;
+    }
 
     void Runtime::update(Services& api,const ni::Frame& frame) {
         auto* player=RE::PlayerCharacter::GetSingleton();
@@ -192,9 +241,12 @@ namespace redux::held_actors {
                     if(actor->GetActorValue(*RE::ActorValue::GetSingleton()->health)<kGrabKnockdownHealth){releaseHand(api,state);held->pendingKnock=kPendingKnockSeconds;held->knockReason="grabbed at low health";}
                     break;}
                 if(held) {
+                    // The first hand on him steers; a new limb sets a new rest.
+                    if(!held->hands&&held->body!=state.primaryBodyId){release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;}
                     held->hands|=1u<<i;
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {
-                        if(footPulled(api,state.primaryBodyId,actor)) {
+                        RE::NiPoint3 foot{};const auto root=actor->GetPosition();
+                        if(bodyPosition(api,state.primaryBodyId,foot)&&(foot.x-root.x)*(foot.x-root.x)+(foot.y-root.y)*(foot.y-root.y)>kFootYankGame*kFootYankGame) {
                             // ROCK lets go first; the push follows once the hold ended.
                             releaseHand(api,state);_footCooldown=kFootYankCooldownSeconds;
                             held->pendingKnock=kPendingKnockSeconds;held->knockReason="foot yank";
@@ -218,24 +270,24 @@ namespace redux::held_actors {
         for(auto& held:_held) {
             if(!held.form)continue;
             auto* actor=liveActor(held.form);
-            if(!actor||actor->GetHandle()!=held.handle){follow(held,false);held={};continue;}
+            if(!actor||actor->GetHandle()!=held.handle){release(held,loadedActor(held.form,held.handle));held={};continue;}
             // A pending knockdown pushes once ROCK's hold has ended, so the
             // native ragdoll never takes bodies ROCK still drives.
             if(held.pendingKnock>0) {
-                held.pendingKnock-=delta;
+                held.pendingKnock-=delta;release(held,actor);
                 if(held.hands&&held.pendingKnock>0)continue;
                 if(!held.hands)knockDown(actor,actor->GetPosition()-player->GetPosition(),0.0f,held.knockReason);
                 else spdlog::warn("Held NPC {:08X} {} skipped: the hand did not let go",held.form,held.knockReason);
                 held.pendingKnock=0;
             }
             const bool touched=held.hands!=0;
-            if(touched){held.releaseGrace=kReleaseGraceSeconds;held.sinceTouched=0;held.grabbedSeconds+=delta;}
-            else {held.releaseGrace-=delta;held.sinceTouched+=delta;if(held.sinceTouched>=kStopDelaySeconds)held.grabbedSeconds-=delta;}
+            if(touched){held.sinceTouched=0;held.grabbedSeconds+=delta;}
+            else {held.restValid=false;held.sinceTouched+=delta;if(held.sinceTouched>=kStopDelaySeconds)held.grabbedSeconds-=delta;}
             held.grabbedSeconds=std::clamp(held.grabbedSeconds,0.0f,kMaxGrabSeconds);
             const bool teammate=RE::IsPlayerTeammate(*actor);
             const bool hostile=actor->GetHostileToActor(player);
             // Hostile actors fight instead of being led.
-            follow(held,(touched||held.releaseGrace>0)&&!hostile);
+            if(touched&&!hostile)steer(api,held,actor);else release(held,actor);
             if(!teammate) {
                 const auto previous=held.mood;
                 switch(held.mood) {
@@ -247,6 +299,7 @@ namespace redux::held_actors {
                 case Mood::VeryMiffed:
                     if(held.grabbedSeconds<=kVeryMiffedSeconds)held.mood=Mood::Miffed;
                     else if(held.grabbedSeconds>kAssaultSeconds&&!hostile) {
+                        release(held,actor);
                         assaultAlarm(actor,player,false);
                         if(actor->currentProcess&&!(actor->niFlags.flags&kNoCombatFlag))startCombat(actor->currentProcess,actor,player,nullptr);
                         held.mood=Mood::Assaulted;
@@ -265,7 +318,7 @@ namespace redux::held_actors {
                     actionPoints+=cost;costHands|=held.hands;
                 }
             }
-            if(!touched&&held.releaseGrace<=0&&held.mood==Mood::Normal&&held.grabbedSeconds<=0){follow(held,false);held={};}
+            if(!touched&&held.mood==Mood::Normal&&held.grabbedSeconds<=0)held={};
         }
 
         // PLANCK's grabbed-actor stamina cost, as Action Points.

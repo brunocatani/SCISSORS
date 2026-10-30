@@ -150,8 +150,8 @@ namespace redux {
             else if(status!=Status::NotReady&&!_registrationFailureLogged){_registrationFailureLogged=true;spdlog::error("Native interaction registration rejected: status={}",static_cast<unsigned>(status));}
         }
     public:
-        // A loaded save may carry an escort alias filled when it was made.
-        void loaded() noexcept {run([&]{_held.loaded();},true);}
+        // The movement controller saves its mode: nobody is saved led by the hand.
+        void saving() noexcept {run([&]{_held.releaseMovement();},true);}
         // Load time; without it NPC bodies stay off while other features run.
         void initialize() noexcept {run([&]{(void)_services.havok.initialize();},true);}
         void connect() noexcept {
@@ -197,9 +197,10 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
-        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();held_actors::bindPlugin();runtime().connect();break;
-        case F4SE::MessagingInterface::kPostLoadGame:runtime().loaded();runtime().connect();break;
+        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();held_actors::bindNames();runtime().connect();break;
+        case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
+        case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame:runtime().connect();break;
         // ROCK retires extension resources before world teardown and keeps the
         // registration across loading; the next ready update repopulates it.
