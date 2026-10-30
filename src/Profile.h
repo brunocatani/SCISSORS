@@ -1,0 +1,40 @@
+#pragma once
+#include <Windows.h>
+#include <array>
+#include <atomic>
+#include <cstdint>
+
+// Developer profiler (bDebugProfile): wall time of every Redux entry point,
+// summed per second and logged by the frame callback. Sections run on any
+// thread (ROCK callbacks, graph and physics jobs), so the totals are atomics.
+// Off, each Scope costs one relaxed load.
+namespace redux::profile {
+    enum class Section : std::uint32_t {
+        Frame, RagdollUpdate, NpcUpdate, FistUpdate, NpcStep, WeaponUpdate, WeaponStep, WeaponContact, HandContact,
+        DriveToPose, PostPhysics, NodeFromBody, Count
+    };
+    inline constexpr std::array<const char*,static_cast<std::size_t>(Section::Count)> kNames{
+        "frame","ragdollUpdate","npcUpdate","fistUpdate","npcStep","weaponUpdate","weaponStep","weaponContact","handContact",
+        "driveToPose","postPhysics","nodeFromBody"};
+    struct Totals {std::atomic<std::uint64_t> ticks{},calls{},maxTicks{};};
+    inline std::atomic<bool> enabled{};
+    inline std::array<Totals,static_cast<std::size_t>(Section::Count)> totals{};
+    inline std::uint64_t now() noexcept {LARGE_INTEGER value{};QueryPerformanceCounter(&value);return static_cast<std::uint64_t>(value.QuadPart);}
+
+    class Scope {
+        Section _section;std::uint64_t _start{};
+    public:
+        explicit Scope(Section section) noexcept:_section(section) {if(enabled.load(std::memory_order_relaxed))_start=now();}
+        ~Scope() {
+            if(!_start)return;
+            const auto elapsed=now()-_start;auto& total=totals[static_cast<std::size_t>(_section)];
+            total.ticks.fetch_add(elapsed,std::memory_order_relaxed);total.calls.fetch_add(1,std::memory_order_relaxed);
+            for(auto seen=total.maxTicks.load(std::memory_order_relaxed);elapsed>seen&&!total.maxTicks.compare_exchange_weak(seen,elapsed,std::memory_order_relaxed););
+        }
+        Scope(const Scope&)=delete;Scope& operator=(const Scope&)=delete;
+    };
+    // Owned active ragdolls and enabled supplemental limbs, set by their updates.
+    inline std::atomic<std::uint32_t> ragdolls{},supplements{};
+    // Frame callback: turns sampling on or off and logs the last second.
+    void report(bool on);
+}

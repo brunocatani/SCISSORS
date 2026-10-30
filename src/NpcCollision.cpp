@@ -1,5 +1,6 @@
 #include "NpcCollision.h"
 #include "Decals.h"
+#include "Profile.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/ProcessLists.h>
 #include <RE/NetImmerse/NiNode.h>
@@ -145,6 +146,7 @@ namespace redux {
             }
         }
         std::size_t active=0,pooled=0;for(const auto& slot:_actors)for(const auto& limb:slot.limbs){active+=limb.enabled;pooled+=limb.body.valid();}
+        profile::supplements.store(static_cast<std::uint32_t>(active),std::memory_order_relaxed);
         if(_logInterval<=0){if(active!=_lastActive||pooled!=_lastPooled||_driveFailures||_staleSuppressions)
             spdlog::info("NPC collision: active={} pooled={} driveFailures={} timingSuppressions={}",active,pooled,_driveFailures,_staleSuppressions);
             _lastActive=active;_lastPooled=pooled;_driveFailures=_staleSuppressions=0;_logInterval=1.0f;}

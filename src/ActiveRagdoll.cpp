@@ -1,5 +1,6 @@
 #include "ActiveRagdoll.h"
 #include "Decals.h"
+#include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
@@ -172,6 +173,7 @@ namespace redux::active_ragdoll {
             return Applied::Forced;
         }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
+            const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
@@ -241,6 +243,7 @@ namespace redux::active_ragdoll {
         std::uint64_t packTwist(float x,float w){std::uint32_t a{},b{};std::memcpy(&a,&x,4);std::memcpy(&b,&w,4);return std::uint64_t{a}|(std::uint64_t{b}<<32);}
         constexpr std::uint64_t kNoTwist=std::uint64_t{0x3F800000}<<32; // x 0, w 1
         void mapBack(void* driver,void* context,float weight,void* output) noexcept {
+            const profile::Scope scope{profile::Section::PostPhysics};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);std::size_t owner=Runtime::kActorCapacity;
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key){owner=slot/Runtime::kGraphCapacity;break;}
             const bool owned=owner<Runtime::kActorCapacity;
@@ -269,6 +272,7 @@ namespace redux::active_ragdoll {
         // Every dynamic body's node passes here each frame; only an owned
         // hand's write is turned by its twist (new row j = sum_i T[i][j] row i).
         void twistedNodeFromBody(void* collision,float* world) noexcept {
+            const profile::Scope scope{profile::Section::NodeFromBody};
             const auto node=collision?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collision)+kCollisionNode):0;
             for(std::size_t i=0;node&&i<handNodes.size();++i) {
                 if(handNodes[i].load(std::memory_order_acquire)!=node)continue;
@@ -540,6 +544,7 @@ namespace redux::active_ragdoll {
         _logInterval-=delta;
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
+            profile::ragdolls.store(static_cast<std::uint32_t>(owned),std::memory_order_relaxed);
             const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
             if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
                 handedBack.exchange(0,std::memory_order_relaxed),calls,

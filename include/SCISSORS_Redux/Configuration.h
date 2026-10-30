@@ -23,6 +23,7 @@ namespace scissors::configuration {
         InvincibleNpcs = 9,
         ActiveRagdoll = 10,
         ActiveRagdollClosestOnly = 11,
+        Profile = 12,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -58,6 +59,8 @@ namespace scissors::configuration {
             "Experimental active ragdoll for human NPCs near you: their limbs become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting normally. Off keeps the regular NPC collision. Applies live."},
         Metadata{Setting::ActiveRagdollClosestOnly, Group::Developer, "bActiveRagdollClosestOnly", false,
             "Testing: active ragdoll takes only the single closest human NPC. Requires bActiveRagdoll. Applies live."},
+        Metadata{Setting::Profile, Group::Developer, "bDebugProfile", false,
+            "Logs once per second how long each SCISSORS Redux system took per frame, with the number of active ragdolls and NPC collision limbs. No gameplay effect. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

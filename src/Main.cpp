@@ -10,6 +10,7 @@
 #include "Decals.h"
 #include "Blood.h"
 #include "ActiveRagdoll.h"
+#include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -47,6 +48,8 @@ namespace redux {
             // Only atomically published Redux settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
+            profile::report(_services.settings.profile);
+            const profile::Scope scope{profile::Section::Frame};
             telemetry::sync(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
@@ -68,14 +71,16 @@ namespace redux {
                     app._services.havok.bind(frame->world,frame->bhkWorld,frame->gameToHavok,frame->havokToGame);
                     // Before NPC collision: limbs added to the world gain native
                     // presence and their supplements retire in the same update.
-                    app._ragdoll.update(app._services,*frame);
-                    app._npcs.update(app._services,*frame);
+                    {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);}
+                    {const profile::Scope scope{profile::Section::NpcUpdate};app._npcs.update(app._services,*frame);}
+                    const profile::Scope scope{profile::Section::FistUpdate};
                     for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
                 });
             };
             callbacks.preCollide=[](const ni::Frame* frame,void* value) noexcept {
                 auto& app=self(value);
                 // A new substep means the previous physics step completed.
+                const profile::Scope scope{profile::Section::NpcStep};
                 app.run([&]{app._services.havok.completedStep();app._npcs.step(app._services,*frame);});
             };
             callbacks.retire=[](const ni::Frame*,void* value) noexcept {
@@ -91,6 +96,7 @@ namespace redux {
             };
             callbacks.weaponUpdate=[](const ni::WeaponFrame* frame,ni::WeaponCommand* command,void* value) noexcept {
                 auto& app=self(value);if(!slotValid(frame->weaponSlot))return;
+                const profile::Scope scope{profile::Section::WeaponUpdate};
                 app.run([&] {
                     app._melee[frame->weaponSlot].update(app._services,*frame,app._npcs);
                     BladePenetration::Insertion insertion{};
@@ -100,10 +106,12 @@ namespace redux {
             };
             callbacks.weaponPreCollide=[](const ni::Frame* frame,std::uint32_t slot,void* value) noexcept ->std::uint32_t {
                 auto& app=self(value);if(!slotValid(slot))return 1;
+                const profile::Scope scope{profile::Section::WeaponStep};
                 bool okay=false;return app.run([&]{okay=app._blades[slot].step(app._services,*frame);})&&okay;
             };
             callbacks.weaponContact=[](const ni::Contact* contact,void* value) noexcept {
                 auto& app=self(value);if(!slotValid(contact->weaponSlot))return;
+                const profile::Scope scope{profile::Section::WeaponContact};
                 app.run([&] {
                     app._melee[contact->weaponSlot].contact(app._services,*contact);
                     app._blades[contact->weaponSlot].contact(app._services,*contact);
@@ -115,6 +123,7 @@ namespace redux {
             };
             callbacks.handContact=[](const ni::HandContact* contact,void* value) noexcept {
                 auto& app=self(value);if(contact->hand>=app._fists.size())return;
+                const profile::Scope scope{profile::Section::HandContact};
                 app.run([&]{app._fists[contact->hand].contact(app._services,*contact);});
             };
             callbacks.classifySelection=[](const ni::SelectionQuery* query,ni::SelectionReply* result,void* value) noexcept {
