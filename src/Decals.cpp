@@ -93,6 +93,22 @@ namespace redux::decals {
             if(!std::isfinite(length)||length<1.0e-5f)return false;
             out={value.x/length,value.y/length,value.z/length};return true;
         }
+        // The frame a skinned decal renders from, written as a record's rows
+        // +0x00..+0x2C: left-handed, its top (`up`) world up projected onto the
+        // surface, row 2 the projection (bench galleries, 29 Oct 2026);
+        // orientation goes through the engine's spin instead. False for a
+        // zero projection.
+        bool uprightFrame(std::byte* rows,const RE::NiPoint3& projection,RE::NiPoint3& up,RE::NiPoint3& across) {
+            RE::NiPoint3 into{};
+            if(!unit(projection,into))return false;
+            const RE::NiPoint3 world{0,0,1};
+            if(!unit(RE::NiPoint3{world.x-into.x*dot(world,into),world.y-into.y*dot(world,into),world.z-into.z*dot(world,into)},up))up={1,0,0};
+            across=cross(up,into);
+            const auto top=cross(across,into);
+            const float values[12]{across.x,across.y,across.z,0.0f,top.x,top.y,top.z,0.0f,into.x,into.y,into.z,0.0f};
+            std::memcpy(rows,values,sizeof(values));
+            return true;
+        }
         bool lea(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
             std::array<std::uint8_t,7> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site),7);
             std::int32_t offset{};std::memcpy(&offset,bytes.data()+3,4);
@@ -622,6 +638,18 @@ namespace redux::decals {
             // reference to the root (the actor's scene still holds it).
             RE::NiPointer<RE::NiAVObject> held{faced?static_cast<RE::NiAVObject*>(root):nullptr};
             if(faced){std::memcpy(record.bytes.data(),source,kRecordBytes);std::memcpy(saved.data(),args,kWalkArgs);}
+            // The vanilla blood handler's skinned records project their texture
+            // along row 2, which it sets across its own projection (+0x40, the
+            // hit direction; bench record dump, 30 Oct 2026): on skin facing the
+            // shot the texture runs edge-on and lands as sideways streaks cut by
+            // triangle edges. While blood is on they take the upright frame
+            // along their projection that Redux's marks use, keeping the
+            // engine's random spin, so they land as splats on body and face.
+            if(faced&&!placing) {
+                RE::NiPoint3 projection{},up{},across{};
+                std::memcpy(&projection,reinterpret_cast<const std::byte*>(source)+0x40,sizeof(projection));
+                (void)uprightFrame(const_cast<std::byte*>(reinterpret_cast<const std::byte*>(source)),projection,up,across);
+            }
             rolled=false;
             const auto result=skinnedWalk(root,args);
             if(faced) {
@@ -739,11 +767,8 @@ namespace redux::decals {
             // the engine's own spin instead (+0xC4 of the geometry decal).
             float spin=0.0f;
             if(p.skin) {
-                RE::NiPoint3 up{};
-                const RE::NiPoint3 world{0,0,1};
-                if(!unit(RE::NiPoint3{world.x-into.x*dot(world,into),world.y-into.y*dot(world,into),world.z-into.z*dot(world,into)},up))up={1,0,0};
-                const RE::NiPoint3 across=cross(up,into);
-                record.vector(0x00,across);record.vector(0x10,cross(across,into));record.vector(0x20,into);
+                RE::NiPoint3 up{},across{};
+                if(!uprightFrame(record.bytes.data(),into,up,across))return false;
                 spin=std::atan2(dot(along,across),dot(along,up));
             }else {
                 record.vector(0x00,cross(along,into));record.vector(0x10,along);record.vector(0x20,into);
