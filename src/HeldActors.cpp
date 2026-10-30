@@ -34,12 +34,27 @@ namespace redux::held_actors {
         constexpr Function kDirectAngles{0xFA7970,""sv,"direct control angles"};
         constexpr Function kDirectSpeed{0xFA79F0,""sv,"direct control speed"};
         constexpr Function kDirectRelease{0xFA7AF0,""sv,"direct control release"};
-        constexpr Function kFunctions[]{kPushActorAway,kAssaultAlarm,kStartCombat,kSay,kDirectAcquire};
+        // The engine's reaction to being bumped (Actor_GetBumpedEx in
+        // PLANCK): actor, bumper, large, no dialogue. It gives him a
+        // BumpReaction package (type 32), which ends the idle he plays; it
+        // refuses while that package is already current. The setter stores
+        // the bump direction the reaction plays (middle-high process +0x174).
+        constexpr Function kBump{0xDD1880,"\x48\x89\x5c\x24\x10\x48\x89\x74\x24\x18\x57\x41\x54"sv,"bump reaction"};
+        constexpr Function kBumpDirection{0xE9BBE0,"\x48\x8b\x41\x10\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\x74\x01\x00\x00"sv,"bump direction"};
+        constexpr Function kFunctions[]{kPushActorAway,kAssaultAlarm,kStartCombat,kSay,kDirectAcquire,kBump,kBumpDirection};
 
         // MovementControllerNPC vtable and its IMovementPlannerDirectControl
         // vtable (slots 1-3 and 5 above); the engine's own BSFixedString
         // naming that interface for the controller's query (vtable slot 3).
         constexpr std::uintptr_t kControllerVtable=0x2D87B28,kPlannerDirectVtable=0x2D87CB8,kPlannerDirectName=0x5B34840;
+        // The controller's movement-mode interface sits 0x18 below planner
+        // direct control (+0x128 against +0x140). Its slot 1 forces
+        // animation-driven movement (the graph's AnimationDrivenHandler calls
+        // it when an idle starts); slot 2 re-selects motion-driven movement
+        // by priority, direct control first (MotionDrivenHandler); slot 5
+        // reports animation-driven (states 0, 4, 5, 9).
+        constexpr std::uintptr_t kMovementModeVtable=0x2D87BB8,kAnimationDrivenQuery=0xFA61E0;
+        constexpr std::ptrdiff_t kMovementModeFromPlannerDirect=-0x18;
         constexpr std::size_t kActorMovementController=0x318;
         constexpr std::string_view kPlannerDirectInterface="IMovementPlannerDirectControl"sv;
 
@@ -51,9 +66,13 @@ namespace redux::held_actors {
         using DirectCall=void(*)(void*);
         using DirectAngles=void(*)(void*,const float*);
         using DirectSpeed=void(*)(void*,float);
+        using Bump=void(*)(RE::Actor*,RE::Actor*,bool,bool);
+        using BumpDirection=void(*)(RE::AIProcess*,float);
+        using ModeQuery=bool(*)(void*);
         PushActorAway pushActorAway{};AssaultAlarm assaultAlarm{};StartCombat startCombat{};Say say{};
         DirectCall directAcquire{},directRelease{};DirectAngles directAngles{};DirectSpeed directSpeed{};
-        std::uintptr_t controllerVtable{},plannerDirectVtable{};
+        Bump bump{};BumpDirection bumpDirection{};ModeQuery animationDriven{};
+        std::uintptr_t controllerVtable{},plannerDirectVtable{},movementModeVtable{};
         const RE::BSFixedString* plannerDirectName{};
         bool installed{};
 
@@ -75,6 +94,9 @@ namespace redux::held_actors {
         // Speed in game units per second for each unit of error beyond the
         // dead zone, capped at a run.
         constexpr float kSteerDeadZoneGame=8.0f,kSteerGain=5.0f,kSteerMaxSpeed=350.0f;
+        // PLANCK's keepOffsetRetryInterval: an actor whose idle keeps the
+        // controller animation-driven is bumped out of it this often.
+        constexpr float kIdleBumpSeconds=1.0f;
         // A held foot or calf this far (horizontally) from the actor's root
         // pulls his leg out from under him: PLANCK's 35-unit bone displacement
         // measured against the standing pose.
@@ -128,18 +150,22 @@ namespace redux::held_actors {
             if(std::memcmp(reinterpret_cast<const void*>(base+function.rva),function.prologue.data(),function.prologue.size())!=0) {
                 spdlog::error("Held NPC binary preflight failed at {} (0x{:X}); held NPCs stay unaffected",function.name,function.rva);return false;
             }
-        // The interface vtable must hold exactly the verified functions.
+        // The interface vtables must hold exactly the verified functions.
         const auto* slots=reinterpret_cast<const std::uintptr_t*>(base+kPlannerDirectVtable);
-        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[5]!=base+kDirectRelease.rva) {
-            spdlog::error("Held NPC binary preflight failed at the planner direct-control vtable; held NPCs stay unaffected");return false;
+        const auto* modeSlots=reinterpret_cast<const std::uintptr_t*>(base+kMovementModeVtable);
+        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[5]!=base+kDirectRelease.rva||
+            modeSlots[5]!=base+kAnimationDrivenQuery) {
+            spdlog::error("Held NPC binary preflight failed at the movement controller vtables; held NPCs stay unaffected");return false;
         }
         pushActorAway=reinterpret_cast<PushActorAway>(base+kPushActorAway.rva);assaultAlarm=reinterpret_cast<AssaultAlarm>(base+kAssaultAlarm.rva);
         startCombat=reinterpret_cast<StartCombat>(base+kStartCombat.rva);say=reinterpret_cast<Say>(base+kSay.rva);
         directAcquire=reinterpret_cast<DirectCall>(base+kDirectAcquire.rva);directAngles=reinterpret_cast<DirectAngles>(base+kDirectAngles.rva);
         directSpeed=reinterpret_cast<DirectSpeed>(base+kDirectSpeed.rva);directRelease=reinterpret_cast<DirectCall>(base+kDirectRelease.rva);
-        controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;
+        bump=reinterpret_cast<Bump>(base+kBump.rva);bumpDirection=reinterpret_cast<BumpDirection>(base+kBumpDirection.rva);
+        animationDriven=reinterpret_cast<ModeQuery>(base+kAnimationDrivenQuery);
+        controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;movementModeVtable=base+kMovementModeVtable;
         plannerDirectName=reinterpret_cast<const RE::BSFixedString*>(base+kPlannerDirectName);
-        installed=true;spdlog::info("Held NPC behaviour ready: push, assault alarm, combat, dialogue and planner direct-control functions verified");return true;
+        installed=true;spdlog::info("Held NPC behaviour ready: push, assault alarm, combat, dialogue, bump and planner direct-control functions verified");return true;
     }
     void bindNames() {
         // The interface name is created by static initialization; checked
@@ -179,6 +205,16 @@ namespace redux::held_actors {
         // Pitch, roll, heading; he faces the way he walks.
         const float angles[3]{0.0f,0.0f,speed>0.0f?std::atan2(error.x,error.y):heading};
         directAngles(direct,angles);directSpeed(direct,speed);
+        // PLANCK's keep-offset retry: an idle holds the controller
+        // animation-driven, so pulling him bumps him out of it; the graph's
+        // motion-driven event then re-selects direct control.
+        held.bumpWait=(std::max)(0.0f,held.bumpWait-_delta);
+        auto* mode=static_cast<std::byte*>(direct)+kMovementModeFromPlannerDirect;
+        if(speed>0.0f&&held.bumpWait<=0.0f&&*reinterpret_cast<std::uintptr_t*>(mode)==movementModeVtable&&animationDriven(mode)&&actor->currentProcess) {
+            bumpDirection(actor->currentProcess,0.0f);bump(actor,RE::PlayerCharacter::GetSingleton(),false,true);
+            held.bumpWait=kIdleBumpSeconds;
+            spdlog::info("Held NPC {:08X} animation-driven while led: bumped out of his idle",held.form);
+        }
         {
             // Diagnostic: direct-control state while led (controller+0x198 movement
             // state: 2 path following, 8 planner direct; +0x1A0..0x1A7 mode flags).
@@ -188,8 +224,8 @@ namespace redux::held_actors {
                 const auto* controller=*reinterpret_cast<std::byte**>(reinterpret_cast<std::byte*>(actor)+kActorMovementController);
                 std::uint32_t state{};std::uint64_t flags{};std::memcpy(&state,controller+0x198,4);std::memcpy(&flags,controller+0x1A0,8);
                 const float moved=length(RE::NiPoint3{root.x-lastRoot.x,root.y-lastRoot.y,0.0f});
-                spdlog::info("HELD_STEER {:08X} body={} limbOffset=({:.0f},{:.0f}) rest=({:.0f},{:.0f}) error={:.1f} speed={:.0f} heading={:.2f} cmd={:.2f} state={} flags={:016X} moved={:.1f} in {} ms",
-                    held.form,held.body,offset.x,offset.y,rest.x,rest.y,distance,speed,heading,angles[2],state,flags,moved,now-lastTrace);
+                spdlog::info("HELD_STEER {:08X} body={} limbOffset=({:.0f},{:.0f}) rest=({:.0f},{:.0f}) error={:.1f} speed={:.0f} heading={:.2f} cmd={:.2f} state={} animDriven={} flags={:016X} moved={:.1f} in {} ms",
+                    held.form,held.body,offset.x,offset.y,rest.x,rest.y,distance,speed,heading,angles[2],state,animationDriven(mode),flags,moved,now-lastTrace);
                 lastTrace=now;lastRoot=root;
             }
         }
@@ -230,6 +266,7 @@ namespace redux::held_actors {
         if(!installed||!api.grab||!api.hands||!api.settings.activeRagdoll||!frame.worldReady||!player){clear();return;}
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
+        _delta=delta;
         _footCooldown=(std::max)(0.0f,_footCooldown-delta);
         for(auto& held:_held)held.hands=0;
 

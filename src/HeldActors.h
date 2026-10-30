@@ -18,7 +18,9 @@ namespace redux::held_actors {
      * - led by the hand: his movement controller's planner direct control
      *   (the engine's replacement for path following, unused by vanilla)
      *   walks him to keep the held limb where it was relative to his body,
-     *   PLANCK's keep-offset; released, his own AI movement resumes;
+     *   PLANCK's keep-offset; an idle that holds him animation-driven is
+     *   broken with the engine's quiet bump, as PLANCK does; released, his
+     *   own AI movement resumes;
      * - aggression: holding him makes him complain (the vanilla
      *   bumped-into lines), then sound an assault alarm;
      * - knockdown: letting go with a fast hand, or dragging his foot far
@@ -47,6 +49,7 @@ namespace redux::held_actors {
             float sinceTouched{};
             float sinceLine{};
             float pendingKnock{};
+            float bumpWait{};               // until the next idle bump
             const char* knockReason{""};
             Mood mood{Mood::Normal};
             bool steering{};
@@ -62,5 +65,6 @@ namespace redux::held_actors {
         std::array<Held,2> _held{};
         std::array<HandMotion,2> _hands{};
         float _footCooldown{};
+        float _delta{};
     };
 }
