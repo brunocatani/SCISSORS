@@ -1,0 +1,164 @@
+FormKey: 000B01:SCISSORS_Redux.esp
+EditorID: ReduxHeldNpcFollowPlayer
+Version2: 6
+Flags:
+- AllowSwimming
+Type: Package
+PreferredSpeed: Run
+InteruptFlags:
+- ObserveCombatBehavior
+- FriendlyFireComments
+- AggroRadiusBehavior
+ScheduleDayOfWeek: Any
+ScheduleHour: -1
+ScheduleMinute: -1
+Unknown3: 0x000000
+PackageTemplate: 02A105:Fallout4.esm
+DataInputVersion: 28
+Data:
+- Key: 0
+  Value:
+    MutagenObjectType: PackageDataBool
+    Data: True
+- Key: 4
+  Value:
+    MutagenObjectType: PackageDataTarget
+    Type: SingleRef
+    Target:
+      MutagenObjectType: PackageTargetSpecificReference
+      Reference: 000014:Fallout4.esm
+- Key: 5
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 50
+- Key: 6
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 90
+- Key: 8
+  Value:
+    MutagenObjectType: PackageDataBool
+    Data: True
+- Key: 10
+  Value:
+    MutagenObjectType: PackageDataBool
+- Key: 14
+  Value:
+    MutagenObjectType: PackageDataFloat
+- Key: 18
+  Value:
+    MutagenObjectType: PackageDataBool
+    Data: True
+- Key: 20
+  Value:
+    MutagenObjectType: PackageDataBool
+- Key: 24
+  Value:
+    MutagenObjectType: PackageDataBool
+- Key: 25
+  Value:
+    MutagenObjectType: PackageDataLocation
+    Location:
+      Target:
+        MutagenObjectType: LocationFallback
+        Type: NearSelf
+- Key: 27
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 90
+- Key: 28
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 180
+- Key: 29
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 180
+- Key: 30
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 400
+- Key: 32
+  Value:
+    MutagenObjectType: PackageDataLocation
+    Location:
+      Target:
+        MutagenObjectType: LocationFallback
+        Type: NearEditorLocation
+      Radius: 1000
+- Key: 35
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 50
+- Key: 37
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 300
+- Key: 39
+  Value:
+    MutagenObjectType: PackageDataLocation
+    Location:
+      Target:
+        MutagenObjectType: LocationTarget
+        Link: 000014:Fallout4.esm
+      Radius: 1000
+- Key: 41
+  Value:
+    MutagenObjectType: PackageDataBool
+- Key: 43
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 15
+- Key: 45
+  Value:
+    MutagenObjectType: PackageDataBool
+    Data: True
+- Key: 48
+  Value:
+    MutagenObjectType: PackageDataTarget
+    Target:
+      MutagenObjectType: PackageTargetObjectID
+      Reference: 08BE67:Fallout4.esm
+- Key: 50
+  Value:
+    MutagenObjectType: PackageDataLocation
+    Location:
+      Target:
+        MutagenObjectType: LocationTarget
+        Link: 000014:Fallout4.esm
+      Radius: 500
+- Key: 52
+  Value:
+    MutagenObjectType: PackageDataObjectList
+    Data: 0
+- Key: 57
+  Value:
+    MutagenObjectType: PackageDataFloat
+- Key: 59
+  Value:
+    MutagenObjectType: PackageDataBool
+    Data: True
+- Key: 61
+  Value:
+    MutagenObjectType: PackageDataFloat
+- Key: 62
+  Value:
+    MutagenObjectType: PackageDataFloat
+- Key: 64
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 50
+- Key: 66
+  Value:
+    MutagenObjectType: PackageDataFloat
+    Data: 90
+XnamMarker: 0x3C
+OnBegin:
+  Topics:
+  - MutagenObjectType: TopicReference
+OnEnd:
+  Topics:
+  - MutagenObjectType: TopicReference
+OnChange:
+  Topics:
+  - MutagenObjectType: TopicReference

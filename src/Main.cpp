@@ -10,6 +10,7 @@
 #include "Decals.h"
 #include "Blood.h"
 #include "ActiveRagdoll.h"
+#include "HeldActors.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -24,6 +25,7 @@ namespace redux {
         Services _services;
         NpcCollision _npcs;
         active_ragdoll::Runtime _ragdoll;
+        held_actors::Runtime _held;
         std::array<BladePenetration,kWeaponSlots> _blades{BladePenetration{0},BladePenetration{1}};
         using Striker=PhysicalMelee::Striker;
         std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{Striker::Weapon,0},PhysicalMelee{Striker::Weapon,1}};
@@ -71,7 +73,7 @@ namespace redux {
                     app._services.havok.bind(frame->world,frame->bhkWorld,frame->gameToHavok,frame->havokToGame);
                     // Before NPC collision: limbs added to the world gain native
                     // presence and their supplements retire in the same update.
-                    {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);}
+                    {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);app._held.update(app._services,*frame);}
                     {const profile::Scope scope{profile::Section::NpcUpdate};app._npcs.update(app._services,*frame);}
                     const profile::Scope scope{profile::Section::FistUpdate};
                     for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
@@ -91,6 +93,7 @@ namespace redux {
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
                     app._ragdoll.clear(false);
+                    app._held.clear();
                     app._services.havok.retireWorld();
                 },true);
             };
@@ -147,6 +150,8 @@ namespace redux {
             else if(status!=Status::NotReady&&!_registrationFailureLogged){_registrationFailureLogged=true;spdlog::error("Native interaction registration rejected: status={}",static_cast<unsigned>(status));}
         }
     public:
+        // A loaded save may carry an escort alias filled when it was made.
+        void loaded() noexcept {run([&]{_held.loaded();},true);}
         // Load time; without it NPC bodies stay off while other features run.
         void initialize() noexcept {run([&]{(void)_services.havok.initialize();},true);}
         void connect() noexcept {
@@ -164,6 +169,11 @@ namespace redux {
                         static_cast<unsigned>(nativeStatus),static_cast<unsigned>(handsStatus));
                     _client.close();_services.native=nullptr;_services.hands=nullptr;return;
                 }
+                // Held-NPC behaviour only; grabbing itself is ROCK's.
+                constexpr auto grabPermissions=static_cast<std::uint32_t>(rock::api::grab::Permission::Read)|static_cast<std::uint32_t>(rock::api::grab::Permission::Write);
+                if(const auto status=_client.acquire(grabPermissions,_services.grab);status!=Status::Ok){
+                    _services.grab=nullptr;spdlog::warn("ROCK Grab 2.0 unavailable (status={}); held NPCs stay unaffected",static_cast<unsigned>(status));
+                }
                 // Blood spatter only; wounds and every other feature run without it.
                 if(const auto status=_client.acquire(static_cast<std::uint32_t>(rock::api::collision::Permission::Read),_services.collision);status!=Status::Ok){
                     _services.collision=nullptr;spdlog::warn("ROCK Collision 2.0 unavailable (status={}); blood spatter disabled",static_cast<unsigned>(status));
@@ -176,10 +186,10 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);test_targets::enable(false);
+                native_melee::enable(false);blood::enable(false);test_targets::enable(false);_held.clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
-                _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;
+                _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
             },true);
         }
     };
@@ -187,9 +197,9 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
-        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();runtime().connect();break;
+        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();held_actors::bindPlugin();runtime().connect();break;
+        case F4SE::MessagingInterface::kPostLoadGame:runtime().loaded();runtime().connect();break;
         case F4SE::MessagingInterface::kGameLoaded:
-        case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame:runtime().connect();break;
         // ROCK retires extension resources before world teardown and keeps the
         // registration across loading; the next ready update repopulates it.
@@ -224,6 +234,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)redux::test_targets::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
         (void)redux::active_ragdoll::install();
+        // Optional: a failed preflight leaves held NPCs unaffected.
+        (void)redux::held_actors::install();
         redux::runtime().initialize();
         if(!messages||!messages->RegisterListener(&redux::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;
