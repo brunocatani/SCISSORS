@@ -192,7 +192,7 @@ namespace redux::active_ragdoll {
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
-                if(driveCalls.load()>200)widenOnce(key); // DIAG: after 2 s of unwidened samples
+                static std::uint32_t diagCalls=0;if(++diagCalls>400)widenOnce(key); // DIAG: after ~4 s of unwidened samples
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 switch(apply(output,snap)) {
