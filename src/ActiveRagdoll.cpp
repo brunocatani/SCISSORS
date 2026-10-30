@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 namespace redux::active_ragdoll {
     namespace {
@@ -244,6 +245,7 @@ namespace redux::active_ragdoll {
         using PostPhysics=void(*)(void*,void*,float,void*);PostPhysics postPhysics{};
         struct PoseStat {std::atomic<std::uint32_t> samples{},bones{};std::atomic<float> mean{},max{};std::atomic<std::int32_t> worst{-1};std::atomic<std::uint64_t> top{};};
         PoseStat poseStat{};
+        float poseAngles[256]{};std::atomic<std::uintptr_t> poseSkeleton{};std::atomic<int> poseCount{};
         float quatAngle(const float* a,const float* b) {
             float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];dot=std::fabs(dot);if(dot>1.0f)dot=1.0f;
             return 2.0f*std::acos(dot)*57.29578f;
@@ -261,7 +263,10 @@ namespace redux::active_ragdoll {
             if(count<=0)return;
             const auto* after=reinterpret_cast<const float*>(data(master,pose));
             float sum=0,worst=0;int worstIndex=-1;std::uint64_t top=0;// top: bones above 20 deg (bit per index<64)
-            for(int i=0;i<count;++i){const float angle=quatAngle(before+i*12+4,after+i*12+4);sum+=angle;
+            // hkbCharacter (driver+0x68) -> setup (+0x78) -> animation skeleton (+0x20).
+            const auto character=read<std::uintptr_t>(key+0x68);const auto setup=character?read<std::uintptr_t>(character+0x78):0;
+            poseSkeleton.store(setup?read<std::uintptr_t>(setup+0x20):0);poseCount.store(count);
+            for(int i=0;i<count;++i){const float angle=quatAngle(before+i*12+4,after+i*12+4);sum+=angle;poseAngles[i]=angle;
                 if(angle>worst){worst=angle;worstIndex=i;}if(angle>20.0f&&i<64)top|=std::uint64_t{1}<<i;}
             poseStat.samples.fetch_add(1);poseStat.bones.store(static_cast<std::uint32_t>(count));poseStat.mean.store(sum/count);
             if(worst>poseStat.max.load()){poseStat.max.store(worst);poseStat.worst.store(worstIndex);}poseStat.top.fetch_or(top);
@@ -445,6 +450,15 @@ namespace redux::active_ragdoll {
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
             if(poseStat.samples.load())spdlog::info("AR diag pose: samples={} bones={} meanDeg={:.1f} maxDeg={:.1f} worstBone={} over20={:016X}",poseStat.samples.exchange(0),
                 poseStat.bones.load(),poseStat.mean.load(),poseStat.max.exchange(0.0f),poseStat.worst.exchange(-1),poseStat.top.exchange(0)); // DIAG
+            if(const auto skeleton=poseSkeleton.load()) { // DIAG: hkaSkeleton bones +0x28 (hkaBone 0x10: name), count +0x30
+                const auto bones=read<std::uintptr_t>(skeleton+0x28);const int n=(std::min)(read<int>(skeleton+0x30),poseCount.load());
+                std::array<int,256> order{};for(int i=0;i<n;++i)order[i]=i;
+                std::sort(order.begin(),order.begin()+n,[](int a,int b){return poseAngles[a]>poseAngles[b];});
+                std::string text;for(int k=0;k<n&&k<16;++k){const auto name=read<std::uintptr_t>(bones+order[k]*0x10)&~std::uintptr_t{1};
+                    text+=fmt::format(" {}:{}={:.0f}",order[k],name?reinterpret_cast<const char*>(name):"?",poseAngles[order[k]]);}
+                int over=0;for(int i=0;i<n;++i)over+=poseAngles[i]>10.0f;
+                spdlog::info("AR diag bones: over10={}/{}{}",over,n,text);
+            }
             _logInterval=1.0f;
         }
     }
