@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "ActiveRagdoll.h"
 #include "BloodArtCatalogue.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
@@ -309,6 +310,7 @@ namespace redux::blood {
             const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
             LARGE_INTEGER start{},middle{},end{};QueryPerformanceCounter(&start);
             handler(target,damage,data);
+            if(target)active_ragdoll::struck(target);
             QueryPerformanceCounter(&middle);vanillaTicks.fetch_add(middle.QuadPart-start.QuadPart,std::memory_order_relaxed);
             if(!ours)return;
             try {

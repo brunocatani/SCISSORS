@@ -30,8 +30,8 @@ namespace redux::active_ragdoll {
         constexpr std::uintptr_t kNodeFromBody=0x1E06B00,kNodeFromBodyCall=0x1E09B56,kCollisionNode=0x10;
         // BSAnimationGraphManager functions: each locks the manager (+0xC8) and
         // runs a functor per graph; the functor call at +0x8F identifies each one.
-        constexpr std::uintptr_t kAddRagdoll=0xDB4CC0,kRemoveRagdoll=0xE26240,kFunctorCall=0x8F;
-        constexpr std::uintptr_t kAddFunctor=0x811940,kRemoveFunctor=0x8118F0;
+        constexpr std::uintptr_t kAddRagdoll=0xDB4CC0,kRemoveRagdoll=0xE26240,kSetWorld=0xDB4DF0,kFunctorCall=0x8F;
+        constexpr std::uintptr_t kAddFunctor=0x811940,kRemoveFunctor=0x8118F0,kSetWorldFunctor=0x811990;
         // Actor movement (140DDD900) asks the graph manager whether any graph's
         // ragdoll is in the world (140E25CA0: graph vfunc +0x98, world set and
         // ragdoll interface isInWorld) and, if so, treats the actor as
@@ -113,6 +113,9 @@ namespace redux::active_ragdoll {
         std::array<std::atomic<std::uintptr_t>,kDriverSlots> ownedDrivers{};
         std::array<std::atomic<std::uint32_t>,kDriverSlots> snapSteps{};
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedActors{},ownedManagers{};
+        // Per owner: seated or special-idle actors go limp on a hit (limpOnHit,
+        // set by acquire); limp is set by the hit hook on any thread.
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> limpOnHit{},limp{};
         std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
         std::atomic<std::uint32_t> driveThread{};
         bool installed{};
@@ -126,7 +129,8 @@ namespace redux::active_ragdoll {
         MovementRoute movementRoute{};
         using GraphManagerCall=std::uint64_t(*)(void*,void*);
         DriveToPose driveToPose{};
-        GraphManagerCall addRagdoll{},removeRagdoll{};
+        GraphManagerCall addRagdoll{},removeRagdoll{},setWorld{};
+        struct SetWorldArgs {void* world{};bool done{};};
 
         template<class T> T read(std::uintptr_t address){T value{};std::memcpy(&value,reinterpret_cast<const void*>(address),sizeof(T));return value;}
         std::uint32_t align16(std::uint32_t value){return (value+15u)&~15u;}
@@ -180,6 +184,20 @@ namespace redux::active_ragdoll {
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
             return Applied::Forced;
         }
+        // The engine's own dead ragdoll on the same tracks: powered controls
+        // at zero force, rigid controls off (what apply() leaves as Native).
+        Applied applyLimp(void* output) noexcept {
+            auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
+            if(!master||master->numTracks<=static_cast<std::int32_t>(kPoweredTrack)||master->numTracks>=128||
+                master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return Applied::Rejected;
+            auto* headers=reinterpret_cast<TrackHeader*>(master+1);
+            auto& rigid=headers[kRigidTrack];auto& powered=headers[kPoweredTrack];
+            if(!usable(*master,powered,sizeof(PoweredControl)))return Applied::Rejected;
+            rigid.onFraction=0.0f;
+            force<PoweredControl>(master,powered,1.0f);
+            reinterpret_cast<PoweredControl*>(data(master,powered))->maxForce=0.0f;
+            return Applied::Forced;
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -188,7 +206,7 @@ namespace redux::active_ragdoll {
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
-                switch(apply(output,snap)) {
+                switch(limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire)?applyLimp(output):apply(output,snap)) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
@@ -296,10 +314,9 @@ namespace redux::active_ragdoll {
         }
         // The engine gives an actor's graphs the physics world only while this
         // is clear (0x140DC7760 asks slot 0x25 and passes null otherwise): a
-        // seated or sleeping actor is posed outside the physics step, so a
-        // ragdoll driven there follows a pose that step never generates and
-        // every limb collapses onto the root. Death in furniture assigns the
-        // world for the engine's own ragdoll only.
+        // seated actor is posed outside the physics step. Its driven ragdoll
+        // follows the pose until a hit, after which the limbs collapse onto
+        // the root, so such an actor goes limp on a hit (applyLimp).
         bool seated(const RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kSitSleepFlags,sizeof(flags));
             return (flags&kSitSleepMask)!=0;
@@ -327,10 +344,13 @@ namespace redux::active_ragdoll {
             return late;
         }
         // Drivers are published by acquire after a successful add.
-        bool publishOwner(std::uintptr_t actor,std::uintptr_t manager) {
+        bool publishOwner(std::uintptr_t actor,std::uintptr_t manager,bool limpWhenHit) {
             for(std::size_t i=0;i<ownedManagers.size();++i) {
                 std::uintptr_t empty=0;
-                if(ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel)){ownedActors[i].store(actor,std::memory_order_release);return true;}
+                if(ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel)) {
+                    limp[i].store(false,std::memory_order_relaxed);limpOnHit[i].store(limpWhenHit,std::memory_order_relaxed);
+                    ownedActors[i].store(actor,std::memory_order_release);return true;
+                }
             }
             return false;
         }
@@ -348,6 +368,7 @@ namespace redux::active_ragdoll {
                 auto expected=manager;
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
                 ownedActors[i].store(0,std::memory_order_release);
+                limpOnHit[i].store(false,std::memory_order_relaxed);limp[i].store(false,std::memory_order_relaxed);
                 for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
@@ -410,6 +431,11 @@ namespace redux::active_ragdoll {
         }
     }
 
+    void struck(const void* actor) noexcept {
+        const auto key=reinterpret_cast<std::uintptr_t>(actor);
+        for(std::size_t i=0;key&&i<ownedActors.size();++i)
+            if(ownedActors[i].load(std::memory_order_acquire)==key&&limpOnHit[i].load(std::memory_order_relaxed))limp[i].store(true,std::memory_order_release);
+    }
     bool owns(const void* actor) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(actor);
         for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
@@ -426,12 +452,14 @@ namespace redux::active_ragdoll {
         const bool movement=callTargets(base,kMovementRagdollQuery,kRagdollInWorld)&&std::memcmp(reinterpret_cast<void*>(base+kMovementRagdollQuery-4),"\x48\x8d\x55\x00",4)==0;
         const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&callTargets(base,kRouteLateCall,kMovementRoute);
         bool nativeAdds=true;for(const auto call:kNativeAddCalls)nativeAdds&=callTargets(base,call,kAddRagdoll);
-        const bool manager=nativeAdds&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor);
+        const bool manager=nativeAdds&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
+            callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor);
         if(!site||!movement||!route||!manager) {
             spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
         }
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
+        setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
         movementRoute=reinterpret_cast<MovementRoute>(F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute)));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
@@ -456,6 +484,7 @@ namespace redux::active_ragdoll {
             if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root&&
                 actor->GetAnimationGraphManagerImpl(holder)&&reinterpret_cast<std::uintptr_t>(holder.get())==owned.manager) {
                 (void)removeRagdoll(holder.get(),&removed);
+                if(owned.assignedWorld){SetWorldArgs args{};(void)setWorld(holder.get(),&args);}
             }
         }
         spdlog::info("Active ragdoll released: actor={:08X} reason={} nativeRemove={} removed={}",owned.form,reason,removeNative,removed);
@@ -469,7 +498,7 @@ namespace redux::active_ragdoll {
     void Runtime::retire(const ni::Frame& frame) {
         clear(frame.world&&frame.bhkWorld&&frame.world==_world);
     }
-    void Runtime::acquire(RE::Actor* actor,RE::ActorHandle handle) {
+    void Runtime::acquire(const ni::Frame& frame,RE::Actor* actor,RE::ActorHandle handle) {
         Owned* slot=nullptr;for(auto& owned:_owned)if(!owned.form){slot=&owned;break;}
         if(!slot)return;
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
@@ -484,29 +513,33 @@ namespace redux::active_ragdoll {
         if(graphs.unsupported) {
             spdlog::warn("Active ragdoll skipped: actor={:08X} has no usable ragdoll driver",actor->GetFormID());block(actor->GetFormID());return;
         }
-        bool noWorld=false,removeWhenIdle=false;
+        bool needsWorld=false,removeWhenIdle=false;
         for(std::uint32_t i=0;i<graphs.count;++i) {
-            noWorld|=!read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);removeWhenIdle|=read<std::uint8_t>(graphs.drivers[i]+kDriverRemoveWhenIdle)!=0;
+            needsWorld|=!read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);removeWhenIdle|=read<std::uint8_t>(graphs.drivers[i]+kDriverRemoveWhenIdle)!=0;
         }
-        // Redux never assigns a graph world (see seated()); any graph the
-        // engine keeps out of the physics world is left native.
-        if(noWorld){++_scan.noWorld;block(actor->GetFormID());return;}
+        // The graph's world must be set for its physics step listener and for
+        // add-to-world; Redux clears it again only if it set it (PLANCK's rule).
+        // The engine withholds it from seated actors and special idles, whose
+        // ragdolls go limp on a hit (see seated()).
+        if(needsWorld){SetWorldArgs args{reinterpret_cast<void*>(frame.bhkWorld),false};(void)setWorld(holder.get(),&args);}
+        const bool limpWhenHit=needsWorld||seated(actor);
         // Published before the add: the next movement update must not see a
         // ragdolled actor and deactivate its character controller.
         const auto manager=reinterpret_cast<std::uintptr_t>(holder.get());
-        if(!publishOwner(reinterpret_cast<std::uintptr_t>(actor),manager))return;
+        if(!publishOwner(reinterpret_cast<std::uintptr_t>(actor),manager,limpWhenHit)){if(needsWorld){SetWorldArgs args{};(void)setWorld(holder.get(),&args);}return;}
         bool added=false;(void)addRagdoll(holder.get(),&added);
         if(!added) {
             (void)claimOwner(manager);
-            spdlog::warn("Active ragdoll add refused: actor={:08X} graphs={}",actor->GetFormID(),graphs.count);
+            if(needsWorld){SetWorldArgs args{};(void)setWorld(holder.get(),&args);}
+            spdlog::warn("Active ragdoll add refused: actor={:08X} graphs={} worldAssigned={}",actor->GetFormID(),graphs.count,needsWorld);
             block(actor->GetFormID());return;
         }
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
-            graphs.graphs,graphs.drivers,graphs.count,actor->GetPosition()};
+            graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenHit,false,actor->GetPosition()};
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} driverRemovesWhenIdle={} handNodes={}",
-            slot->form,graphs.count,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpOnHit={} driverRemovesWhenIdle={} handNodes={}",
+            slot->form,graphs.count,needsWorld,limpWhenHit,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
     }
     void Runtime::discover(const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
@@ -525,7 +558,6 @@ namespace redux::active_ragdoll {
             for(const auto& entry:_cooldowns)blocked|=entry.form==form;
             if(blocked){++_scan.blocked;continue;}
             if(knocked(actor.get())){++_scan.knocked;continue;}
-            if(seated(actor.get())){++_scan.seated;continue;}
             const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition),reach=owned?kRetainGame:kReachGame;
             if(std::isfinite(distance)&&(_scan.nearest<0||distance<_scan.nearest)){_scan.nearest=distance;_scan.nearestForm=form;}
             if(!std::isfinite(distance)||distance>reach*reach){++_scan.outOfReach;continue;}
@@ -542,7 +574,7 @@ namespace redux::active_ragdoll {
         }
         for(std::size_t i=0;i<count;++i) {
             bool owned=false;for(const auto& slot:_owned)owned|=slot.form==candidates[i].actor->GetFormID()&&slot.handle==candidates[i].handle;
-            if(!owned)acquire(candidates[i].actor,candidates[i].handle);
+            if(!owned)acquire(frame,candidates[i].actor,candidates[i].handle);
         }
     }
     void Runtime::update(Services& api,const ni::Frame& frame) {
@@ -563,7 +595,10 @@ namespace redux::active_ragdoll {
             // (release removes only while Redux still holds the owner), never
             // left in the world undriven for the native add to find.
             if(actor->IsDead(false)){release(slot,true,"dead");continue;}
-            if(seated(actor.get())){release(slot,true,"seated");continue;}
+            if(slot.limpOnHit&&!slot.limpLogged) {
+                const auto index=static_cast<std::size_t>(&slot-_owned.data());
+                if(limp[index].load(std::memory_order_acquire)){slot.limpLogged=true;spdlog::info("Active ragdoll limp: actor={:08X} hit while seated or in a special idle",slot.form);}
+            }
             // release() empties the slot: the form is kept for the block.
             const auto form=slot.form;
             if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form);continue;}
@@ -581,8 +616,8 @@ namespace redux::active_ragdoll {
         _discovery-=delta;
         if(_discovery<=0){discover(frame);_discovery=kDiscoverySeconds;}
         if((_scanReport-=delta)<=0) {
-            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} seated={} blocked={} outOfReach={} noPhysicsWorld={} nearest={:08X} at {:.0f} units",
-                _scan.seen,_scan.notHuman,_scan.knocked,_scan.seated,_scan.blocked,_scan.outOfReach,_scan.noWorld,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f);
+            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} nearest={:08X} at {:.0f} units",
+                _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f);
             _scan={};_scanReport=5.0f;
         }
         _logInterval-=delta;
