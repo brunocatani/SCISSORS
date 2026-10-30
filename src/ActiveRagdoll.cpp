@@ -456,12 +456,13 @@ namespace redux::active_ragdoll {
         Owned* slot=nullptr;for(auto& owned:_owned)if(!owned.form){slot=&owned;break;}
         if(!slot)return;
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
-        if(!actor->GetAnimationGraphManagerImpl(holder)||!holder){block(actor->GetFormID());return;}
+        // Each refusal blocks the actor for kBlockSeconds, so these log at most that often.
+        if(!actor->GetAnimationGraphManagerImpl(holder)||!holder){spdlog::info("Active ragdoll skipped: actor={:08X} reason=no graph manager",actor->GetFormID());block(actor->GetFormID());return;}
         // A ragdoll already in the world is the engine's own (hit, knockdown,
         // death): a hit ragdoll sets no knock state, so this, not knocked(),
         // tells that he is not back to normal yet.
         char nativeInWorld=0;char* inWorld=&nativeInWorld;(void)ragdollInWorld(holder.get(),&inWorld);
-        if(nativeInWorld){block(actor->GetFormID());return;}
+        if(nativeInWorld){spdlog::info("Active ragdoll skipped: actor={:08X} reason=native ragdoll in world",actor->GetFormID());block(actor->GetFormID());return;}
         const auto graphs=graphsOf(holder.get());
         if(graphs.unsupported) {
             spdlog::warn("Active ragdoll skipped: actor={:08X} has no usable ragdoll driver",actor->GetFormID());block(actor->GetFormID());return;
