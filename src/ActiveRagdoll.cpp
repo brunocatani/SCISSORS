@@ -491,6 +491,13 @@ namespace redux::active_ragdoll {
                         poseAxes[order[k]][0],poseAxes[order[k]][1],poseAxes[order[k]][2]);}
                 int over=0;for(int i=0;i<n;++i)over+=poseAngles[i]>10.0f;
                 spdlog::info("AR diag bones: over10={}/{}{}",over,n,text);
+                {// DIAG: roots of the error subtrees: erroneous bones whose parent is not.
+                 const auto parents=read<std::uintptr_t>(skeleton+0x18);std::string roots;
+                 for(int i=0;i<n;++i){const auto parent=read<std::int16_t>(parents+i*2);
+                     if(poseAngles[i]>10.0f&&(parent<0||poseAngles[parent]<=10.0f)){
+                         const auto nm=read<std::uintptr_t>(bones+i*0x10)&~std::uintptr_t{1};const auto pn=parent>=0?read<std::uintptr_t>(bones+parent*0x10)&~std::uintptr_t{1}:0;
+                         roots+=fmt::format(" {}:{}<-{}:{}",i,nm?reinterpret_cast<const char*>(nm):"?",parent,pn?reinterpret_cast<const char*>(pn):"-");}}
+                 spdlog::info("AR diag roots:{}",roots);}
             }
             _logInterval=1.0f;
         }
