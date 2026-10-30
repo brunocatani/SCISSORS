@@ -82,6 +82,29 @@ namespace redux::decals {
             return bytes[0]==0x48&&bytes[1]==0x8d&&bytes[2]==0x0d&&base+site+7+offset==base+target;
         }
 
+        // BGSDecalNode vtable. Its constructor (140192730) stores it at +0, and
+        // its GetRTTI slot (+0x10, 1401933A0) returns the RTTI 187CB0 matches
+        // when it picks the actor's decal node among the fade node's children.
+        constexpr std::uintptr_t kDecalNodeVtable=0x2C923B8;
+        constexpr std::uintptr_t kDecalNodeRtti=0x5936748;
+        std::uintptr_t decalNodeVtable() noexcept {
+            static const std::uintptr_t verified=[]()->std::uintptr_t {
+                const auto base=REL::Module::get().base();
+                const auto relative=[base](std::uintptr_t site,std::size_t length)->std::uintptr_t {
+                    std::int32_t offset{};std::memcpy(&offset,reinterpret_cast<const void*>(base+site+length-4),4);
+                    return base+site+length+offset;
+                };
+                std::uintptr_t rttiSlot{};std::memcpy(&rttiSlot,reinterpret_cast<const void*>(base+kDecalNodeVtable+0x10),8);
+                const bool valid=prefix(base,0x192756,std::array<std::uint8_t,3>{0x48,0x8d,0x05})&&relative(0x192756,7)==base+kDecalNodeVtable&&
+                    rttiSlot==base+0x1933A0&&prefix(base,0x1933A0,std::array<std::uint8_t,3>{0x48,0x8d,0x05})&&
+                    prefix(base,0x1933A7,std::array<std::uint8_t,1>{0xc3})&&relative(0x1933A0,7)==base+kDecalNodeRtti&&
+                    prefix(base,0x187D16,std::array<std::uint8_t,3>{0x4c,0x8d,0x2d})&&relative(0x187D16,7)==base+kDecalNodeRtti;
+                if(!valid)spdlog::error("Decal node identity preflight failed; scene walks include wound decals");
+                return valid?base+kDecalNodeVtable:0;
+            }();
+            return verified;
+        }
+
         // Faces. FaceGen heads, mouths and eyes are BSDynamicTriShape: their
         // positions live in a separate block the facial animation rewrites
         // (half4 in a 12-byte stride, under the shape's spinlock) and their
@@ -204,7 +227,7 @@ namespace redux::decals {
             return std::isfinite(bound[3])&&bound[3]>0.0f&&std::sqrt(dot(offset,offset))<=bound[3]+reach;
         }
         void findFaceParts(void* object,const RE::NiPoint3& position,float reach,std::vector<void*>& found,int depth) {
-            if(!object||depth>16||found.size()>=8)return;
+            if(!object||depth>16||found.size()>=8||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
             if(facePart(object,position,reach)){found.push_back(object);return;}
             if(void* node=vcall<void*>(object,0x20)) {
                 auto** children=at<void**>(node,0x168);
@@ -375,5 +398,9 @@ namespace redux::decals {
             }catch(...) {}
         }
         return true;
+    }
+    bool isDecalNode(const RE::NiAVObject* object) noexcept {
+        const auto vtable=decalNodeVtable();
+        return object&&vtable&&*reinterpret_cast<const std::uintptr_t*>(object)==vtable;
     }
 }

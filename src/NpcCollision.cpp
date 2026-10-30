@@ -1,4 +1,5 @@
 #include "NpcCollision.h"
+#include "Decals.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/ProcessLists.h>
 #include <RE/NetImmerse/NiNode.h>
@@ -57,7 +58,7 @@ namespace redux {
             if(auto* branch=node->IsNode()) {
                 const auto& children=branch->GetRuntimeData().children;
                 const auto limit=(std::min)(std::size_t(children.size()),nodes.size());truncated|=children.size()>limit;
-                for(std::size_t i=0;i<limit;++i)if(auto* child=children[static_cast<std::uint16_t>(i)].get()) {
+                for(std::size_t i=0;i<limit;++i)if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child)) {
                     if(queued==nodes.size()){truncated=true;break;}nodes[queued++]=child;
                 }
             }

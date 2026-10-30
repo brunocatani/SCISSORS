@@ -26,16 +26,13 @@ namespace redux::blood {
         namespace collision=rock::api::collision;
         using Vec=RE::NiPoint3;
         // FO4VR 1.2.72 raw disassembly, checked 29 Oct 2026.
+        // The vanilla handler keeps its own skinned and spray decals; Redux's
+        // wounds and spatter are placed on top of them.
         constexpr std::uintptr_t kHitSite=0xE54376,kHandler=0xDF56F0;    // actor hit processing -> vanilla blood handler
-        constexpr std::uintptr_t kSkinSite=0xDF5F94,kCellDecal=0x3A1CE0; // handler: skinned blood decal on the target
-        constexpr std::uintptr_t kSpraySite=0xDF6AAC,kAddDecal=0x186D60; // handler: one spray decal on the surface behind
         using Handler=void(*)(RE::Actor*,float,RE::HitData*);
-        using CellDecal=void(*)(void*,void*,bool);
-        using AddDecal=void(*)(void*,void*,bool,void*);
-        Handler handler{};CellDecal cellDecal{};AddDecal addDecal{};
+        Handler handler{};
         bool installed{};
         std::atomic<bool> enabled{};
-        thread_local bool suppressVanilla{};
         constexpr float kGamePerMeter=69.99f;
         constexpr float kGravity=9.81f*kGamePerMeter;
         constexpr float kChordSeconds=0.08f,kMaximumFlightSeconds=1.2f;
@@ -84,7 +81,8 @@ namespace redux::blood {
         // striker's (or projectile's) travel in game units per second.
         // heavy: a long or heavy edge (machete, sword, Shishkebab, axe) that
         // chops where a knife only cuts.
-        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{};bool heavy{};};
+        // weapon and ammo: the forms the native hit carries, logged with its wound.
+        struct Hit {Vec point,outward,velocity;Kind kind{};std::uint32_t target{},weapon{},ammo{};bool heavy{};};
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
@@ -216,8 +214,8 @@ namespace redux::blood {
             if(window.exchange(second)!=second)count.store(0);
             if(count.fetch_add(1)>=10)return;
             constexpr const char* kKinds[]{"slash","stab","blunt","punch","bullet"};
-            spdlog::info("BLOOD wound {} target={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) placed={}",
-                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,placed);
+            spdlog::info("BLOOD wound {} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) placed={}",
+                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,placed);
         }
         // Open punctures, so a second stab into the same hole reuses it: a fast
         // thrust strikes on contact and again when driven home, as Blade &
@@ -278,9 +276,7 @@ namespace redux::blood {
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
             LARGE_INTEGER start{},middle{},end{};QueryPerformanceCounter(&start);
-            suppressVanilla=ours;
             handler(target,damage,data);
-            suppressVanilla=false;
             QueryPerformanceCounter(&middle);vanillaTicks.fetch_add(middle.QuadPart-start.QuadPart,std::memory_order_relaxed);
             if(!ours)return;
             try {
@@ -301,6 +297,7 @@ namespace redux::blood {
                 if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
                 if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
                 hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
+                hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
                 wound(*target,hit);
                 {
                     std::scoped_lock lock(queueLock);
@@ -309,8 +306,6 @@ namespace redux::blood {
             }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
             QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);
         }
-        void vanillaSkinDecal(void* cell,void* record,bool force) noexcept {if(!suppressVanilla)cellDecal(cell,record,force);}
-        void vanillaSprayDecal(void* manager,void* record,bool force,void* out) noexcept {if(!suppressVanilla)addDecal(manager,record,force,out);}
 
         // Game thread only below.
         // A cluster drop is the bulk of a heavy blow and stains as a directional
@@ -490,34 +485,20 @@ namespace redux::blood {
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();
-        struct Site {std::uintptr_t rva,target,hook;};
-        const std::array sites{
-            Site{kHitSite,kHandler,reinterpret_cast<std::uintptr_t>(&hook)},
-            Site{kSkinSite,kCellDecal,reinterpret_cast<std::uintptr_t>(&vanillaSkinDecal)},
-            Site{kSpraySite,kAddDecal,reinterpret_cast<std::uintptr_t>(&vanillaSprayDecal)},
-        };
-        for(const auto& site:sites) {
-            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site.rva),5);
+        {
+            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+kHitSite),5);
             std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-            if(bytes[0]!=0xE8||base+site.rva+5+offset!=base+site.target){spdlog::error("Blood call-site mismatch at RVA {:X}; blood effects disabled",site.rva);return false;}
+            if(bytes[0]!=0xE8||base+kHitSite+5+offset!=base+kHandler){spdlog::error("Blood call-site mismatch at RVA {:X}; blood effects disabled",kHitSite);return false;}
         }
         if(std::memcmp(reinterpret_cast<void*>(base+kHandler),"\x48\x8b\xc4\x4c\x89\x40\x18\x55",8)!=0) {
             spdlog::error("Blood handler preflight failed; blood effects disabled");return false;
         }
-        handler=reinterpret_cast<Handler>(base+kHandler);cellDecal=reinterpret_cast<CellDecal>(base+kCellDecal);addDecal=reinterpret_cast<AddDecal>(base+kAddDecal);
-        std::size_t patched=0;std::array<std::array<std::uint8_t,5>,3> before{};
+        handler=reinterpret_cast<Handler>(base+kHandler);
         try {
-            for(const auto& site:sites) {
-                std::memcpy(before[patched].data(),reinterpret_cast<void*>(base+site.rva),5);
-                F4SE::GetTrampoline().write_call<5>(base+site.rva,site.hook);++patched;
-            }
+            F4SE::GetTrampoline().write_call<5>(base+kHitSite,reinterpret_cast<std::uintptr_t>(&hook));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
-        }catch(...) {
-            for(std::size_t i=0;i<patched;++i)REL::safe_write(base+sites[i].rva,before[i].data(),5);
-            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
-            spdlog::error("Blood hook installation failed; original call sites restored");return false;
-        }
-        installed=true;spdlog::info("Blood hooks ready: hit handler and both vanilla decal placements verified");return true;
+        }catch(...) {spdlog::error("Blood hook installation failed; blood effects disabled");return false;}
+        installed=true;spdlog::info("Blood hook ready: hit handler verified");return true;
     }
     void enable(bool value) noexcept {
         enabled.store(value&&installed,std::memory_order_release);

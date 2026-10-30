@@ -40,4 +40,8 @@ namespace redux::decals {
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
     // overridden); off restores the values the INIs loaded.
     void keepAll(bool on) noexcept;
+    // The actor's decal node (BGSDecalNode, a child of its fade node), which
+    // holds a node and meshes for every kept wound. Scene walks for limbs,
+    // bones or body parts skip it: it grows without bound while decals stay.
+    bool isDecalNode(const RE::NiAVObject* object) noexcept;
 }

@@ -1,5 +1,6 @@
 #include "PhysicalMelee.h"
 #include "BladePolicy.h"
+#include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include "MeleeHitVisualization.h"
 #include <ROCK/Hands.h>
@@ -25,7 +26,7 @@ namespace redux {
                 if(auto* branch=node->IsNode()) {
                     const auto& children=branch->GetRuntimeData().children;
                     for(std::size_t i=0;i<(std::min)(std::size_t(children.size()),nodes.size())&&count<nodes.size();++i)
-                        if(auto* child=children[static_cast<std::uint16_t>(i)].get())nodes[count++]=child;
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
                 }
             }
             return nullptr;
