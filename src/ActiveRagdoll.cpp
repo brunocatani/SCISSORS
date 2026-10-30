@@ -58,9 +58,13 @@ namespace redux::active_ragdoll {
         // Manager graph array (engine iterators above): flags +0x40 (bit 31 =
         // inline storage at +0x48, else a pointer there), count +0x50.
         constexpr std::uintptr_t kManagerGraphFlags=0x40,kManagerGraphStorage=0x48,kManagerGraphCount=0x50;
-        // Actor+0x128 is the ActorState subobject; its vtable slot +0x128 is
-        // GetKnockState (140E13A10, called exactly so by 140E62C80). 0 = normal.
-        constexpr std::uintptr_t kActorState=0x128,kGetKnockState=0x128;
+        // The knock state is the 4-bit field at Actor+0x130, bits 22-25 (0 =
+        // normal): the console's GetKnockedState (1404B50C0) and the engine's
+        // knocked-or-ragdolled test (140DDA900) read it so. The ActorState
+        // virtual 140E13A10 is the sit/sleep state (Actor+0x134 bits 19-20 and
+        // furniture), not this.
+        constexpr std::uintptr_t kKnockFlags=0x130;
+        constexpr std::uint32_t kKnockShift=22,kKnockMask=0xF;
         constexpr std::uint32_t kHumanRace=0x00013746; // Fallout4.esm HumanRace; children excluded.
         constexpr float kReachGame=240.0f,kRetainGame=320.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
         // An owned actor that moves farther than this between two updates was
@@ -287,9 +291,8 @@ namespace redux::active_ragdoll {
             nodeFromBody(collision,world);
         }
         bool knocked(RE::Actor* actor) {
-            auto* state=reinterpret_cast<std::byte*>(actor)+kActorState;
-            const auto getter=(*reinterpret_cast<std::uint32_t(***)(void*)>(state))[kGetKnockState/sizeof(void*)];
-            return getter(state)!=0;
+            std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
+            return ((flags>>kKnockShift)&kKnockMask)!=0;
         }
         // Movement thread (actor update or the graph physics step): compares
         // pointers only, like drive.
