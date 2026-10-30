@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <spdlog/spdlog.h>
+#include <vector>
 
 namespace redux::decals {
     namespace {
@@ -74,6 +76,153 @@ namespace redux::decals {
             if(!std::isfinite(length)||length<1.0e-5f)return false;
             out={value.x/length,value.y/length,value.z/length};return true;
         }
+        bool lea(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
+            std::array<std::uint8_t,7> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site),7);
+            std::int32_t offset{};std::memcpy(&offset,bytes.data()+3,4);
+            return bytes[0]==0x48&&bytes[1]==0x8d&&bytes[2]==0x0d&&base+site+7+offset==base+target;
+        }
+
+        // Faces. FaceGen heads, mouths and eyes are BSDynamicTriShape: their
+        // positions live in a separate block the facial animation rewrites
+        // (half4 in a 12-byte stride, under the shape's spinlock) and their
+        // static vertex records carry none. The skinned decal walk (14018E190)
+        // skips them, and the decal builder (14071F0D0) could not use them: its
+        // CPU skinner (141DB2BE0) reads half4 positions at the start of each
+        // static record. A face decal therefore goes to a static copy of the
+        // part, built the way the engine's own dynamic-to-static converter
+        // (141DB5A30) builds one, but without taking the part's renderer data:
+        // the current positions in front of each static record, the part's
+        // indices, segment data and skin instance, and its shader property (the
+        // walk finds the actor's decal node through its fade node, 187CB0).
+        // The built decal shares the part's skin instance, so the head and neck
+        // bones carry it; it keeps the expression of the moment it was made.
+        // Raw disassembly, Docs/SCISSORS_Redux/docs/HeadDecalResearch.md.
+        constexpr std::uintptr_t kRenderer=0x6239340;      // renderer singleton passed to every buffer call
+        constexpr std::uintptr_t kHeap=0x392E400,kHeapState=0x392E880; // main heap and its init state (2 = ready)
+        constexpr std::uintptr_t kHeapInit=0x1B91DD0,kAllocate=0x1B91950;
+        constexpr std::uintptr_t kVertexDesc=0x1C31DE0;    // geometry -> renderer data's vertex desc
+        constexpr std::uintptr_t kReadBack=0x1D90640,kReleaseReadBack=0x1D907B0; // CPU vertex and index blocks
+        constexpr std::uintptr_t kLockDynamic=0x1C43BA0,kUnlockDynamic=0x1C43BD0;
+        constexpr std::uintptr_t kCreateVertexBuffer=0x1D8FE20,kCreateRendererData=0x1D8E620,kReleaseVertexBuffer=0x1D90190;
+        constexpr std::uintptr_t kSubIndexTriShape=0x1D56860; // (this, rendererData, desc, vertices, triangles, segments)
+        constexpr std::uintptr_t kSetName=0x1C16C20,kSetSkin=0x1C31C80;
+        // Geometry fields (BSGeometry/BSTriShape, VR).
+        constexpr std::size_t kWorld=0x70,kWorldBound=0xB0,kAlpha=0x170,kShader=0x178,kSkin=0x180,kRendererData=0x188,
+            kDesc=0x190,kTriangles=0x1A0,kVertices=0x1A4;
+        constexpr std::uint64_t kHasPosition=1ull<<44,kEyeData=1ull<<52;
+        using HeapInit=void(*)(void*,void*);using Allocate=void*(*)(void*,std::size_t,std::uint32_t,bool);
+        using VertexDesc=std::uint64_t(*)(void*);
+        using ReadBack=std::uintptr_t*(*)(void*,void*,bool);using ReleaseReadBack=void(*)(void*,std::uintptr_t*);
+        using LockDynamic=std::byte*(*)(void*);using UnlockDynamic=void(*)(void*);
+        using CreateVertexBuffer=void*(*)(void*,std::uint32_t*,const void*,std::uint64_t,std::uint64_t);
+        using CreateRendererData=void*(*)(void*,void*,std::uint64_t,const void*,std::uint32_t);
+        using ReleaseVertexBuffer=void(*)(void*,void*);
+        using SubIndexTriShape=void*(*)(void*,void*,std::uint64_t,std::uint16_t,std::uint32_t,std::uint32_t);
+        using SetName=void(*)(void*,const void*);using SetSkin=void(*)(void*,void*);
+        struct Engine {
+            HeapInit heapInit{};Allocate allocate{};VertexDesc vertexDesc{};ReadBack readBack{};ReleaseReadBack releaseReadBack{};
+            LockDynamic lock{};UnlockDynamic unlock{};CreateVertexBuffer vertexBuffer{};CreateRendererData rendererData{};
+            ReleaseVertexBuffer releaseVertexBuffer{};SubIndexTriShape subIndexTriShape{};SetName setName{};SetSkin setSkin{};
+            void* renderer{};void* heap{};std::uint32_t* heapState{};
+        } engine;
+        bool faces{};
+        template<class T> T& at(void* object,std::size_t offset){return *reinterpret_cast<T*>(static_cast<std::byte*>(object)+offset);}
+        template<class T> T vcall(void* object,std::size_t slot){return reinterpret_cast<T(*)(void*)>(at<void**>(object,0)[slot/8])(object);}
+        // The converter's static vertex desc (141DB5A30): VF_VERTEX on, full
+        // precision and the dynamic stride off, the stride and every present
+        // attribute's offset moved 8 bytes back for the half4 position.
+        std::uint64_t staticDesc(std::uint64_t desc) {
+            auto result=(desc&0xBFBFFFFFFFFFFF00ull)|kHasPosition|((((desc&0xFull)*4+8)>>2)&0xF);
+            for(unsigned k=0;k<9;++k) {
+                const auto present=(1ull<<(45+k))|(1ull<<(55+k));
+                const unsigned shift=8+4*k;
+                if(result&present)result=(result&~(0xFull<<shift))|(((((result>>shift)&0xF)*4+8)>>2)<<shift);
+            }
+            return result;
+        }
+        // A static copy of one dynamic part, holding one reference; null when
+        // the part is not a usable face part.
+        RE::NiPointer<RE::NiAVObject> staticCopy(void* part) {
+            const auto desc=engine.vertexDesc(part);
+            const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=at<std::uint32_t>(part,kTriangles);
+            void* renderer=at<void*>(part,kRendererData);
+            if(desc&kHasPosition||!renderer||!vertices||!triangles)return {};
+            const std::uint32_t stride=static_cast<std::uint32_t>(desc&0xF)*4,copyStride=stride+8;
+            const std::uint32_t dynamicStride=static_cast<std::uint32_t>(at<std::uint64_t>(part,kDesc)>>2)&0x3C;
+            if(!stride||dynamicStride<8)return {};
+            auto* blocks=engine.readBack(engine.renderer,renderer,true);
+            if(!blocks)return {};
+            const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
+            const auto* indices=reinterpret_cast<const std::uint16_t*>(blocks[0]==0?blocks[6]:static_cast<std::uint32_t>(blocks[4])+blocks[5]);
+            const auto copyDesc=staticDesc(desc);
+            void* rendererData{};
+            if(records&&indices) {
+                std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
+                const auto* positions=engine.lock(part);
+                if(positions) {
+                    for(std::size_t i=0;i<vertices;++i) {
+                        std::memcpy(copy.data()+i*copyStride,positions+i*dynamicStride,8);
+                        std::memcpy(copy.data()+i*copyStride+8,records+i*stride,stride);
+                    }
+                }
+                engine.unlock(part);
+                std::uint32_t bytes=static_cast<std::uint32_t>(copy.size());
+                if(void* buffer=positions?engine.vertexBuffer(engine.renderer,&bytes,copy.data(),0,copyDesc):nullptr) {
+                    rendererData=engine.rendererData(engine.renderer,buffer,copyDesc,indices,triangles*3);
+                    engine.releaseVertexBuffer(engine.renderer,buffer);
+                }
+            }
+            engine.releaseReadBack(engine.renderer,blocks);
+            if(!rendererData)return {};
+            if(*engine.heapState!=2)engine.heapInit(engine.heap,engine.heapState);
+            void* memory=engine.allocate(engine.heap,0x1D0,0x10,true);
+            if(!memory)return {};
+            RE::NiPointer<RE::NiAVObject> shape{static_cast<RE::NiAVObject*>(engine.subIndexTriShape(memory,rendererData,copyDesc,vertices,triangles,0))};
+            void* copy=shape.get();
+            // SetSegmentData (+0x1F8) references the part's segments, as the converter does.
+            reinterpret_cast<void(*)(void*,void*)>(at<void**>(copy,0)[0x1F8/8])(copy,vcall<void*>(part,0x1F0));
+            engine.setSkin(copy,at<void*>(part,kSkin));
+            auto*& shader=at<RE::NiRefObject*>(copy,kShader);
+            if(auto* own=at<RE::NiRefObject*>(part,kShader))own->IncRefCount();
+            if(shader)shader->DecRefCount();
+            shader=at<RE::NiRefObject*>(part,kShader);
+            engine.setName(copy,static_cast<std::byte*>(part)+0x10);
+            // World transform and bound: the builder copies the source's world
+            // transform onto the decal and skins with its translation.
+            std::memcpy(static_cast<std::byte*>(copy)+kWorld,static_cast<std::byte*>(part)+kWorld,0x50);
+            return shape;
+        }
+        // A face part that can take a decal: a dynamic, skinned, opaque shape
+        // (hair, lashes and eye wetness are alpha tested and the walk skips
+        // them) without eye data, whose bound reaches the decal.
+        bool facePart(void* object,const RE::NiPoint3& position,float reach) {
+            if(!vcall<void*>(object,0x50)||!vcall<void*>(object,0x58))return false;
+            if(!at<void*>(object,kSkin)||at<void*>(object,kAlpha)||!at<void*>(object,kRendererData)||!vcall<void*>(object,0x1F0))return false;
+            if(engine.vertexDesc(object)&(kHasPosition|kEyeData))return false;
+            const auto& bound=at<std::array<float,4>>(object,kWorldBound);
+            const RE::NiPoint3 offset{position.x-bound[0],position.y-bound[1],position.z-bound[2]};
+            return std::isfinite(bound[3])&&bound[3]>0.0f&&std::sqrt(dot(offset,offset))<=bound[3]+reach;
+        }
+        void findFaceParts(void* object,const RE::NiPoint3& position,float reach,std::vector<void*>& found,int depth) {
+            if(!object||depth>16||found.size()>=8)return;
+            if(facePart(object,position,reach)){found.push_back(object);return;}
+            if(void* node=vcall<void*>(object,0x20)) {
+                auto** children=at<void**>(node,0x168);
+                const auto count=at<std::uint16_t>(node,0x172);
+                for(std::uint16_t i=0;children&&i<count;++i)findFaceParts(children[i],position,reach,found,depth+1);
+            }
+        }
+        // Copies stay referenced until the decal builder has used them (the
+        // queue drops a decal whose geometry no one else holds, 140187E00).
+        std::mutex keptLock;
+        std::array<RE::NiPointer<RE::NiAVObject>,32> keptCopies{};std::size_t nextKept{};
+        void keep(RE::NiPointer<RE::NiAVObject> copy) {
+            RE::NiPointer<RE::NiAVObject> oldest;
+            {
+                std::scoped_lock lock(keptLock);
+                oldest=std::move(keptCopies[nextKept]);keptCopies[nextKept]=std::move(copy);nextKept=(nextKept+1)%keptCopies.size();
+            }
+        }
     }
     bool install() {
         if(installed)return true;
@@ -94,7 +243,35 @@ namespace redux::decals {
             F4SE::GetTrampoline().write_call<5>(base+kSkinRotation,reinterpret_cast<std::uintptr_t>(&skinRotation));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
         }catch(...) {spdlog::error("Decal rotation hook failed; blood decals disabled");return false;}
-        installed=true;return true;
+        installed=true;
+        // Face decals: each entry point is checked at its call sites in the
+        // engine's dynamic-to-static converter (141DB5A30) and decal builder
+        // (14071F0D0).
+        faces=call(base,0x1DB5AA2,kVertexDesc)&&call(base,0x1DB5B53,kReadBack)&&call(base,0x1DB5F2B,kReleaseReadBack)&&
+            call(base,0x1DB5E83,kLockDynamic)&&call(base,0x1DB5F1A,kUnlockDynamic)&&
+            call(base,0x1DB5F4F,kCreateVertexBuffer)&&call(base,0x71F7A8,kCreateVertexBuffer)&&
+            call(base,0x71F7C9,kCreateRendererData)&&call(base,0x71F7DB,kReleaseVertexBuffer)&&
+            call(base,0x1DB5E16,kAllocate)&&call(base,0x71F811,kAllocate)&&call(base,0x1DB5DFC,kHeapInit)&&
+            call(base,0x1DB5E48,kSubIndexTriShape)&&call(base,0x71F85C,kSubIndexTriShape)&&
+            call(base,0x1DB601F,kSetName)&&call(base,0x1DB5F99,kSetSkin)&&
+            lea(base,0x1DB5B3B,kRenderer)&&lea(base,0x71F795,kRenderer)&&lea(base,0x1DB5E0F,kHeap)&&lea(base,0x71F7FC,kHeap)&&
+            // CMP dword [heap state],2 before the builder's allocation.
+            prefix(base,0x71F7E0,std::array<std::uint8_t,3>{0x83,0x3d,0x99})&&
+            base+0x71F7E0+7+*reinterpret_cast<const std::int32_t*>(base+0x71F7E2)==base+kHeapState;
+        if(faces) {
+            engine.heapInit=reinterpret_cast<HeapInit>(base+kHeapInit);engine.allocate=reinterpret_cast<Allocate>(base+kAllocate);
+            engine.vertexDesc=reinterpret_cast<VertexDesc>(base+kVertexDesc);
+            engine.readBack=reinterpret_cast<ReadBack>(base+kReadBack);engine.releaseReadBack=reinterpret_cast<ReleaseReadBack>(base+kReleaseReadBack);
+            engine.lock=reinterpret_cast<LockDynamic>(base+kLockDynamic);engine.unlock=reinterpret_cast<UnlockDynamic>(base+kUnlockDynamic);
+            engine.vertexBuffer=reinterpret_cast<CreateVertexBuffer>(base+kCreateVertexBuffer);
+            engine.rendererData=reinterpret_cast<CreateRendererData>(base+kCreateRendererData);
+            engine.releaseVertexBuffer=reinterpret_cast<ReleaseVertexBuffer>(base+kReleaseVertexBuffer);
+            engine.subIndexTriShape=reinterpret_cast<SubIndexTriShape>(base+kSubIndexTriShape);
+            engine.setName=reinterpret_cast<SetName>(base+kSetName);engine.setSkin=reinterpret_cast<SetSkin>(base+kSetSkin);
+            engine.renderer=reinterpret_cast<void*>(base+kRenderer);engine.heap=reinterpret_cast<void*>(base+kHeap);
+            engine.heapState=reinterpret_cast<std::uint32_t*>(base+kHeapState);
+        }else spdlog::error("Face decal preflight failed; wounds skip faces");
+        return true;
     }
     void keepAll(bool on) noexcept {
         if(on==kept||limitsBroken)return;
@@ -119,7 +296,7 @@ namespace redux::decals {
             kept=on;
         }catch(...) {limitsBroken=true;}
     }
-    bool place(const Placement& p) noexcept {
+    static bool addTo(const Placement& p,RE::NiAVObject* root) noexcept {
         try {
             if(!installed||!p.textures||!p.cell||!*manager)return false;
             RE::NiPoint3 into{},along{};
@@ -167,8 +344,8 @@ namespace redux::decals {
             // reassigns it to each decaled geometry, releasing the previous
             // value, so release whatever it holds afterwards, as the vanilla
             // callers do (140D64840, 140DF56F0).
-            if(p.skin)p.skin->IncRefCount();
-            record.set(0x68,p.skin);
+            if(root)root->IncRefCount();
+            record.set(0x68,root);
             rotation=p.skin?&spin:nullptr;
             add(*manager,&record,false,nullptr);
             rotation=nullptr;
@@ -176,5 +353,27 @@ namespace redux::decals {
             if(held)held->DecRefCount();
             return true;
         }catch(...) {rotation=nullptr;return false;}
+    }
+    bool place(const Placement& p) noexcept {
+        if(!addTo(p,p.skin))return false;
+        if(p.skin&&faces) {
+            try {
+                // Face parts the decal cube (side p.length) can reach.
+                std::vector<void*> parts;findFaceParts(p.skin,p.position,p.length*0.87f,parts,0);
+                for(void* part:parts) {
+                    auto copy=staticCopy(part);
+                    if(!copy)continue;
+                    // The decal takes the source's parent (+0x28) with a reference
+                    // and attaches its mesh only while that parent is in the scene
+                    // (14071EA10, 1407202B0). The copy borrows the part's parent for
+                    // the call only; it is never one of the parent's children.
+                    at<void*>(copy.get(),0x28)=at<void*>(part,0x28);
+                    addTo(p,copy.get());
+                    at<void*>(copy.get(),0x28)=nullptr;
+                    keep(std::move(copy));
+                }
+            }catch(...) {}
+        }
+        return true;
     }
 }

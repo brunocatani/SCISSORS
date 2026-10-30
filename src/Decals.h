@@ -32,7 +32,9 @@ namespace redux::decals {
         RE::TESObjectCELL* cell{};
     };
     // Game thread, or the native hit thread inside the blood handler (the same
-    // context the vanilla placement uses). Returns false when refused.
+    // context the vanilla placement uses). Returns false when refused. A
+    // skinned decal also covers the face parts it reaches (FaceGen heads,
+    // which the engine's walk skips), through static copies of those parts.
     bool place(const Placement& placement) noexcept;
     // Game thread. While on, decals neither expire nor give way to newer ones
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
