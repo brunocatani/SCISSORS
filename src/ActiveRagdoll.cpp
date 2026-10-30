@@ -547,8 +547,11 @@ namespace redux::active_ragdoll {
             auto actor=slot.handle.get();
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root){release(slot,false,"unloaded");continue;}
             // Native death and knockdown ragdolls belong to the engine, which
-            // also removes the ragdoll after get-up.
-            if(actor->IsDead(false)){release(slot,false,"dead");continue;}
+            // also removes the ragdoll after get-up. Death is seen here before
+            // the engine's death ragdoll is added: Redux's own is removed now
+            // (release removes only while Redux still holds the owner), never
+            // left in the world undriven for the native add to find.
+            if(actor->IsDead(false)){release(slot,true,"dead");continue;}
             // release() empties the slot: the form is kept for the block.
             const auto form=slot.form;
             if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form);continue;}
