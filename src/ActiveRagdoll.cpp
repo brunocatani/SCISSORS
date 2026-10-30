@@ -161,11 +161,38 @@ namespace redux::active_ragdoll {
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
             return Applied::Forced;
         }
+        // DIAG: widen every joint limit of an owned ragdoll once, to test whether
+        // the limits stop the drive from reaching the animation pose.
+        std::uintptr_t widened[16]{};
+        void widenOnce(std::uintptr_t driver) {
+            for(auto& w:widened){if(w==driver)return;if(!w){w=driver;break;}}
+            const auto iface=read<std::uintptr_t>(driver+0x70);const auto rag=iface?read<std::uintptr_t>(iface+0x18):0;
+            const auto world=rag?read<std::uintptr_t>(rag+0x18):0;const auto ids=rag?read<std::uintptr_t>(rag+0x30):0;
+            const int n=rag?read<int>(rag+0x38):0;
+            spdlog::info("AR diag widen: driver={:X} iface={:X} rag={:X} world={:X} constraints={}",driver,iface,rag,world,n);
+            if(!world||!ids||n<=0||n>64)return;
+            const auto table=read<std::uintptr_t>(world+0x128);
+            for(int i=0;i<n;++i){
+                const auto id=read<std::uint32_t>(ids+i*4);const auto entry=table+std::uintptr_t{id}*0x38;
+                const auto data=read<std::uintptr_t>(entry+8);if(!data)continue;
+                const auto type=(*reinterpret_cast<int(***)(std::uintptr_t)>(data))[0x20/8](data);
+                auto* f=reinterpret_cast<float*>(data);
+                if(type==7){
+                    spdlog::info("AR diag widen: c{} id={} bodies={}/{} ragdoll cone={:.2f} twist={:.2f}/{:.2f} planes={:.2f}/{:.2f}",i,id,read<int>(entry),read<int>(entry+4),
+                        f[0x15c/4],f[0x178/4],f[0x17c/4],f[0x138/4],f[0x13c/4]);
+                    f[0x15c/4]=3.1f;f[0x178/4]=-3.1f;f[0x17c/4]=3.1f;f[0x138/4]=-1.55f;f[0x13c/4]=1.55f;
+                } else if(type==2){
+                    spdlog::info("AR diag widen: c{} id={} bodies={}/{} hinge {:.2f}/{:.2f}",i,id,read<int>(entry),read<int>(entry+4),f[0xfc/4],f[0x100/4]);
+                    f[0xfc/4]=-3.1f;f[0x100/4]=3.1f;
+                } else spdlog::info("AR diag widen: c{} id={} type={}",i,id,type);
+            }
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
+                if(driveCalls.load()>200)widenOnce(key); // DIAG: after 2 s of unwidened samples
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 switch(apply(output,snap)) {
