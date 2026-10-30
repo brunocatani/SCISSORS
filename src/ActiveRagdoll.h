@@ -37,7 +37,6 @@ namespace redux::active_ragdoll {
             std::uintptr_t root{},manager{};
             std::array<std::uintptr_t,kGraphCapacity> graphs{},drivers{};
             std::uint32_t graphCount{};
-            bool assignedWorld{};
             RE::NiPoint3 position{}; // last update's, to tell placement from movement
             float seconds{};         // diagnostic: owned time
             float poseTraceWait{};   // diagnostic: next skeleton report
@@ -49,8 +48,8 @@ namespace redux::active_ragdoll {
         std::uintptr_t _world{};
         float _discovery{},_logInterval{},_scanReport{};
         // Why discovery passed over actors since the last report (game thread).
-        struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
-        void acquire(const ni::Frame&,RE::Actor*,RE::ActorHandle);
+        struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},seated{},blocked{},outOfReach{},noWorld{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
+        void acquire(RE::Actor*,RE::ActorHandle);
         void release(Owned&,bool removeNative,const char* reason);
         void discover(const ni::Frame&);
         void block(std::uint32_t form);
