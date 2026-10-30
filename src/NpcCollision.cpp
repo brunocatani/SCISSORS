@@ -108,7 +108,10 @@ namespace redux {
         if((!api.settings.collision&&!visualize)||!frame.worldReady||!frame.hmdValid||frame.menuBlocked||!api.havok.ready()){clear(api,true);return;}
         if(_world&&_world!=frame.world)clear(api,true);
         _world=frame.world;_sourceAge=0;
-        const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer):0;
+        // Biped (8) holds the limbs of active ragdolls (and native
+        // knockdowns): hands and weapons push them instead of passing through.
+        const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer)|
+            (api.settings.activeRagdoll?std::uint64_t{1}<<8:0):0;
         if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         _logInterval-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         _discovery-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
