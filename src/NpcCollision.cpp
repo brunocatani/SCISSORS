@@ -18,7 +18,7 @@ namespace redux {
     }
     namespace {
         constexpr float kDiscoverySeconds=0.25f,kReachGame=240.0f,kRetainGame=320.0f,kStaleSeconds=0.1f;
-        constexpr std::uint32_t kFilter=(0x000Fu<<16)|ni::kPassiveObstacleLayer,kDisabledFilter=kFilter|0x4000;
+        constexpr std::uint32_t kFilter=(ni::kPassiveObstacleGroup<<16)|ni::kPassiveObstacleLayer,kDisabledFilter=kFilter|0x4000;
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b){const auto d=a-fromApi(b);return d.x*d.x+d.y*d.y+d.z*d.z;}
     }
     void NpcCollision::release(Services& api,Actor& actor) {
