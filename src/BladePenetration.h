@@ -1,5 +1,6 @@
 #pragma once
 #include "BladePolicy.h"
+#include "HeldActors.h"
 #include "ShapeView.h"
 #include <atomic>
 
@@ -59,6 +60,9 @@ namespace redux {
         // requested weapon carries it this frame (game units, world).
         RE::NiPoint3 _entryWeaponLocal{},_dragTarget{},_dragAxis{};
         bool _drag{};
+        // The stabbed actor and what this frame's hand does to him.
+        std::uint32_t _actor{};
+        held_actors::Stab _stab{};
         // The previous frame's requested weapon and head position: the tip's
         // impact velocity with locomotion removed.
         RE::NiTransform _previousRequest{};
@@ -76,6 +80,8 @@ namespace redux {
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
         // Reports at most one damage event per frame: deep, then skewer.
         void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&,Insertion&);
+        // After update: the blade inside a live NPC this frame (invalid: none).
+        const held_actors::Stab& stab() const noexcept {return _stab;}
         bool step(Services&,const ni::Frame&);
         void contact(Services&,const ni::Contact&);
         void retire(Services&);

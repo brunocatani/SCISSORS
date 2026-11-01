@@ -107,6 +107,7 @@ namespace redux {
                     BladePenetration::Insertion insertion{};
                     {const profile::Scope blade{profile::Section::BladeUpdate};app._blades[frame->weaponSlot].update(app._services,*frame,*command,insertion);}
                     if(insertion.valid)app._melee[frame->weaponSlot].insert(app._services,insertion.target,insertion.point,insertion.axis,insertion.velocity,insertion.damageScale);
+                    app._held.stab(frame->weaponSlot,app._blades[frame->weaponSlot].stab());
                 });
             };
             callbacks.weaponPreCollide=[](const ni::Frame* frame,std::uint32_t slot,void* value) noexcept ->std::uint32_t {
@@ -124,7 +125,7 @@ namespace redux {
             };
             callbacks.weaponRetire=[](const ni::Frame*,std::uint32_t slot,void* value) noexcept {
                 auto& app=self(value);if(!slotValid(slot))return;
-                app.run([&]{app._melee[slot].retire();app._blades[slot].retire(app._services);},true);
+                app.run([&]{app._melee[slot].retire();app._blades[slot].retire(app._services);app._held.stab(slot,{});},true);
             };
             callbacks.handContact=[](const ni::HandContact* contact,void* value) noexcept {
                 auto& app=self(value);if(contact->hand>=app._fists.size())return;

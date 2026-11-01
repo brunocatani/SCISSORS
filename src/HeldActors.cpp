@@ -33,6 +33,11 @@ namespace redux::held_actors {
         constexpr Function kDirectAcquire{0xFA78F0,"\x48\x83\xec\x28\x80\x79\x63\x00"sv,"direct control acquire"};
         constexpr Function kDirectAngles{0xFA7970,""sv,"direct control angles"};
         constexpr Function kDirectSpeed{0xFA79F0,""sv,"direct control speed"};
+        // Slot 4, face target: the same pitch/roll/heading array; the agent
+        // keeps only the heading (+0x70) and flags it set (+0x60 = 1), so he
+        // faces it instead of the way he walks (0x140FB9740). Release resets
+        // the agent (0x140FB97D0 clears both), so a later grab faces his walk.
+        constexpr Function kDirectFace{0xFA7A70,""sv,"direct control face"};
         constexpr Function kDirectRelease{0xFA7AF0,""sv,"direct control release"};
         // The engine's reaction to being bumped (Actor_GetBumpedEx in
         // PLANCK): actor, bumper, large, no dialogue. It gives him a
@@ -70,7 +75,7 @@ namespace redux::held_actors {
         using BumpDirection=void(*)(RE::AIProcess*,float);
         using ModeQuery=bool(*)(void*);
         PushActorAway pushActorAway{};AssaultAlarm assaultAlarm{};StartCombat startCombat{};Say say{};
-        DirectCall directAcquire{},directRelease{};DirectAngles directAngles{};DirectSpeed directSpeed{};
+        DirectCall directAcquire{},directRelease{};DirectAngles directAngles{},directFace{};DirectSpeed directSpeed{};
         Bump bump{};BumpDirection bumpDirection{};ModeQuery animationDriven{};
         std::uintptr_t controllerVtable{},plannerDirectVtable{},movementModeVtable{};
         const RE::BSFixedString* plannerDirectName{};
@@ -85,7 +90,8 @@ namespace redux::held_actors {
         // published as form IDs for those threads. An idle asks every frame,
         // so held-off requests are only counted, and reported per lead.
         constexpr std::uintptr_t kAnimationDrivenHandlerSlot=0x2D8D028+8,kAnimationDrivenHandle=0xFF1DC0;
-        std::array<std::atomic<std::uint32_t>,2> ledForms{};
+        // Grabbed (0, 1) and stabbed (2, 3) actors under direct control.
+        std::array<std::atomic<std::uint32_t>,4> ledForms{};
         std::atomic<std::uint32_t> heldOffRequests{};
         using HandlerCall=bool(*)(void*,RE::Actor*,void*);
         HandlerCall animationDrivenOriginal{};
@@ -124,6 +130,15 @@ namespace redux::held_actors {
         // measured against the standing pose.
         constexpr float kFootYankGame=50.0f,kFootYankCooldownSeconds=2.0f,kPendingKnockSeconds=0.3f;
         constexpr std::string_view kFootBones[]{"LLeg_Foot"sv,"RLeg_Foot"sv,"LLeg_Calf"sv,"RLeg_Calf"sv};
+        // A stabbed actor is led at most at a walk. Weapon updates that stop
+        // arriving for this many updates end the stab.
+        constexpr float kStabMaxSpeed=150.0f;
+        constexpr std::uint32_t kStabMissingUpdates=2;
+        // Stab slowdown: SpeedMult damage while stabbed and this long after
+        // the blade left him; a run then covers about a walk.
+        constexpr float kStabSlowAmount=60.0f,kStabSlowSeconds=8.0f;
+        // Fallout4.esm actor values, checked before use.
+        constexpr std::uint32_t kSpeedMultForm=0x000002DA,kCarryWeightForm=0x000002DC;
 
         constexpr rock::api::Hand handOf(std::size_t index){return index==0?rock::api::Hand::Right:rock::api::Hand::Left;}
         float length(const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
@@ -163,6 +178,28 @@ namespace redux::held_actors {
         // Heading (radians, FO4: forward = (sin h, cos h)) and local axes.
         RE::NiPoint3 forwardOf(float heading){return {std::sin(heading),std::cos(heading),0.0f};}
         RE::NiPoint3 rightOf(float heading){return {std::cos(heading),-std::sin(heading),0.0f};}
+        float wrapAngle(float angle) {
+            constexpr float kPi=3.14159265f;
+            angle=std::fmod(angle+kPi,2.0f*kPi);
+            return angle<0.0f?angle+kPi:angle-kPi;
+        }
+        // Papyrus mods follow a SpeedMult change with a CarryWeight change so
+        // the movement speed is recomputed; Redux does the same with a
+        // temporary nudge that nets to zero. Not verified in the FO4VR binary:
+        // the slow log reports SpeedMult, and the in-game test checks that a
+        // stabbed actor cannot run.
+        bool speedValues(const RE::ActorValueInfo*& speed,const RE::ActorValueInfo*& carry) {
+            const auto* values=RE::ActorValue::GetSingleton();
+            speed=values?values->speedMult:nullptr;carry=values?values->carryWeight:nullptr;
+            return speed&&carry&&speed->GetFormID()==kSpeedMultForm&&carry->GetFormID()==kCarryWeightForm;
+        }
+        void modifySpeed(RE::Actor* actor,float amount) {
+            const RE::ActorValueInfo* speed{};const RE::ActorValueInfo* carry{};
+            if(!speedValues(speed,carry))return;
+            actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage,*speed,amount);
+            actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary,*carry,0.01f);
+            actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary,*carry,-0.01f);
+        }
     }
 
     bool install() {
@@ -178,7 +215,7 @@ namespace redux::held_actors {
         if(*reinterpret_cast<const std::uintptr_t*>(base+kAnimationDrivenHandlerSlot)!=base+kAnimationDrivenHandle) {
             spdlog::error("Held NPC binary preflight failed at the animation-driven handler; held NPCs stay unaffected");return false;
         }
-        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[5]!=base+kDirectRelease.rva||
+        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles.rva||slots[3]!=base+kDirectSpeed.rva||slots[4]!=base+kDirectFace.rva||slots[5]!=base+kDirectRelease.rva||
             modeSlots[5]!=base+kAnimationDrivenQuery) {
             spdlog::error("Held NPC binary preflight failed at the movement controller vtables; held NPCs stay unaffected");return false;
         }
@@ -186,6 +223,7 @@ namespace redux::held_actors {
         startCombat=reinterpret_cast<StartCombat>(base+kStartCombat.rva);say=reinterpret_cast<Say>(base+kSay.rva);
         directAcquire=reinterpret_cast<DirectCall>(base+kDirectAcquire.rva);directAngles=reinterpret_cast<DirectAngles>(base+kDirectAngles.rva);
         directSpeed=reinterpret_cast<DirectSpeed>(base+kDirectSpeed.rva);directRelease=reinterpret_cast<DirectCall>(base+kDirectRelease.rva);
+        directFace=reinterpret_cast<DirectAngles>(base+kDirectFace.rva);
         bump=reinterpret_cast<Bump>(base+kBump.rva);bumpDirection=reinterpret_cast<BumpDirection>(base+kBumpDirection.rva);
         animationDriven=reinterpret_cast<ModeQuery>(base+kAnimationDrivenQuery);
         controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;movementModeVtable=base+kMovementModeVtable;
@@ -206,6 +244,91 @@ namespace redux::held_actors {
 
     void Runtime::publishLed() noexcept {
         for(std::size_t i=0;i<_held.size();++i)ledForms[i].store(_held[i].steering?_held[i].form:0,std::memory_order_release);
+        for(std::size_t i=0;i<_stabbed.size();++i)ledForms[_held.size()+i].store(_stabbed[i].steering?_stabbed[i].form:0,std::memory_order_release);
+    }
+    void Runtime::stab(std::uint32_t slot,const Stab& stab) noexcept {
+        if(slot>=_stabInputs.size())return;
+        _stabInputs[slot]=stab;_stabAges[slot]=0;
+    }
+    bool Runtime::stabbing(std::uint32_t form) const noexcept {
+        for(const auto& stabbed:_stabbed)if(form&&stabbed.form==form)return true;
+        return false;
+    }
+    void Runtime::steerStab(Stabbed& stabbed,const Stab& input,RE::Actor* actor) noexcept {
+        auto* direct=plannerDirect(actor);
+        if(!direct){releaseStab(stabbed,actor);return;}
+        const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
+        const RE::NiPoint3 offset{input.hand.x-root.x,input.hand.y-root.y,0.0f};
+        if(!stabbed.steering) {
+            // Where the blade went in, relative to his body, is where he keeps it.
+            const auto forward=forwardOf(heading),right=rightOf(heading);
+            stabbed.rest={offset.x*right.x+offset.y*right.y,offset.x*forward.x+offset.y*forward.y,0.0f};
+            stabbed.facing=heading;stabbed.bladeHeading=input.heading;stabbed.bladeHeadingValid=input.headingValid;
+            directAcquire(direct);stabbed.steering=true;publishLed();
+            spdlog::info("Stabbed NPC {:08X} led by the blade: rest offset ({:.0f}, {:.0f})",stabbed.form,stabbed.rest.x,stabbed.rest.y);
+        }
+        // He turns as much as the blade turns; a near-vertical blade turns nobody.
+        if(input.headingValid&&stabbed.bladeHeadingValid)stabbed.facing=wrapAngle(stabbed.facing+wrapAngle(input.heading-stabbed.bladeHeading));
+        stabbed.bladeHeading=input.heading;stabbed.bladeHeadingValid=input.headingValid;
+        // His root goes where it keeps the entry point at the hand, for the
+        // way he faces now, so he turns about the blade.
+        const auto forward=forwardOf(heading),right=rightOf(heading);
+        const RE::NiPoint3 rest{right.x*stabbed.rest.x+forward.x*stabbed.rest.y,right.y*stabbed.rest.x+forward.y*stabbed.rest.y,0.0f};
+        const RE::NiPoint3 error{offset.x-rest.x,offset.y-rest.y,0.0f};
+        const float distance=length(error);
+        const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kStabMaxSpeed):0.0f;
+        const float move[3]{0.0f,0.0f,speed>0.0f?std::atan2(error.x,error.y):stabbed.facing};
+        const float face[3]{0.0f,0.0f,stabbed.facing};
+        directAngles(direct,move);directSpeed(direct,speed);directFace(direct,face);
+        // An idle keeps the controller animation-driven, as for a grab.
+        stabbed.bumpWait=(std::max)(0.0f,stabbed.bumpWait-_delta);
+        auto* mode=static_cast<std::byte*>(direct)+kMovementModeFromPlannerDirect;
+        if(speed>0.0f&&stabbed.bumpWait<=0.0f&&*reinterpret_cast<std::uintptr_t*>(mode)==movementModeVtable&&animationDriven(mode)&&actor->currentProcess) {
+            bumpDirection(actor->currentProcess,0.0f);bump(actor,RE::PlayerCharacter::GetSingleton(),false,true);
+            stabbed.bumpWait=kIdleBumpSeconds;
+            spdlog::info("Stabbed NPC {:08X} animation-driven while led: bumped out of his idle",stabbed.form);
+        }
+    }
+    void Runtime::releaseStab(Stabbed& stabbed,RE::Actor* actor) noexcept {
+        if(!stabbed.steering)return;
+        stabbed.steering=false;publishLed();
+        if(auto* direct=actor?plannerDirect(actor):nullptr){directSpeed(direct,0.0f);directRelease(direct);}
+        spdlog::info("Stabbed NPC {:08X} back to his own movement",stabbed.form);
+    }
+    void Runtime::slow(RE::Actor* actor) noexcept {
+        const auto form=actor->GetFormID();
+        Slowed* slot=nullptr;
+        for(auto& slowed:_slowed)if(slowed.form==form){slot=&slowed;break;}
+        if(!slot)for(auto& slowed:_slowed)if(!slowed.form){slot=&slowed;break;}
+        if(!slot)return;
+        if(!slot->form) {
+            const RE::ActorValueInfo* speed{};const RE::ActorValueInfo* carry{};
+            if(!speedValues(speed,carry)){spdlog::warn("Stab slowdown unavailable: SpeedMult or CarryWeight is not the Fallout4.esm actor value");return;}
+            *slot={actor->GetHandle(),form,kStabSlowSeconds,kStabSlowAmount};
+            modifySpeed(actor,-kStabSlowAmount);
+            spdlog::info("Stabbed NPC {:08X} slowed: SpeedMult {:.0f}",form,actor->GetActorValue(*speed));
+        }
+        slot->seconds=kStabSlowSeconds;
+    }
+    void Runtime::updateSlowed(float delta) noexcept {
+        for(auto& slowed:_slowed) {
+            if(!slowed.form)continue;
+            auto* actor=loadedActor(slowed.form,slowed.handle);
+            if(!actor){spdlog::warn("Stabbed NPC {:08X} gone while slowed; SpeedMult not restored",slowed.form);slowed={};continue;}
+            if(!stabbing(slowed.form))slowed.seconds-=delta;
+            // Restored before his 3D unloads, so the damage never stays on him.
+            if(slowed.seconds>0.0f&&actor->Get3D()&&!actor->IsDead(false))continue;
+            modifySpeed(actor,slowed.applied);
+            spdlog::info("Stabbed NPC {:08X} speed restored",slowed.form);
+            slowed={};
+        }
+    }
+    void Runtime::restoreSlowed() noexcept {
+        for(auto& slowed:_slowed) {
+            if(!slowed.form)continue;
+            if(auto* actor=loadedActor(slowed.form,slowed.handle))modifySpeed(actor,slowed.applied);
+            slowed={};
+        }
     }
     Runtime::Held* Runtime::find(std::uint32_t form) noexcept {
         for(auto& held:_held)if(held.form==form)return &held;
@@ -273,17 +396,47 @@ namespace redux::held_actors {
     }
     void Runtime::releaseMovement() noexcept {
         for(auto& held:_held)if(held.steering)release(held,loadedActor(held.form,held.handle));
+        for(auto& stabbed:_stabbed)releaseStab(stabbed,loadedActor(stabbed.form,stabbed.handle));
+        // A save never keeps Redux's SpeedMult damage.
+        restoreSlowed();
+    }
+    void Runtime::clearGrabs() noexcept {
+        for(auto& held:_held)release(held,loadedActor(held.form,held.handle));
+        _held={};_hands={};_footCooldown=0;
     }
     void Runtime::clear() noexcept {
-        releaseMovement();_held={};_hands={};_footCooldown=0;
+        releaseMovement();clearGrabs();_stabbed={};_stabInputs={};_stabAges={};
+    }
+    void Runtime::updateStabs(float delta) noexcept {
+        for(std::size_t slot=0;slot<_stabbed.size();++slot) {
+            auto& stabbed=_stabbed[slot];
+            const bool fresh=++_stabAges[slot]<=kStabMissingUpdates;
+            const auto input=fresh?_stabInputs[slot]:Stab{};
+            if(stabbed.form&&(!input.valid||input.actor!=stabbed.form)){releaseStab(stabbed,loadedActor(stabbed.form,stabbed.handle));stabbed={};}
+            if(!input.valid)continue;
+            auto* actor=liveActor(input.actor);
+            if(!actor)continue;
+            if(!stabbed.form){stabbed={};stabbed.form=input.actor;stabbed.handle=actor->GetHandle();}
+            else if(actor->GetHandle()!=stabbed.handle){releaseStab(stabbed,actor);stabbed={};continue;}
+            slow(actor);
+            // Both blades in one actor: the first slot leads him.
+            if(slot>0&&_stabbed[0].form==stabbed.form){releaseStab(stabbed,actor);continue;}
+            // A hand's grab on him gives way to the blade.
+            if(auto* held=find(stabbed.form))release(*held,actor);
+            steerStab(stabbed,input,actor);
+        }
+        updateSlowed(delta);
     }
 
     void Runtime::update(Services& api,const ni::Frame& frame) {
         auto* player=RE::PlayerCharacter::GetSingleton();
-        if(!installed||!api.grab||!api.hands||!api.settings.activeRagdoll||!frame.worldReady||!player){clear();return;}
+        if(!installed||!frame.worldReady||!player){clear();return;}
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _delta=delta;
+        // Blades lead with or without active ragdolls; grabs need its live limbs.
+        updateStabs(delta);
+        if(!api.grab||!api.hands||!api.settings.activeRagdoll){clearGrabs();return;}
         _footCooldown=(std::max)(0.0f,_footCooldown-delta);
         for(auto& held:_held)held.hands=0;
 
@@ -356,7 +509,8 @@ namespace redux::held_actors {
             const bool teammate=RE::IsPlayerTeammate(*actor);
             const bool hostile=actor->GetHostileToActor(player);
             // Hostile actors fight instead of being led.
-            if(touched&&!hostile)steer(api,held,actor);else release(held,actor);
+            // A blade in him leads instead (updateStabs).
+            if(touched&&!hostile&&!stabbing(held.form))steer(api,held,actor);else release(held,actor);
             if(!teammate) {
                 const auto previous=held.mood;
                 switch(held.mood) {
