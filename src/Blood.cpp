@@ -101,7 +101,7 @@ namespace redux::blood {
             if(!unit(tangential,m.tangent))m.tangent=perpendicular(hit.outward);
             return m;
         }
-        Kind classify(const RE::HitData& data,const native_melee::Submitted* strike,const Hit& hit) {
+        Kind classify(const RE::HitData& data,const native_melee::Submitted* strike) {
             if(data.ammo)return Kind::Bullet;
             if(strike&&strike->unarmed)return Kind::Punch;
             const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
@@ -119,9 +119,10 @@ namespace redux::blood {
             case blade::Stroke::Flat:return Kind::Blunt;
             default:break;
             }
-            // Otherwise an edge drawn across the surface cuts; one driven into it punctures.
-            const auto m=motion(hit);
-            return m.across>=m.closing?Kind::Slash:Kind::Stab;
+            // Any other edge cuts: nothing tells its tip from its edge, and a
+            // swing meets the collision capsule head-on (closing speed close
+            // to its whole speed), which no motion test can tell from a thrust.
+            return Kind::Slash;
         }
         bool heavyEdge(const RE::HitData& data) {
             const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
@@ -215,8 +216,8 @@ namespace redux::blood {
             if(window.exchange(second)!=second)count.store(0);
             if(count.fetch_add(1)>=10)return;
             constexpr const char* kKinds[]{"slash","stab","blunt","punch","bullet"};
-            spdlog::info("BLOOD wound {} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) placed={}",
-                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,placed);
+            spdlog::info("BLOOD wound {} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
+                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed);
         }
         // Open punctures, so a second stab into the same hole reuses it: a fast
         // thrust strikes on contact and again when driven home, as Blade &
@@ -243,16 +244,27 @@ namespace redux::blood {
         constexpr float kBulletSearch=60.0f;
         constexpr float kUnderHair=10.0f;
         constexpr float kThroughBody=4.0f; // a shorter crossing grazes the skin: no exit wound
-        void onSkin(RE::Actor& target,Hit& hit) {
-            Vec direction{};
-            if(!unit(hit.velocity,direction))return;
+        // A melee contact lies on a collision capsule or a Redux shape, up to
+        // ~10 units inside or outside the skin; its wound goes where the
+        // stroke's line crosses the posed skin, as a bullet's does: a point
+        // along its travel, an edge or a blunt face along the contact normal
+        // into the body, searched kMeleeSearch either side of the contact.
+        constexpr float kMeleeSearch=20.0f;
+        void onSkin(RE::Actor& target,Hit& hit,const Vec& direction,float search,bool exits) {
             decals::Crossing crossing{};
-            const Vec start=sub(hit.point,mul(direction,kBulletSearch));
-            if(!decals::crossSkin(target.Get3D(),start,direction,2.0f*kBulletSearch,kUnderHair,crossing))return;
+            const Vec start=sub(hit.point,mul(direction,search));
+            if(!decals::crossSkin(target.Get3D(),start,direction,2.0f*search,kUnderHair,crossing))return;
             if(!crossing.found){hit.point=crossing.nearPoint;hit.outward=crossing.nearNormal;hit.skin=true;return;}
             hit.point=add(start,mul(direction,crossing.entry));hit.outward=crossing.entryNormal;hit.skin=true;
+            if(!exits)return;
             hit.exits=crossing.exit-crossing.entry>=kThroughBody;
             hit.exit=add(start,mul(direction,crossing.exit));hit.exitOutward=crossing.exitNormal;
+        }
+        void onSkin(RE::Actor& target,Hit& hit) {
+            Vec direction{};
+            if(hit.kind==Kind::Bullet){if(unit(hit.velocity,direction))onSkin(target,hit,direction,kBulletSearch,true);return;}
+            if(hit.kind!=Kind::Stab||!unit(hit.velocity,direction))direction=mul(hit.outward,-1.0f);
+            onSkin(target,hit,direction,kMeleeSearch,false);
         }
         void wound(RE::Actor& target,const Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
@@ -328,9 +340,9 @@ namespace redux::blood {
                 }
                 if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
                 if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
-                hit.kind=classify(*data,strike,hit);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
+                hit.kind=classify(*data,strike);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
-                if(hit.kind==Kind::Bullet)onSkin(*target,hit);
+                onSkin(*target,hit);
                 wound(*target,hit);
                 {
                     std::scoped_lock lock(queueLock);
