@@ -39,7 +39,13 @@ namespace redux::active_ragdoll {
             std::uint32_t graphCount{};
             bool assignedWorld{},limpWhenDown{};
             RE::NiPoint3 position{}; // last update's, to tell placement from movement
+            // Collapse trace (temporary): last logged state, its rate limit,
+            // drive steps since that line and frames without a step.
+            std::uint64_t traceSignature{~std::uint64_t{0}};
+            float traceCooldown{};
+            std::uint32_t traceSteps{},idleFrames{};
         };
+        void trace(Owned&,RE::Actor*,float delta);
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
         std::array<Cooldown,kActorCapacity> _cooldowns{};

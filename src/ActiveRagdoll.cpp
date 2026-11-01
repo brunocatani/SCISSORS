@@ -101,6 +101,7 @@ namespace redux::active_ragdoll {
         static_assert(sizeof(TrackHeader)==0x10&&sizeof(TrackMaster)==0x10);
         constexpr std::uint32_t kPoseTrack=2,kRigidTrack=13,kPoweredTrack=15,kModeTrack=16;
         constexpr std::uint8_t kTrackDisabled=0x10,kComputeWorldFromModel=2;
+        constexpr std::size_t kMaxPoseBones=256,kPoseBoneBytes=0x30,kPoseRotation=0x10; // pose track: hkQsTransform per bone
         // hkaKeyFrameHierarchyUtility::ControlData (Havok defaults) and
         // hkbPoweredRagdollControlData. Gains and motor values are PLANCK's.
         struct RigidControl {
@@ -218,6 +219,45 @@ namespace redux::active_ragdoll {
             reinterpret_cast<PoweredControl*>(data(master,powered))->maxForce=0.0f;
             return Applied::Forced;
         }
+        // Collapse trace (temporary, seated stagger): what the driver gets per
+        // owner, written by the drive hook each step, read and logged by Update
+        // when it changes. Distinguishes an undriven ragdoll (no steps), the
+        // engine's own controls (native onFractions), and an animation pose
+        // that is missing or degenerate (pose bones, identity bones, extent).
+        struct DriveTrace {
+            std::atomic<std::uint32_t> steps{};
+            std::atomic<std::uint8_t> applied{};          // 0 none, 1 forced, 2 native, 3 rejected
+            std::atomic<std::int16_t> poseBones{-1};      // pose track entries, -1 unusable
+            std::atomic<std::uint16_t> identityBones{};   // entries with identity rotation and zero translation
+            std::atomic<float> extent{},rigidOn{},poweredOn{};
+            std::atomic<bool> poweredForce{},limp{};
+            std::atomic<std::uint32_t> adoptSite{};       // last native set-world with the owned world (RVA)
+        };
+        std::array<DriveTrace,Runtime::kActorCapacity> driveTraces{};
+        void traceInput(DriveTrace& trace,void* output) noexcept {
+            auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
+            if(!master||master->numTracks<=static_cast<std::int32_t>(kPoweredTrack)||master->numTracks>=128||
+                master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20)){trace.poseBones.store(-1,std::memory_order_relaxed);return;}
+            const auto* headers=reinterpret_cast<const TrackHeader*>(master+1);
+            const auto& rigid=headers[kRigidTrack];const auto& powered=headers[kPoweredTrack];const auto& pose=headers[kPoseTrack];
+            trace.rigidOn.store(rigid.numData>0?rigid.onFraction:0.0f,std::memory_order_relaxed);
+            trace.poweredOn.store(powered.numData>0?powered.onFraction:0.0f,std::memory_order_relaxed);
+            bool force=false;
+            if(usable(*master,powered,sizeof(PoweredControl)))
+                for(std::int16_t i=0;i<powered.numData;++i)force|=reinterpret_cast<const PoweredControl*>(data(master,powered)+i*powered.elementSize)->maxForce>0.0f;
+            trace.poweredForce.store(force,std::memory_order_relaxed);
+            if(!usable(*master,pose,kPoseBoneBytes)||pose.elementSize!=kPoseBoneBytes){trace.poseBones.store(-1,std::memory_order_relaxed);return;}
+            std::uint16_t identity=0;float extent=0.0f;
+            const auto* bytes=data(master,pose);
+            for(std::int16_t i=0;i<pose.numData;++i) {
+                float t[4],q[4];std::memcpy(t,bytes+i*kPoseBoneBytes,sizeof(t));std::memcpy(q,bytes+i*kPoseBoneBytes+kPoseRotation,sizeof(q));
+                const float length=std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]);
+                if(std::isfinite(length))extent=(std::max)(extent,length);
+                identity+=length==0.0f&&q[0]==0.0f&&q[1]==0.0f&&q[2]==0.0f&&q[3]==1.0f;
+            }
+            trace.poseBones.store(pose.numData,std::memory_order_relaxed);trace.identityBones.store(identity,std::memory_order_relaxed);
+            trace.extent.store(extent,std::memory_order_relaxed);
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -226,10 +266,13 @@ namespace redux::active_ragdoll {
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
-                switch(limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire)?applyLimp(output):apply(output,snap)) {
-                case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
-                case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
-                case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
+                auto& trace=driveTraces[slot/Runtime::kGraphCapacity];
+                traceInput(trace,output);trace.steps.fetch_add(1,std::memory_order_relaxed);
+                const bool limped=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);trace.limp.store(limped,std::memory_order_relaxed);
+                switch(limped?applyLimp(output):apply(output,snap)) {
+                case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);trace.applied.store(1,std::memory_order_relaxed);break;
+                case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);trace.applied.store(2,std::memory_order_relaxed);break;
+                case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);trace.applied.store(3,std::memory_order_relaxed);break;
                 }
                 break;
             }
@@ -249,7 +292,6 @@ namespace redux::active_ragdoll {
         Quat multiply(const Quat& a,const Quat& b) {
             return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
         }
-        constexpr std::size_t kMaxPoseBones=256,kPoseBoneBytes=0x30,kPoseRotation=0x10; // hkQsTransform
         constexpr std::uintptr_t kDriverCharacter=0x68,kCharacterSetup=0x78,kSetupSkeleton=0x20; // hkbCharacter -> setup -> hkaSkeleton
         constexpr std::uintptr_t kSkeletonParents=0x18,kSkeletonBones=0x28,kSkeletonBoneCount=0x30,kBoneStride=0x10;
         constexpr const char* kHandBones[]{"RArm_Hand","LArm_Hand"};
@@ -377,6 +419,9 @@ namespace redux::active_ragdoll {
         bool publishOwner(std::size_t i,std::uintptr_t actor,std::uintptr_t manager,std::uintptr_t world) {
             std::uintptr_t empty=0;
             if(i>=ownedManagers.size())return false;
+            auto& trace=driveTraces[i];
+            trace.steps.store(0,std::memory_order_relaxed);trace.applied.store(0,std::memory_order_relaxed);
+            trace.poseBones.store(-1,std::memory_order_relaxed);trace.adoptSite.store(0,std::memory_order_relaxed);
             limp[i].store(false,std::memory_order_relaxed);engineWorld[i].store(false,std::memory_order_relaxed);
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             if(!ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel))return false;
@@ -437,7 +482,10 @@ namespace redux::active_ragdoll {
             const auto world=args?reinterpret_cast<std::uintptr_t>(static_cast<const SetWorldArgs*>(args)->world):0;
             for(std::size_t i=0;key&&i<ownedManagers.size();++i) {
                 if(ownedManagers[i].load(std::memory_order_acquire)!=key)continue;
-                if(world&&world==ownedWorlds[i].load(std::memory_order_relaxed))engineWorld[i].store(true,std::memory_order_relaxed);
+                if(world&&world==ownedWorlds[i].load(std::memory_order_relaxed)) {
+                    engineWorld[i].store(true,std::memory_order_relaxed);
+                    driveTraces[i].adoptSite.store(callSite(_ReturnAddress()),std::memory_order_relaxed);
+                }
                 else handBack(manager,callSite(_ReturnAddress()));
                 break;
             }
@@ -520,6 +568,43 @@ namespace redux::active_ragdoll {
         installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add and set-world sites verified");return true;
     }
 
+    void Runtime::trace(Owned& owned,RE::Actor* actor,float delta) {
+        const auto index=static_cast<std::size_t>(&owned-_owned.data());
+        auto& input=driveTraces[index];
+        const auto steps=input.steps.exchange(0,std::memory_order_relaxed);
+        owned.traceSteps+=steps;owned.idleFrames=steps?0:owned.idleFrames+1;
+        std::uint32_t knockWord{};std::memcpy(&knockWord,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(knockWord));
+        const auto knock=(knockWord>>kKnockShift)&kKnockMask,life=(knockWord>>kLifeShift)&kLifeMask;
+        const bool sit=seated(actor),owner=published(owned.manager);
+        // Graphs are read only through the live manager, never from the stored pointers.
+        bool worldKept=false;const auto world=ownedWorlds[index].load(std::memory_order_relaxed);
+        char nativeInWorld=0;char* inWorld=&nativeInWorld;
+        if(RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;actor->GetAnimationGraphManagerImpl(holder)&&reinterpret_cast<std::uintptr_t>(holder.get())==owned.manager) {
+            const auto graphs=graphsOf(holder.get());
+            worldKept=!graphs.unsupported&&graphs.count==owned.graphCount;
+            for(std::uint32_t i=0;worldKept&&i<graphs.count;++i)worldKept=graphs.graphs[i]==owned.graphs[i]&&read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld)==world;
+            (void)ragdollInWorld(holder.get(),&inWorld);
+        }
+        const auto applied=input.applied.load(std::memory_order_relaxed);
+        const auto bones=input.poseBones.load(std::memory_order_relaxed);const auto identity=input.identityBones.load(std::memory_order_relaxed);
+        const float extent=input.extent.load(std::memory_order_relaxed),rigidOn=input.rigidOn.load(std::memory_order_relaxed),poweredOn=input.poweredOn.load(std::memory_order_relaxed);
+        const bool force=input.poweredForce.load(std::memory_order_relaxed),limped=input.limp.load(std::memory_order_relaxed);
+        const auto adopt=input.adoptSite.load(std::memory_order_relaxed);
+        const bool idle=owned.idleFrames>=3;
+        const std::uint64_t identityBucket=bones>0?static_cast<std::uint64_t>(identity)*4/static_cast<std::uint64_t>(bones):7;
+        const std::uint64_t extentBucket=std::isfinite(extent)?static_cast<std::uint64_t>((std::min)(extent*10.0f,15.0f)):15;
+        const std::uint64_t signature=std::uint64_t{sit}|std::uint64_t{knock}<<1|std::uint64_t{life}<<5|std::uint64_t{worldKept}<<9|std::uint64_t{owner}<<10|
+            std::uint64_t{applied}<<11|std::uint64_t{idle}<<13|identityBucket<<14|extentBucket<<17|std::uint64_t{rigidOn>0.0f}<<21|std::uint64_t{poweredOn>0.0f}<<22|
+            std::uint64_t{force}<<23|std::uint64_t{limped}<<24|std::uint64_t{nativeInWorld!=0}<<25|std::uint64_t{adopt}<<32;
+        owned.traceCooldown-=delta;
+        if(signature==owned.traceSignature||owned.traceCooldown>0)return;
+        static constexpr const char* kApplied[]{"none","forced","native","rejected"};
+        spdlog::info("Active ragdoll trace: actor={:08X} sit={} knock={} life={} owner={} worldKept={} inWorld={} steps={} idle={} applied={} limp={} "
+            "pose={} identity={} extent={:.3f} engineRigid={:.2f} enginePowered={:.2f} poweredForce={} adoptedAt={:X}",
+            owned.form,sit,knock,life,owner,worldKept,nativeInWorld!=0,owned.traceSteps,idle,kApplied[applied&3],limped,bones,identity,extent,rigidOn,poweredOn,force,
+            adopt?0x140000000ull+adopt:0ull);
+        owned.traceSignature=signature;owned.traceCooldown=0.1f;owned.traceSteps=0;
+    }
     void Runtime::block(std::uint32_t form) {
         for(auto& entry:_cooldowns)if(entry.form==form||!entry.form){entry={form,kBlockSeconds};return;}
     }
@@ -648,6 +733,7 @@ namespace redux::active_ragdoll {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root){release(slot,false,"unloaded");continue;}
+            trace(slot,actor.get(),delta);
             // A seated or special-idle actor that dies or passes out keeps
             // Redux's ragdoll and world, limp like a dead one (see seated()).
             // A native add claims it as for any owner; it is let go without
