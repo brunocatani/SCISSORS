@@ -34,9 +34,16 @@ int main()
     live = missing;
     live.flags |= 0x40000;
     ok &= expect(!live.canDrive(expected), "native pending insertion must also revoke the duplicate");
-    live = missing;
-    live.flags &= ~4u;
-    ok &= expect(!live.canDrive(expected), "ragdoll motion ownership must revoke supplemental driving");
+    // 2026-11-01 20:01:36, actor 0009C900 right after Redux removed its
+    // ragdoll: the limbs stay dynamic (keyframed bit clear) out of the world,
+    // and the engine still sets them from their bones every frame.
+    auto removed = missing;
+    removed.filter = 0x00600221;
+    removed.flags = 0x0003148A;
+    ok &= expect(removed.canDrive(expected), "a limb left dynamic out of the world by a removed ragdoll must be eligible");
+    live = removed;
+    live.presence = 1073741840;
+    ok &= expect(!live.canDrive(expected), "the same limb back in the world must revoke the duplicate");
 
     // Captured pose-bound body 5571 exists separately from the limb bodies.
     auto poseBound = missing;

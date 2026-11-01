@@ -15,9 +15,13 @@ namespace redux::npc {
         SourceIdentity identity{};
         std::uint32_t filter{},flags{};
         std::int32_t presence{-1};
+        // A moving limb body (hknp flags: 1 static, 2 dynamic, 4 keyframed).
+        // Out of the world, bhkNPCollisionObject's update (0x141E09890) sets
+        // the body from its bone every frame whether it is keyframed or not,
+        // so a limb a removed ragdoll left dynamic still follows the pose.
         bool animatedLimb() const {
             const auto layer=filter&0x7F;
-            return valid(identity)&&(layer==8||layer==33)&&(flags&7)==6&&!(flags&0x80000)&&!(filter&0x4000);
+            return valid(identity)&&(layer==8||layer==33)&&(flags&3)==2&&!(flags&0x80000)&&!(filter&0x4000);
         }
         bool hasNativePresence() const {return presence!=-1||(flags&0x40000)!=0;}
         bool needsSupplement() const {return animatedLimb()&&!hasNativePresence();}
