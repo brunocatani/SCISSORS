@@ -21,9 +21,6 @@ namespace redux {
         // blade's requested line each physics step, at most this fast: the
         // limb follows the hand with weight instead of snapping to it.
         constexpr float kDragGain=0.35f,kDragMaxSpeedHavok=3.0f;
-        // A blade's heading turns the stabbed actor only while its axis is
-        // this far from vertical (horizontal share of the unit axis).
-        constexpr float kLeadHorizontalMinimum=0.35f;
         havok::physics::Vector4 havokPoint(const RE::NiPoint3& game,float scale){return {game.x*scale,game.y*scale,game.z*scale,0};}
     }
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
@@ -88,7 +85,7 @@ namespace redux {
                 telemetry::write(_frameIndex,p);
             }
         }
-        _depth=_reached=_friction=0;_deep=_skewered=_drag=false;_actor=0;_stab={};
+        _depth=_reached=_friction=0;_deep=_skewered=_drag=false;
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
@@ -97,7 +94,7 @@ namespace redux {
         _source=_weapon=ni::kInvalidBody;_unavailable=false;_previousValid=false;_shapes.reset();
     }
     void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output,Insertion& insertion) {
-        insertion={};_stab={};
+        insertion={};
         // Leaving penetration hands the weapon back to ROCK's own drive this frame.
         const auto abandon=[&](const char* reason){spdlog::warn("BLADE abandoned: slot={} {}",_slot,reason);release(api,reason);};
         _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
@@ -206,7 +203,6 @@ namespace redux {
             }
             if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return;}
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
-            _actor=reference->GetFormID();
             _deep=_skewered=_drag=false;_entryWeaponLocal=math::worldPointToLocal(physical,point);
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);
             const std::string_view bone=owner&&owner->name.c_str()?owner->name.c_str():"";
@@ -263,13 +259,6 @@ namespace redux {
             _skewered=true;event(penetration.skewerDamageScale,"skewer");
         }
         _reached=reached;
-        // The hand leads him: where it carries the entry point, and which way
-        // it turns the blade (heading of its horizontal part).
-        RE::NiPoint3 handAxis{};
-        if(_actor&&blade::axisWorld(_blade,requested,handAxis)) {
-            const float horizontal=std::sqrt(handAxis.x*handAxis.x+handAxis.y*handAxis.y);
-            _stab={_actor,math::localPointToWorld(requested,_entryWeaponLocal),std::atan2(handAxis.x,handAxis.y),horizontal>kLeadHorizontalMinimum,true};
-        }
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);
     }
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {
