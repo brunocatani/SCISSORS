@@ -9,6 +9,7 @@
 #include <RE/Bethesda/TESBoundObjects.h>
 #include <RE/Bethesda/TESForms.h>
 #include <RE/Bethesda/TESDataHandler.h>
+#include <RE/Bethesda/TESRace.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <ROCK/Collision.h>
 #include <Windows.h>
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <spdlog/spdlog.h>
 
@@ -50,46 +52,94 @@ namespace redux::blood {
         Vec perpendicular(const Vec& n) {
             Vec out{};unit(cross(std::abs(n.z)<0.9f?Vec{0,0,1}:Vec{1,0,0},n),out);return out;
         }
+        // The part of v lying in the surface with unit normal n, as a unit vector.
+        bool onSurface(const Vec& v,const Vec& n,Vec& out){return unit(sub(v,mul(n,dot(v,n))),out);}
         // xorshift32: spatter shape only, never gameplay state.
         struct Random {
             std::uint32_t state{0x9E3779B9u};
             float next(){state^=state<<13;state^=state>>17;state^=state<<5;return static_cast<float>(state>>8)*(1.0f/16777216.0f);}
             float range(float a,float b){return a+(b-a)*next();}
-            std::uint8_t quarter(){return static_cast<std::uint8_t>(next()*4.0f)&3u;}
         };
 
-        enum class Kind : std::uint8_t {Slash,Stab,Blunt,Punch,Bullet};
-        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): the 2x2
-        // blunt atlas (a random quarter) and the single-texture families
-        // of BloodArtCatalogue.h (No Subtextures, sub-texture 0xFF). Directional
-        // art has its motion toward the top of the image.
+        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): the
+        // single-texture families of BloodArtCatalogue.h (No Subtextures,
+        // sub-texture 0xFF). Directional art has its motion toward the top of
+        // the image.
         constexpr char kPlugin[]="SCISSORS_Redux.esp";
-        enum class Atlas : std::uint8_t {Blunt,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Atlas::Count)> kAtlas{0x813};
         using art::Family;
         // Written once on the main thread at game data ready, before any hit;
         // read-only afterwards. Hits use the art only once artBound is set.
-        std::array<RE::BGSTextureSet*,static_cast<std::size_t>(Atlas::Count)> atlases{};
         std::array<std::array<RE::BGSTextureSet*,16>,art::kFamilies.size()> singles{};
         std::atomic<bool> artBound{};
-        // Canvas ratios are the chosen single's (atlas sizes are the decal's own).
         struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};float canvasWidth{1.0f},canvasHeight{1.0f};};
         const art::FamilyInfo& info(Family family){return art::kFamilies[static_cast<std::size_t>(family)];}
+        const char* name(Family family){return art::kFamilyNames[static_cast<std::size_t>(family)];}
         float lerp(const float (&range)[2],float t){return range[0]+(range[1]-range[0])*std::clamp(t,0.0f,1.0f);}
+
+        // What made a wound decides how it looks, as Blade & Sorcery's damager
+        // types do: read from the hit's ammo, the weapon's mod-association
+        // keywords (ma_*, which survive mods and leveled copies), a creature's
+        // unarmed weapon form, and only then the animation type, which alone
+        // misleads (the Super Sledge is a two-handed "sword").
+        enum class Cause : std::uint8_t {
+            Ballistic,Shotgun,Laser,Plasma,Flame,Syringe,Shrapnel,PlasmaBlast,Bloodless,
+            Knife,Sword,Machete,Shishkebab,Axe,Ripper,
+            Fist,BoxingGlove,Knuckles,PowerFist,Gauntlet,
+            LightBlunt,Blunt,Sledge,SuperSledge,GunBash,
+            Bite,SmallBite,Scratch,Claw,Pincer,Sting,Crush,HeavyCrush,None};
+        constexpr const char* kCauses[]{"ballistic","shotgun","laser","plasma","flame","syringe","shrapnel","plasma blast","bloodless",
+            "knife","sword","machete","shishkebab","axe","ripper","fist","boxing glove","knuckles","power fist","gauntlet",
+            "light blunt","blunt","sledgehammer","super sledge","gun bash","bite","small bite","scratch","claw","pincer","sting","crush","heavy crush","none"};
+        // Fallout4.esm keywords (KYWD) the classification reads, resolved at data ready.
+        enum class Keyword : std::uint8_t {
+            Knife,Switchblade,Machete,ChineseSword,RevolutionarySword,Shishkebab,ShishkebabType,Ripper,RipperType,HandySaw,HandyPincher,
+            BoxingGlove,Knuckles,PowerFist,DeathclawGauntlet,Baton,WalkingCane,RollingPin,PoolCue,
+            BaseballBat,LeadPipe,PipeWrench,TireIron,Board,Sledgehammer,SuperSledge,
+            Laser,Plasma,Flamer,Cryolator,GammaGun,Explosive,Grenade,Mine,PlasmaGrenade,PlasmaMine,CryoGrenade,CryoMine,
+            PulseGrenade,PulseMine,NukaGrenade,NukaMine,Molotov,
+            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Count};
+        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Keyword::Count)> kKeywords{
+            0x187A0B,0x187846,0x187850,0x18782C,0x18783D,0x14EC5B,0x225768,0x188A8F,0x225767,0x0B1D2C,0x0B1D2E,
+            0x187A21,0x0E7FB4,0x185D00,0x187A07,0x185D1B,0x185D12,0x185D0F,0x18782A,
+            0x184A2D,0x187814,0x187820,0x185D24,0x0E7FB3,0x184A2F,0x0690B0,
+            0x092A84,0x092A85,0x148432,0x22575F,0x225762,0x04C922,0x10C415,0x10C414,0x21968D,0x219689,0x21968B,0x219686,
+            0x21968E,0x219687,0x21968C,0x219688,0x21A29F,
+            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2};
+        std::array<const RE::BGSKeyword*,static_cast<std::size_t>(Keyword::Count)> keywords{};
+        // Fallout4.esm ammunition (AMMO).
+        constexpr std::uint32_t kShotgunShell=0x01F673,kFusionCell=0x0C1897,kFusionCore=0x075FE4,kAlienBlaster=0x1025AA,
+            kPlasmaCartridge=0x01DBB7,kFlamerFuel=0x0CAC78,kFlare=0x1025AE,kCryoCell=0x18ABE2,kGammaCell=0x0DF279,
+            kSyringer=0x18506B,kMissile=0x0CABA3,kMiniNuke=0x0E6B2E;
+
+        // How a wound is drawn: its art family and size (t across the family's
+        // visible range), how the art's top is laid on the skin, whether a
+        // blood run leaves it and how its spatter flies.
+        // Lay: Motion along the stroke across the skin (cuts, grazes, rakes);
+        // Upright, bleeding down (gunshots); Spin, at random (round marks);
+        // Edge along the blade's width (a stab's slit); Across the stroke (the
+        // split under a bar or a rifle butt lies along it, across its swing).
+        enum class Lay : std::uint8_t {Motion,Upright,Spin,Edge,Across};
+        enum class Spray : std::uint8_t {Burn,Cut,Stab,Blunt,Punch,Shot};
+        constexpr const char* kSprays[]{"burn","cut","stab","blunt","punch","shot"};
+        struct Plan {Family family{};float t{};Lay lay{};bool bleeds{};Spray spray{};bool valid{};};
 
         // One hit, copied on the hit thread for the game thread. Velocity is the
         // striker's (or projectile's) travel in game units per second.
-        // heavy: a long or heavy edge (machete, sword, Shishkebab, axe) that
-        // chops where a knife only cuts.
         // weapon and ammo: the forms the native hit carries, logged with its wound.
-        // skin: point lies on the posed skin (a bullet's crossing), not on a
-        // collision capsule; exit: where a bullet's line leaves the skin.
-        struct Hit {Vec point,outward,velocity,exit,exitOutward;Kind kind{};std::uint32_t target{},weapon{},ammo{};bool heavy{},skin{},exits{};};
+        // skin: point lies on the posed skin, not on a collision capsule; exit:
+        // where a bullet's line leaves the skin; grazes: a bullet that only
+        // skimmed it. range: from the attacker, game units (0: unknown).
+        struct Hit {
+            Vec point,outward,velocity,exit,exitOutward,edge;
+            Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
+            std::uint32_t target{},weapon{},ammo{};float depth{},range{};
+            bool skin{},exits{},grazes{},ghoul{};
+        };
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
-        std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{};
-        // Placed wounds per Kind (Slash, Stab, Blunt, Punch, Bullet).
-        std::array<std::atomic<std::uint64_t>,5> kinds{};
+        std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{},bloodless{};
+        // Placed wounds per Spray.
+        std::array<std::atomic<std::uint64_t>,6> kinds{};
 
         struct Motion {float speed,closing,across;Vec direction,tangent;};
         Motion motion(const Hit& hit) {
@@ -101,40 +151,210 @@ namespace redux::blood {
             if(!unit(tangential,m.tangent))m.tangent=perpendicular(hit.outward);
             return m;
         }
-        Kind classify(const RE::HitData& data,const native_melee::Submitted* strike) {
-            if(data.ammo)return Kind::Bullet;
-            if(strike&&strike->unarmed)return Kind::Punch;
+        bool has(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance,std::initializer_list<Keyword> list) {
+            if(!weapon)return false;
+            for(const auto k:list) {
+                const auto* keyword=keywords[static_cast<std::size_t>(k)];
+                if(keyword&&weapon->HasKeyword(keyword,instance))return true;
+            }
+            return false;
+        }
+        bool raceHas(const RE::TESRace* race,std::initializer_list<Keyword> list) {
+            if(!race)return false;
+            for(const auto k:list) {
+                const auto* keyword=keywords[static_cast<std::size_t>(k)];
+                if(keyword&&race->HasKeyword(keyword))return true;
+            }
+            return false;
+        }
+        Cause creature(std::uint32_t weapon) {
+            // Fallout4.esm unarmed weapons of creatures and robots.
+            switch(weapon) {
+            case 0x0C2C39:case 0x0C2C2B:case 0x0C2C2D:return Cause::Bite;              // vicious dog, Dogmeat, mutant hound
+            case 0x0C2C31:case 0x0C2C34:return Cause::SmallBite;                      // mole rat, radroach
+            case 0x0C2C2C:case 0x1C403B:case 0x0DF25A:case 0x0DF259:return Cause::Scratch; // feral ghoul, glowing one, assaultron claws
+            case 0x0C2C2A:case 0x0C2C38:return Cause::Claw;                           // deathclaw, yao guai
+            case 0x0C2C30:case 0x0C2C2E:case 0x0C2C2F:case 0x102796:return Cause::Pincer; // mirelurks
+            case 0x0C2C35:case 0x0C2C36:case 0x0C9799:case 0x0C2C28:case 0x0C2C33:return Cause::Sting; // radscorpion, stingwings, bloodbug, radstag
+            case 0x0C2C29:case 0x0EB340:case 0x0ED6E4:case 0x1BD15B:case 0x1BD15A:return Cause::Crush; // brahmin, super mutant, gorilla, protectron, assaultron
+            case 0x0C2C37:case 0x0C2C32:case 0x1BDDB7:case 0x10FFFD:return Cause::HeavyCrush; // behemoth, power armor, Liberty Prime, sentry bot
+            case 0x210B62:case 0x210B63:return Cause::Sword;                          // assaultron blades
+            case 0x0C2C27:case 0x0001F4:case 0x23F492:return Cause::Fist;             // human, default, synth
+            default:return Cause::None;
+            }
+        }
+        Cause cause(const RE::HitData& data,const native_melee::Submitted* strike) {
             const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
-            if(!weapon)return Kind::Punch;
+            const auto* instance=data.weapon.instanceData.get();
+            if(data.ammo) {
+                switch(data.ammo->GetFormID()) {
+                case kShotgunShell:return Cause::Shotgun;
+                case kFusionCell:case kFusionCore:case kAlienBlaster:return Cause::Laser;
+                case kPlasmaCartridge:return Cause::Plasma;
+                case kFlamerFuel:case kFlare:return Cause::Flame;
+                case kCryoCell:case kGammaCell:return Cause::Bloodless;
+                case kSyringer:return Cause::Syringe;
+                case kMissile:case kMiniNuke:return Cause::Shrapnel;
+                default:break;
+                }
+                if(has(weapon,instance,{Keyword::Laser}))return Cause::Laser;
+                if(has(weapon,instance,{Keyword::Plasma}))return Cause::Plasma;
+                if(has(weapon,instance,{Keyword::Flamer}))return Cause::Flame;
+                if(has(weapon,instance,{Keyword::Cryolator,Keyword::GammaGun}))return Cause::Bloodless;
+                return Cause::Ballistic;
+            }
+            if(!weapon||(strike&&strike->unarmed))return Cause::Fist;
             using Type=RE::WEAPON_TYPE;
             const auto type=weapon->weaponData.type.get();
-            if(type==Type::kHandToHand)return Kind::Punch;
-            const bool edge=native_melee::classify(weapon->GetFormID())==native_melee::Owner::Blade||type==Type::kOneHandSword||
-                type==Type::kOneHandDagger||type==Type::kTwoHandSword||type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
-            if(!edge)return Kind::Blunt;
-            // A profiled blade knows which of its parts met the body.
-            if(strike)switch(strike->stroke) {
-            case blade::Stroke::Pierce:return Kind::Stab;
-            case blade::Stroke::Slash:return Kind::Slash;
-            case blade::Stroke::Flat:return Kind::Blunt;
+            // Explosions: frost and pulse leave no wound, plasma burns, fire
+            // and nuclear blasts scorch, the rest throw shrapnel.
+            if(has(weapon,instance,{Keyword::PulseGrenade,Keyword::PulseMine,Keyword::CryoGrenade,Keyword::CryoMine}))return Cause::Bloodless;
+            if(has(weapon,instance,{Keyword::PlasmaGrenade,Keyword::PlasmaMine}))return Cause::PlasmaBlast;
+            if(has(weapon,instance,{Keyword::Molotov,Keyword::NukaGrenade,Keyword::NukaMine}))return Cause::Flame;
+            // A gun without ammunition struck as a club: Redux's bash, or an
+            // NPC's; an explosive launcher's hit without ammunition is its blast.
+            if(type==Type::kGun)return strike||!has(weapon,instance,{Keyword::Explosive})?Cause::GunBash:Cause::Shrapnel;
+            if(type==Type::kGrenade||type==Type::kMine||has(weapon,instance,{Keyword::Explosive,Keyword::Grenade,Keyword::Mine}))return Cause::Shrapnel;
+            if(has(weapon,instance,{Keyword::Knife,Keyword::Switchblade}))return Cause::Knife;
+            if(has(weapon,instance,{Keyword::ChineseSword,Keyword::RevolutionarySword}))return Cause::Sword;
+            if(has(weapon,instance,{Keyword::Machete}))return Cause::Machete;
+            if(has(weapon,instance,{Keyword::Shishkebab,Keyword::ShishkebabType}))return Cause::Shishkebab;
+            if(has(weapon,instance,{Keyword::Ripper,Keyword::RipperType,Keyword::HandySaw}))return Cause::Ripper;
+            if(has(weapon,instance,{Keyword::HandyPincher}))return Cause::Pincer;
+            if(has(weapon,instance,{Keyword::BoxingGlove}))return Cause::BoxingGlove;
+            if(has(weapon,instance,{Keyword::Knuckles}))return Cause::Knuckles;
+            if(has(weapon,instance,{Keyword::PowerFist}))return Cause::PowerFist;
+            if(has(weapon,instance,{Keyword::DeathclawGauntlet}))return Cause::Gauntlet;
+            if(has(weapon,instance,{Keyword::Baton,Keyword::WalkingCane,Keyword::RollingPin,Keyword::PoolCue}))return Cause::LightBlunt;
+            if(has(weapon,instance,{Keyword::BaseballBat,Keyword::LeadPipe,Keyword::PipeWrench,Keyword::TireIron,Keyword::Board}))return Cause::Blunt;
+            if(has(weapon,instance,{Keyword::Sledgehammer}))return Cause::Sledge;
+            if(has(weapon,instance,{Keyword::SuperSledge}))return Cause::SuperSledge;
+            if(const auto animal=creature(weapon->GetFormID());animal!=Cause::None)return animal;
+            switch(blade::family(weapon->GetFormID())) {
+            case blade::Family::Knife:case blade::Family::Switchblade:return Cause::Knife;
+            case blade::Family::Machete:return Cause::Machete;
+            case blade::Family::ChineseSword:case blade::Family::RevolutionarySword:return Cause::Sword;
+            case blade::Family::Shishkebab:return Cause::Shishkebab;
             default:break;
             }
-            // Any other edge cuts: nothing tells its tip from its edge, and a
-            // swing meets the collision capsule head-on (closing speed close
-            // to its whole speed), which no motion test can tell from a thrust.
-            return Kind::Slash;
+            // Other mods' weapons by animation type; an unknown one-handed or
+            // two-handed "sword" is a club more often than a blade.
+            switch(type) {
+            case Type::kHandToHand:return Cause::Fist;
+            case Type::kOneHandDagger:return Cause::Knife;
+            case Type::kOneHandAxe:case Type::kTwoHandAxe:return Cause::Axe;
+            default:return Cause::Blunt;
+            }
         }
-        bool heavyEdge(const RE::HitData& data) {
-            const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
-            if(!weapon)return false;
-            using Type=RE::WEAPON_TYPE;
-            const auto type=weapon->weaponData.type.get();
-            const auto family=blade::family(weapon->GetFormID());
-            if(family==blade::Family::Knife||family==blade::Family::Switchblade||type==Type::kOneHandDagger)return false;
-            return family!=blade::Family::None||type==Type::kOneHandSword||type==Type::kTwoHandSword||
-                type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
+        // Width across a profiled blade's edges (BladePolicy's measured
+        // shapes, at their live scale): a stab's slit is about as long.
+        float bladeWidth(std::uint32_t weapon) {
+            switch(blade::family(weapon)) {
+            case blade::Family::Switchblade:return 1.73f;
+            case blade::Family::Knife:return 2.52f;
+            case blade::Family::ChineseSword:return 2.72f;
+            case blade::Family::RevolutionarySword:return 2.51f; // 3.14 at the sword's 0.8 scale
+            case blade::Family::Machete:return 5.94f;
+            default:return 3.0f;
+            }
         }
-        Choice atlas(Atlas which,Random& random){return {atlases[static_cast<std::size_t>(which)],random.quarter()};}
+        // Where in a family's range a mark of this visible length (its long,
+        // upright axis) falls.
+        float sized(Family family,float visible) {
+            const auto& range=info(family).visibleHeight;
+            return range[1]>range[0]?(visible-range[0])/(range[1]-range[0]):0.0f;
+        }
+        float ramp(float value,float from,float span){return std::clamp((value-from)/span,0.0f,1.0f);}
+        // A stab's slit, sized by the blade (the art's mark includes the blood
+        // around the slit, about 1.4 times its length).
+        Plan stabbed(const Hit& hit,Family family) {
+            return {family,sized(family,1.4f*bladeWidth(hit.weapon)),Lay::Edge,hit.cause!=Cause::Shishkebab,Spray::Stab,true};
+        }
+        Plan plan(const Hit& hit,const Motion& m,Random& random) {
+            const float hard=m.closing;
+            const auto make=[](Family family,float t,Lay lay,bool bleeds,Spray spray){return Plan{family,std::clamp(t,0.0f,1.0f),lay,bleeds,spray,true};};
+            // An edge drawn across the skin more than into it only grazes it.
+            const bool skims=m.across>=3.0f*std::max(hard,0.1f);
+            const float cut=std::max(ramp(m.across,1.0f,4.0f),ramp(hard,1.0f,5.0f));
+            const auto edged=[&](Family stab,float chop,float bone,bool bleeds)->Plan {
+                switch(hit.stroke) {
+                case blade::Stroke::Pierce:return stabbed(hit,stab);
+                case blade::Stroke::Flat:return make(Family::NpcBruise,ramp(hard,1.0f,4.0f),Lay::Spin,false,Spray::Punch);
+                default:break;
+                }
+                if(skims)return make(Family::NpcGraze,ramp(m.across,1.0f,5.0f),Lay::Motion,bleeds,Spray::Cut);
+                if(hard>=bone)return make(Family::NpcBoneGash,ramp(hard,bone,2.5f),Lay::Motion,bleeds,Spray::Cut);
+                if(hard>=chop)return make(Family::NpcChop,ramp(hard,chop,2.0f),Lay::Motion,bleeds,Spray::Cut);
+                return make(Family::NpcCut,cut,Lay::Motion,bleeds,Spray::Cut);
+            };
+            constexpr float kNever=1.0e9f;
+            switch(hit.cause) {
+            case Cause::Ballistic:
+                if(hit.grazes)return make(Family::NpcGraze,random.next(),Lay::Motion,true,Spray::Cut);
+                // Gunshot art carries its own bleeding; no separate run below it.
+                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,random.next(),Lay::Upright,false,Spray::Shot);
+            case Cause::Shotgun:
+                // The spread opens with range: a scorched crater at the muzzle,
+                // a tight cluster within a few metres, a wide spread beyond,
+                // single pellet holes far off (each pellet its own hit).
+                if(hit.range>0.0f&&hit.range<105.0f)return make(Family::NpcShotgunBlast,random.next(),Lay::Spin,true,Spray::Shot);
+                if(hit.range<350.0f)return make(Family::NpcShotgunCluster,random.next(),Lay::Spin,true,Spray::Shot);
+                if(hit.range<840.0f)return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,true,Spray::Shot);
+                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,0.0f,Lay::Upright,false,Spray::Shot);
+            case Cause::Laser:return make(Family::NpcLaserBurn,random.next(),Lay::Spin,false,Spray::Burn);
+            case Cause::Plasma:return make(Family::NpcPlasmaBurn,random.next()*0.7f,Lay::Spin,false,Spray::Burn);
+            case Cause::PlasmaBlast:return make(Family::NpcPlasmaBurn,0.7f+0.3f*random.next(),Lay::Spin,false,Spray::Burn);
+            case Cause::Flame:return make(Family::NpcFlameBurn,random.next(),Lay::Spin,false,Spray::Burn);
+            case Cause::Syringe:return make(Family::NpcPuncture,0.0f,Lay::Spin,false,Spray::Burn);
+            case Cause::Shrapnel:return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,true,Spray::Shot);
+            case Cause::Bloodless:return {};
+            case Cause::Knife:return edged(Family::NpcStabSingle,kNever,kNever,true);
+            case Cause::Sword:return edged(Family::NpcStabDouble,4.5f,kNever,true);
+            case Cause::Machete:return edged(Family::NpcStabSingle,2.5f,5.0f,true);
+            case Cause::Shishkebab:return edged(Family::NpcStabDouble,4.5f,kNever,false); // the flame cauterizes
+            case Cause::Axe:
+                if(hit.stroke==blade::Stroke::Pierce)return make(Family::NpcChop,0.0f,Lay::Motion,true,Spray::Cut);
+                return edged(Family::NpcChop,2.0f,4.5f,true);
+            case Cause::Ripper:return make(Family::NpcShred,random.next(),Lay::Motion,true,Spray::Cut);
+            case Cause::Fist:return make(Family::NpcBruise,ramp(hard,1.5f,4.5f),Lay::Spin,false,Spray::Punch);
+            case Cause::BoxingGlove:return make(Family::NpcBruise,0.4f+0.6f*ramp(hard,1.5f,4.5f),Lay::Spin,false,Spray::Punch);
+            case Cause::Knuckles:
+                if(hard>=3.0f)return make(Family::NpcKnuckleSplit,ramp(hard,3.0f,3.0f),Lay::Across,true,Spray::Punch);
+                return make(Family::NpcBruise,ramp(hard,1.5f,1.5f),Lay::Spin,false,Spray::Punch);
+            case Cause::PowerFist:
+                if(hard>=4.0f)return make(Family::NpcBurst,ramp(hard,4.0f,4.0f),Lay::Spin,true,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,3.0f),Lay::Spin,false,Spray::Punch);
+            case Cause::Gauntlet:
+                if(hard>=4.5f)return make(Family::NpcClawDeep,ramp(hard,4.5f,3.0f),Lay::Motion,true,Spray::Cut);
+                return make(Family::NpcClawShallow,ramp(hard,1.5f,3.0f),Lay::Motion,true,Spray::Cut);
+            case Cause::LightBlunt:
+                if(hard>=5.0f)return make(Family::NpcLaceration,ramp(hard,5.0f,3.0f),Lay::Across,true,Spray::Blunt);
+                return make(Family::NpcBruise,ramp(hard,1.0f,4.0f),Lay::Spin,false,Spray::Punch);
+            case Cause::Blunt:
+                if(hard>=4.0f)return make(Family::NpcLaceration,ramp(hard,4.0f,3.0f),Lay::Across,true,Spray::Blunt);
+                if(hard>=2.5f)return make(Family::NpcDeepBruise,ramp(hard,2.5f,1.5f),Lay::Spin,false,Spray::Blunt);
+                return make(Family::NpcBruise,ramp(hard,1.0f,1.5f),Lay::Spin,false,Spray::Punch);
+            case Cause::Sledge:
+                if(hard>=3.0f)return make(Family::NpcBurst,ramp(hard,3.0f,3.0f),Lay::Spin,true,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,false,Spray::Blunt);
+            case Cause::SuperSledge:
+                if(hard>=5.0f)return make(Family::NpcBoneSplinter,ramp(hard,5.0f,3.0f),Lay::Across,true,Spray::Blunt);
+                if(hard>=2.0f)return make(Family::NpcBurst,ramp(hard,2.0f,3.0f),Lay::Spin,true,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,1.0f),Lay::Spin,false,Spray::Blunt);
+            case Cause::GunBash:
+                if(hard>=3.0f)return make(Family::NpcButtLaceration,ramp(hard,3.0f,3.0f),Lay::Across,true,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,false,Spray::Punch);
+            case Cause::Bite:return make(Family::NpcBite,random.next(),Lay::Spin,true,Spray::Stab);
+            case Cause::SmallBite:return make(Family::NpcSmallBite,random.next(),Lay::Spin,true,Spray::Stab);
+            case Cause::Scratch:return make(Family::NpcClawShallow,0.5f*random.next(),Lay::Motion,true,Spray::Cut);
+            case Cause::Claw:return make(Family::NpcClawDeep,0.4f+0.6f*random.next(),Lay::Motion,true,Spray::Cut);
+            case Cause::Pincer:return make(Family::NpcLaceration,random.next(),Lay::Across,true,Spray::Blunt);
+            case Cause::Sting:return make(Family::NpcPuncture,0.6f+0.4f*random.next(),Lay::Spin,true,Spray::Stab);
+            case Cause::Crush:return make(Family::NpcDeepBruise,random.next(),Lay::Spin,false,Spray::Blunt);
+            case Cause::HeavyCrush:return make(Family::NpcBurst,random.next(),Lay::Spin,true,Spray::Blunt);
+            }
+            return {};
+        }
         Choice single(Family family,Random& random) {
             const auto& i=info(family);
             const auto variant=std::min<std::size_t>(i.variants-1u,static_cast<std::size_t>(random.next()*static_cast<float>(i.variants)));
@@ -201,38 +421,70 @@ namespace redux::blood {
         void bloodRun(decals::Placement p,const Vec& outward,float strength,Random& random) {
             Vec down{};if(!downhill(outward,down))return;
             const auto choice=single(Family::NpcBloodRun,random);
-            // Runs of 8-13 units: the padded art's 24-40 skinned sides.
-            constexpr float kRun[2]{8.0f,13.0f};
-            const float length=lerp(kRun,strength);
+            const float length=lerp(info(Family::NpcBloodRun).visibleHeight,strength);
             const float side=length*choice.canvasHeight;
             p.position=add(p.position,mul(down,length*0.45f));
             p.along=mul(down,-1.0f); // the art flows toward its bottom
             if(!place(p,choice,side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         // One line per wound, at most ten a second (hit threads share the window).
-        void logWound(const Hit& hit,const decals::Placement& p,float side,bool placed) {
+        void logWound(const Hit& hit,const decals::Placement& p,float side,const char* art,bool placed) {
             static std::atomic<std::uint64_t> window{},count{};
             const auto second=GetTickCount64()/1000;
             if(window.exchange(second)!=second)count.store(0);
             if(count.fetch_add(1)>=10)return;
-            constexpr const char* kKinds[]{"slash","stab","blunt","punch","bullet"};
-            spdlog::info("BLOOD wound {} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
-                kKinds[static_cast<std::size_t>(hit.kind)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed);
+            spdlog::info("BLOOD wound {} cause={} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
+                art,kCauses[static_cast<std::size_t>(hit.cause)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed);
         }
-        // Open punctures, so a second stab into the same hole reuses it: a fast
+        // Open punctures, so a second stab into the same hole reuses it (a fast
         // thrust strikes on contact and again when driven home, as Blade &
-        // Sorcery deals both. Hit threads share the ring.
-        struct Hole {std::uint32_t target{};Vec point{};std::uint64_t time{};};
+        // Sorcery deals both), and a blade through the body leaves its exit
+        // slit across the same way as its entry. Hit threads share the ring.
+        struct Hole {std::uint32_t target{};Vec point{},edge{};std::uint64_t time{};};
         std::mutex holeLock;
         std::array<Hole,8> holes{};std::size_t nextHole{};
         constexpr float kHoleGame=5.0f;
-        constexpr std::uint64_t kHoleMs=2000;
+        constexpr std::uint64_t kHoleMs=2000,kThroughMs=10000;
         bool reopens(const Hit& hit) {
             const auto now=GetTickCount64();
             std::scoped_lock lock(holeLock);
             for(auto& hole:holes)if(hole.target==hit.target&&now-hole.time<=kHoleMs&&length(sub(hole.point,hit.point))<=kHoleGame){hole.time=now;return true;}
-            holes[nextHole]={hit.target,hit.point,now};nextHole=(nextHole+1)%holes.size();
             return false;
+        }
+        void remember(const Hit& hit,const Vec& edge) {
+            std::scoped_lock lock(holeLock);
+            holes[nextHole]={hit.target,hit.point,edge,GetTickCount64()};nextHole=(nextHole+1)%holes.size();
+        }
+        // The latest open puncture's slit direction on this actor.
+        bool lastEdge(std::uint32_t target,Vec& edge) {
+            const auto now=GetTickCount64();
+            std::scoped_lock lock(holeLock);
+            const Hole* best{};
+            for(const auto& hole:holes)if(hole.target==target&&now-hole.time<=kThroughMs&&(!best||hole.time>best->time))best=&hole;
+            if(best)edge=best->edge;
+            return best!=nullptr;
+        }
+        // Repeating weapons (a flamer's stream, a ripper's chain) would stack a
+        // mark every hit: one per actor and spot for a while. A shotgun's
+        // pellets arrive as separate hits in the same instant; at short range
+        // the first one's wound stands for the volley.
+        struct Repeat {std::uint32_t target{};Cause cause{};Vec point{};std::uint64_t time{};};
+        std::mutex repeatLock;
+        std::array<Repeat,8> repeats{};std::size_t nextRepeat{};
+        bool repeated(const Hit& hit,std::uint64_t ms,float radius) {
+            const auto now=GetTickCount64();
+            std::scoped_lock lock(repeatLock);
+            for(const auto& r:repeats)if(r.target==hit.target&&r.cause==hit.cause&&now-r.time<=ms&&length(sub(r.point,hit.point))<=radius)return true;
+            repeats[nextRepeat]={hit.target,hit.cause,hit.point,now};nextRepeat=(nextRepeat+1)%repeats.size();
+            return false;
+        }
+        bool absorbed(const Hit& hit) {
+            switch(hit.cause) {
+            case Cause::Flame:return repeated(hit,1200,14.0f);
+            case Cause::Ripper:return repeated(hit,350,8.0f);
+            case Cause::Shotgun:return hit.range<840.0f&&repeated(hit,150,40.0f);
+            default:return false;
+            }
         }
         // The engine reports a bullet's impact on the collision capsule it
         // struck, which can sit well behind the skin (the gap between the chest
@@ -243,68 +495,90 @@ namespace redux::blood {
         // to it, within kUnderHair.
         constexpr float kBulletSearch=60.0f;
         constexpr float kUnderHair=10.0f;
-        constexpr float kThroughBody=4.0f; // a shorter crossing grazes the skin: no exit wound
+        constexpr float kThroughBody=4.0f; // a shorter crossing only grazes the skin: no exit wound
+        constexpr float kGrazeCosine=0.3f; // ... and one this oblique furrows it
         // A melee contact lies on a collision capsule or a Redux shape, up to
         // ~10 units inside or outside the skin; its wound goes where the
         // stroke's line crosses the posed skin, as a bullet's does: a point
         // along its travel, an edge or a blunt face along the contact normal
         // into the body, searched kMeleeSearch either side of the contact.
         constexpr float kMeleeSearch=20.0f;
-        void onSkin(RE::Actor& target,Hit& hit,const Vec& direction,float search,bool exits) {
-            decals::Crossing crossing{};
-            const Vec start=sub(hit.point,mul(direction,search));
-            if(!decals::crossSkin(target.Get3D(),start,direction,2.0f*search,kUnderHair,crossing))return;
-            if(!crossing.found){hit.point=crossing.nearPoint;hit.outward=crossing.nearNormal;hit.skin=true;return;}
-            hit.point=add(start,mul(direction,crossing.entry));hit.outward=crossing.entryNormal;hit.skin=true;
-            if(!exits)return;
-            hit.exits=crossing.exit-crossing.entry>=kThroughBody;
-            hit.exit=add(start,mul(direction,crossing.exit));hit.exitOutward=crossing.exitNormal;
+        bool crossing(RE::Actor& target,const Vec& from,const Vec& direction,float before,float after,decals::Crossing& out) {
+            return decals::crossSkin(target.Get3D(),sub(from,mul(direction,before)),direction,before+after,kUnderHair,out);
         }
         void onSkin(RE::Actor& target,Hit& hit) {
             Vec direction{};
-            if(hit.kind==Kind::Bullet){if(unit(hit.velocity,direction))onSkin(target,hit,direction,kBulletSearch,true);return;}
-            if(hit.kind!=Kind::Stab||!unit(hit.velocity,direction))direction=mul(hit.outward,-1.0f);
-            onSkin(target,hit,direction,kMeleeSearch,false);
+            const bool shot=hit.cause==Cause::Ballistic||hit.cause==Cause::Shotgun||hit.cause==Cause::Laser||hit.cause==Cause::Plasma||hit.cause==Cause::Syringe;
+            const bool along=shot||hit.stroke==blade::Stroke::Pierce;
+            if(!along||!unit(hit.velocity,direction))direction=mul(hit.outward,-1.0f);
+            const float search=shot?kBulletSearch:kMeleeSearch;
+            decals::Crossing c{};
+            if(!crossing(target,hit.point,direction,search,search,c))return;
+            hit.skin=true;
+            if(!c.found){hit.point=c.nearPoint;hit.outward=c.nearNormal;return;}
+            const Vec start=sub(hit.point,mul(direction,search));
+            hit.point=add(start,mul(direction,c.entry));hit.outward=c.entryNormal;
+            if(hit.cause!=Cause::Ballistic)return;
+            hit.exits=c.exit-c.entry>=kThroughBody;
+            hit.grazes=!hit.exits&&std::abs(dot(direction,c.entryNormal))<kGrazeCosine;
+            hit.exit=add(start,mul(direction,c.exit));hit.exitOutward=c.exitNormal;
         }
-        void wound(RE::Actor& target,const Hit& hit) {
+        // Lays the art's top on the skin.
+        void lay(decals::Placement& p,const Hit& hit,const Plan& plan,const Motion& m,Random& random) {
+            Vec into{},along{};
+            unit(p.into,into);
+            switch(plan.lay) {
+            case Lay::Upright:upright(p,random);return;
+            case Lay::Spin:spin(p,random);return;
+            case Lay::Edge:if(onSurface(hit.edge,into,along)){p.along=along;return;}spin(p,random);return;
+            case Lay::Across:if(unit(cross(into,m.tangent),along)){p.along=along;return;}spin(p,random);return;
+            default:p.along=m.tangent;return;
+            }
+        }
+        bool woundAt(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Hit& hit,const Plan& plan,const Vec& point,const Vec& outward,bool onSkin,
+            const Motion& m,Random& random,decals::Placement& p,float& side) {
+            p=skinPlacement(skin,cell,point,mul(outward,-1.0f),onSkin);
+            lay(p,hit,plan,m,random);
+            const auto choice=single(plan.family,random);
+            side=skinSide(plan.family,choice,plan.t);
+            return place(p,choice,side);
+        }
+        // A blade driven through: its slit on the far side, only where the
+        // blade's line leaves the posed skin within the tip's reach.
+        void skewered(RE::Actor& target,const Hit& hit,RE::NiAVObject* skin,RE::TESObjectCELL* cell,Random& random) {
+            Vec axis{};
+            if(!unit(mul(hit.outward,-1.0f),axis)||!(hit.depth>0.0f))return;
+            decals::Crossing c{};
+            if(!crossing(target,hit.point,axis,kMeleeSearch,hit.depth+1.0f,c)||!c.found||c.exit-c.entry<kThroughBody||c.exit>kMeleeSearch+hit.depth+1.0f)return;
+            Hit exit=hit;
+            exit.point=add(sub(hit.point,mul(axis,kMeleeSearch)),mul(axis,c.exit));exit.outward=c.exitNormal;exit.skin=true;
+            if(!lastEdge(hit.target,exit.edge))exit.edge={};
+            exit.plan=stabbed(exit,hit.cause==Cause::Sword||hit.cause==Cause::Shishkebab?Family::NpcStabDouble:Family::NpcStabSingle);
+            const auto m=motion(exit);
+            decals::Placement p{};float side{};
+            const bool placed=woundAt(skin,cell,exit,exit.plan,exit.point,exit.outward,true,m,random,p,side);
+            logWound(exit,p,side,"exit slit",placed);
+            if(!placed){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(Spray::Stab)].fetch_add(1,std::memory_order_relaxed);
+            if(exit.plan.bleeds)bloodRun(p,exit.outward,random.next(),random);
+        }
+        // Places the hit's wound; false when it leaves none (its spatter is
+        // still thrown unless the plan is invalid).
+        void wound(RE::Actor& target,Hit& hit) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             static thread_local Random random{0x2545F491u};
             if(!skin||!cell||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
-            if(hit.kind==Kind::Stab&&reopens(hit))return;
+            // A blade already inside opens no new hole: past the deep depth it
+            // only bleeds, and out through the far side it leaves an exit slit.
+            if(hit.phase==native_melee::Phase::Skewer){skewered(target,hit,skin,cell,random);return;}
+            if(hit.phase==native_melee::Phase::Deep)return;
             const auto m=motion(hit);
-            // A point or a bullet enters along its travel, so its wound lies where
-            // that line meets the skin, as Blade & Sorcery projects its wounds;
-            // the contact itself is on the collision capsule, off the skin.
-            // Edges and blunt faces mark the surface they press on. A wound found
-            // on the skin projects straight into it: along a steep line (a cheek,
-            // a temple) the builder keeps only triangles facing against the
-            // projection and inside its box, and drops most of the mark.
-            const bool driven=hit.kind==Kind::Stab||hit.kind==Kind::Bullet;
-            auto p=skinPlacement(skin,cell,hit.point,driven&&!hit.skin?m.direction:mul(hit.outward,-1.0f),hit.skin);
-            p.along=m.tangent;
-            // Atlas sizes span each record's authored range (the marks fill
-            // 20-75% of their cells); singles size from the catalogue.
-            Choice choice{};float side{};bool open=false;
-            switch(hit.kind) {
-            case Kind::Slash:
-                if(m.across>=3.0f*m.closing){choice=single(Family::NpcGraze,random);side=skinSide(Family::NpcGraze,choice,(m.across-1.0f)/5.0f);}
-                // A heavy edge driven hard chops open, harder still to the bone.
-                else if(hit.heavy&&m.closing>=4.5f){choice=single(Family::NpcBoneGash,random);side=skinSide(Family::NpcBoneGash,choice,(m.closing-4.5f)/2.0f);open=true;}
-                else if(hit.heavy&&m.closing>=2.5f){choice=single(Family::NpcChop,random);side=skinSide(Family::NpcChop,choice,(m.closing-2.5f)/2.0f);open=true;}
-                else{choice=single(Family::NpcCut,random);side=skinSide(Family::NpcCut,choice,(m.across-1.0f)/4.0f);open=true;}
-                break;
-            case Kind::Stab:choice=single(Family::NpcStab,random);side=skinSide(Family::NpcStab,choice,(m.closing-1.0f)/3.0f);open=true;break;
-            case Kind::Blunt:
-                // A heavy blow splits the skin; a lighter one bruises and bleeds.
-                if(m.closing>=3.5f){choice=single(Family::NpcLaceration,random);side=skinSide(Family::NpcLaceration,choice,(m.closing-3.5f)/4.0f);open=true;}
-                else{choice=atlas(Atlas::Blunt,random);side=lerp({24.0f,32.0f},(m.closing-1.0f)/2.5f);spin(p,random);}
-                break;
-            case Kind::Punch:choice=single(Family::NpcFistBruise,random);side=skinSide(Family::NpcFistBruise,choice,(m.closing-1.5f)/3.0f);spin(p,random);break;
-            // Gunshot art carries its own bleeding; no separate run below it.
-            default:choice=single(Family::NpcEntry,random);side=skinSide(Family::NpcEntry,choice,random.next());upright(p,random);break;
-            }
-            const bool placed=place(p,choice,side);
-            logWound(hit,p,side,placed);
+            if(!hit.plan.valid||absorbed(hit))return;
+            if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
+            decals::Placement p{};float side{};
+            const bool placed=woundAt(skin,cell,hit,hit.plan,hit.point,hit.outward,hit.skin,m,random,p,side);
+            logWound(hit,p,side,name(hit.plan.family),placed);
+            if(hit.plan.lay==Lay::Edge&&placed)remember(hit,p.along);
             if(hit.exits) {
                 auto exit=skinPlacement(skin,cell,hit.exit,mul(hit.exitOutward,-1.0f),true);
                 upright(exit,random);
@@ -313,9 +587,13 @@ namespace redux::blood {
                 else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             }
             if(placed) {
-                wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.kind)].fetch_add(1,std::memory_order_relaxed);
-                if(open)bloodRun(p,hit.outward,random.next(),random);
+                wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);
+                if(hit.plan.bleeds)bloodRun(p,hit.outward,random.next(),random);
             }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        // Machines and Gen 1-2 synths have no skin or blood.
+        bool bloodlessBody(RE::Actor& target) {
+            return raceHas(target.GetVisualsRace(),{Keyword::Robot,Keyword::Synth,Keyword::Turret,Keyword::LibertyPrime});
         }
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
@@ -325,26 +603,35 @@ namespace redux::blood {
             if(!ours)return;
             try {
                 hits.fetch_add(1,std::memory_order_relaxed);
+                if(bloodlessBody(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
+                static thread_local Random random{0x6C8E9CF5u};
                 Hit hit{};
                 const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
                 hit.point=copy(data->impactData.location);hit.velocity=copy(data->impactData.velocity);
                 Vec normal=copy(data->impactData.normal);
                 native_melee::Submitted submitted{};
                 const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
-                if(strike){normal=strike->normal;hit.velocity=strike->velocity;}
+                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;}
+                const auto aggressor=data->aggressor.get();
+                if(aggressor)hit.range=length(sub(hit.point,aggressor->GetPosition()));
                 if(!strike&&length(hit.velocity)<1.0f) {
-                    // NPC melee publishes no velocity: the blow travels from the attacker.
-                    const auto aggressor=data->aggressor.get();
+                    // NPC melee publishes no velocity: the blow travels from the
+                    // attacker, as hard as a swing goes.
                     Vec toward{};
-                    if(aggressor&&unit(sub(target->GetPosition(),aggressor->GetPosition()),toward))hit.velocity=mul(toward,4.0f*kGamePerMeter);
+                    if(aggressor&&unit(sub(target->GetPosition(),aggressor->GetPosition()),toward))hit.velocity=mul(toward,random.range(2.5f,5.5f)*kGamePerMeter);
                 }
                 if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
-                if(dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
-                hit.kind=classify(*data,strike);hit.target=target->GetFormID();hit.heavy=heavyEdge(*data);
+                // An insertion's normal points back out along the blade, whatever its speed.
+                if(hit.phase==native_melee::Phase::Contact&&dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
+                hit.cause=cause(*data,strike);hit.target=target->GetFormID();
+                hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
-                onSkin(*target,hit);
+                if(hit.phase==native_melee::Phase::Contact)onSkin(*target,hit);
+                hit.plan=plan(hit,motion(hit),random);
+                if(hit.phase==native_melee::Phase::Contact&&!hit.plan.valid)return; // no wound and no blood
                 wound(*target,hit);
-                {
+                if(hit.phase==native_melee::Phase::Skewer||(hit.phase==native_melee::Phase::Contact&&hit.plan.spray!=Spray::Burn)) {
+                    if(hit.phase==native_melee::Phase::Skewer)hit.plan.spray=Spray::Stab;
                     std::scoped_lock lock(queueLock);
                     if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
                 }
@@ -385,31 +672,32 @@ namespace redux::blood {
             };
             const float swing=std::min(m.speed,9.0f);
             const std::size_t first=dropCount;
-            const bool heavy=(hit.kind==Kind::Blunt&&m.closing>=3.0f)||(hit.kind==Kind::Punch&&m.closing>=4.0f)||hit.kind==Kind::Bullet;
-            switch(hit.kind) {
-            case Kind::Slash:
+            const bool heavy=(hit.plan.spray==Spray::Blunt&&m.closing>=3.0f)||(hit.plan.spray==Spray::Punch&&m.closing>=4.0f)||hit.plan.spray==Spray::Shot;
+            switch(hit.plan.spray) {
+            case Spray::Cut:
                 // Cast-off along the cut, then a short outward release.
                 emit(std::min(18,static_cast<int>(8+m.across*2)),add(m.tangent,mul(n,0.35f)),0.5f*m.across,1.1f*m.across+0.5f,22.0f,
                     add(mul(n,3.0f),mul(m.tangent,4.0f)),1.2f,3.5f);
                 emit(3,n,0.5f,1.5f,40.0f,mul(n,3.0f),1.0f,2.5f);
                 break;
-            case Kind::Stab:
+            case Spray::Stab:
                 emit(4,n,0.4f,1.6f,40.0f,mul(n,3.0f),1.2f,3.0f);
                 break;
-            case Kind::Blunt:
+            case Spray::Blunt:
                 // Carried with the blow, plus radial back spatter from the impact.
                 emit(std::min(18,static_cast<int>(6+m.closing*3)),add(m.direction,mul(n,0.25f)),0.5f*swing,1.2f*swing+0.5f,25.0f,
                     add(mul(n,3.0f),mul(m.tangent,5.0f)),1.0f,4.0f);
                 emit(std::min(6,static_cast<int>(3+m.closing)),n,0.8f,2.5f,50.0f,mul(n,3.0f),0.8f,2.0f);
                 break;
-            case Kind::Punch:
+            case Spray::Punch:
                 emit(std::min(6,static_cast<int>(2+m.closing)),add(m.direction,mul(n,0.4f)),0.4f*swing,0.9f*swing+0.3f,30.0f,mul(n,3.0f),1.0f,2.5f);
                 break;
-            default:
+            case Spray::Shot:
                 // Exit spatter forward of the wound, fine back spatter toward the shooter.
                 emit(8,m.direction,3.0f,7.0f,14.0f,mul(m.direction,16.0f),0.8f,2.5f);
                 emit(4,n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.6f);
                 break;
+            default:break; // burns cauterize
             }
             if(heavy&&first<dropCount){drops[first].cluster=true;drops[first].size=std::min(1.0f,m.closing/6.0f+0.3f);}
         }
@@ -496,13 +784,13 @@ namespace redux::blood {
             updateTotal+=updateMicroseconds;++updates;
             if(now-lastReport<5.0)return;
             lastReport=now;
-            const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0);
+            const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0);
             if(!h&&!spawned&&!placed&&!rw&&!f)return;
             const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-            spdlog::info("BLOOD hits={} wounds={} (slash={} stab={} blunt={} punch={} bullet={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+            spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                 "vanillaHandler={:.1f}us woundPlacement={:.1f}us update={:.1f}us/frame",
-                h,w,k(0),k(1),k(2),k(3),k(4),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
+                h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
                 updates?updateTotal/static_cast<double>(updates):0.0);
             spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=0;updates=0;
         }
@@ -539,9 +827,15 @@ namespace redux::blood {
                 if(!set&&complete){spdlog::error("{}: texture set {:06X} missing",kPlugin,id);complete=false;}
                 bound+=set?1:0;return set;
             };
-            for(std::size_t a=0;a<atlases.size();++a)atlases[a]=lookup(kAtlas[a]);
             for(std::size_t f=0;f<art::kFamilies.size();++f)
                 for(std::uint32_t v=0;v<art::kFamilies[f].variants;++v)singles[f][v]=lookup(art::kFamilies[f].first+v);
+            // Fallout4.esm keywords; a missing one only leaves its weapons to the
+            // next rule (animation type), so binding goes on without it.
+            for(std::size_t k=0;k<kKeywords.size();++k) {
+                auto* form=RE::TESForm::GetFormByID(kKeywords[k]);
+                keywords[k]=form?form->As<RE::BGSKeyword>():nullptr;
+                if(!keywords[k])spdlog::warn("Blood: Fallout4.esm keyword {:06X} missing; its weapons fall back to their animation type",kKeywords[k]);
+            }
             artBound.store(complete,std::memory_order_release);
             if(complete)spdlog::info("Blood art bound: {} texture sets from {}",bound,kPlugin);
             else spdlog::error("{} is not active or incomplete; wounds and stains disabled",kPlugin);

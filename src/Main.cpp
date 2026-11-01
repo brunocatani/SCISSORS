@@ -106,7 +106,8 @@ namespace redux {
                     {const profile::Scope melee{profile::Section::MeleeUpdate};app._melee[frame->weaponSlot].update(app._services,*frame,app._npcs);}
                     BladePenetration::Insertion insertion{};
                     {const profile::Scope blade{profile::Section::BladeUpdate};app._blades[frame->weaponSlot].update(app._services,*frame,*command,insertion);}
-                    if(insertion.valid)app._melee[frame->weaponSlot].insert(app._services,insertion.target,insertion.point,insertion.axis,insertion.velocity,insertion.damageScale);
+                    if(insertion.valid)app._melee[frame->weaponSlot].insert(app._services,insertion.target,insertion.point,insertion.axis,insertion.velocity,insertion.damageScale,
+                        insertion.skewer?native_melee::Phase::Skewer:native_melee::Phase::Deep,insertion.depth);
                 });
             };
             callbacks.weaponPreCollide=[](const ni::Frame* frame,std::uint32_t slot,void* value) noexcept ->std::uint32_t {

@@ -1,0 +1,18 @@
+FormKey: 000A71:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcLaceration02
+Diffuse: SCISSORS_Redux/Blood/npc_laceration_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_laceration_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_laceration_02_s.dds
+Decal:
+  MinWidth: 21.0268
+  MaxWidth: 42.0536
+  MinHeight: 21.0268
+  MaxHeight: 42.0536
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

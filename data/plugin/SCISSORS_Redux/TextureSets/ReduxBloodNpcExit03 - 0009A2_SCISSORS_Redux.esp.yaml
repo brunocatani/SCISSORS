@@ -1,0 +1,18 @@
+FormKey: 0009A2:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcExit03
+Diffuse: SCISSORS_Redux/Blood/npc_exit_03_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_exit_03_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_exit_03_s.dds
+Decal:
+  MinWidth: 13.3369
+  MaxWidth: 23.3395
+  MinHeight: 13.3369
+  MaxHeight: 23.3395
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

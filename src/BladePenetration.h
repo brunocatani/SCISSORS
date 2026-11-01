@@ -14,13 +14,14 @@ namespace redux {
     class BladePenetration {
     public:
         // A pierce damage event: the struck body, the entry point on it, the
-        // blade axis into it, the tip velocity (game units per second) and the
-        // native hit scale.
+        // blade axis into it, the tip velocity (game units per second), the
+        // native hit scale, the tip's depth past the entry (game units) and
+        // whether it is the skewer (the tip out through the far side).
         struct Insertion {
             ni::BodyIdentity target{};
             RE::NiPoint3 point{},axis{},velocity{};
-            float damageScale{};
-            bool valid{};
+            float damageScale{},depth{};
+            bool skewer{},valid{};
         };
     private:
         struct Contact {

@@ -1,0 +1,18 @@
+FormKey: 000A31:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcBoneSplinter02
+Diffuse: SCISSORS_Redux/Blood/npc_bone_splinter_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_bone_splinter_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_bone_splinter_02_s.dds
+Decal:
+  MinWidth: 22.0859
+  MaxWidth: 40.4909
+  MinHeight: 22.0859
+  MaxHeight: 40.4909
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

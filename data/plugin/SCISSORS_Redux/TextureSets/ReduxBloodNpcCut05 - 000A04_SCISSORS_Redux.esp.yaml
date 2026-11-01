@@ -1,0 +1,18 @@
+FormKey: 000A04:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcCut05
+Diffuse: SCISSORS_Redux/Blood/npc_cut_05_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_cut_05_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_cut_05_s.dds
+Decal:
+  MinWidth: 10.5684
+  MaxWidth: 38.0463
+  MinHeight: 10.5684
+  MaxHeight: 38.0463
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

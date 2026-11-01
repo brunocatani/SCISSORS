@@ -247,16 +247,16 @@ namespace redux {
         if(_drag){_dragTarget=math::localPointToWorld(requested,_entryWeaponLocal);_dragAxis=axis;}
         const float speed=timed?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
         const auto penetration=blade::penetration(_part);
-        const auto event=[&](float scale,const char* kind) {
-            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},scale,true};
+        const auto event=[&](float scale,const char* kind,bool skewer) {
+            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},scale,reached,skewer,true};
             spdlog::info("BLADE {}: slot={} target={} depth={:.1f}gu speed={:.2f}m/s damageScale={:.2f}",kind,_slot,_contact.target.body,reached,speed/perMeter,scale);
         };
         if(axial&&!_deep&&reached>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
-            _deep=true;event(penetration.deepDamageScale,"deep");
+            _deep=true;event(penetration.deepDamageScale,"deep",false);
         } else if(axial&&_deep&&!_skewered&&reached>=blade::kSkewerDepthMeters*perMeter&&
             !_shapes.contains(api.havok,targetBody,math::localPointToWorld(actual.weaponWorld,_blade.tipLocal))) {
             // Blade & Sorcery's skewer: the tip has left the body on the far side.
-            _skewered=true;event(penetration.skewerDamageScale,"skewer");
+            _skewered=true;event(penetration.skewerDamageScale,"skewer",true);
         }
         _reached=reached;
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);

@@ -12,9 +12,13 @@ namespace redux::native_melee {
     // any other non-melee weapon) struck with its whole body as a bash.
     enum class Owner { Native, Blade, Body, Bash };
     Owner classify(std::uint32_t weaponForm); // Game thread.
+    // A stroke's contact, or a blade already inside driven past the part's
+    // deep depth or out through its far side (BladePenetration).
+    enum class Phase : std::uint8_t { Contact, Deep, Skewer };
     struct Strike {
         RE::Actor* target{}; // Borrowed for this synchronous call only.
         RE::NiAVObject* node{};
+        // Insertions: point is the entry and normal points back out along the blade.
         RE::NiPoint3 point{},normal{},velocity{};
         std::uint32_t weaponForm{};
         std::uint32_t weaponSlot{}; // ROCK weapon slot: 0 primary (right), 1 secondary (left)
@@ -22,6 +26,9 @@ namespace redux::native_melee {
         float damageScale{1}; // physical_melee::damageScale of the stroke's closing speed.
         blade::Stroke stroke{}; // Unknown unless a profiled blade struck.
         bool sever{}; // Dismember the struck limb after the hit, by the engine's own rules.
+        RE::NiPoint3 edge{}; // Unit, across a profiled blade's edges (its width); zero otherwise.
+        Phase phase{};
+        float depth{}; // Insertions: how far the tip is past the entry, game units.
     };
     bool install();
     void enable(bool);
@@ -37,9 +44,11 @@ namespace redux::native_melee {
     // (29 Oct 2026), when the submitting call is gone.
     struct Submitted {
         std::uint32_t target{};
-        RE::NiPoint3 point{},normal{},velocity{};
+        RE::NiPoint3 point{},normal{},velocity{},edge{};
         bool unarmed{};
         blade::Stroke stroke{};
+        Phase phase{};
+        float depth{};
     };
     // Any thread: the latest strike on this actor whose point is the hit's
     // impact location (the impact builder writes it from the strike), at most

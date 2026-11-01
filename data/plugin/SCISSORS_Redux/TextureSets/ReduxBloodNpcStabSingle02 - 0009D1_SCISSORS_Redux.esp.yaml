@@ -1,0 +1,18 @@
+FormKey: 0009D1:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcStabSingle02
+Diffuse: SCISSORS_Redux/Blood/npc_stab_single_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_stab_single_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_stab_single_02_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 64
+  MinHeight: 24
+  MaxHeight: 64
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -1,0 +1,18 @@
+FormKey: 000B31:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcPlasmaBurn02
+Diffuse: SCISSORS_Redux/Blood/npc_plasma_burn_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_plasma_burn_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_plasma_burn_02_s.dds
+Decal:
+  MinWidth: 22.7596
+  MaxWidth: 45.5192
+  MinHeight: 22.7596
+  MaxHeight: 45.5192
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -4,10 +4,10 @@ Diffuse: SCISSORS_Redux/Blood/npc_chop_03_d.dds
 NormalOrGloss: SCISSORS_Redux/Blood/npc_chop_03_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_chop_03_s.dds
 Decal:
-  MinWidth: 20.8991
-  MaxWidth: 41.7982
-  MinHeight: 20.8991
-  MaxHeight: 41.7982
+  MinWidth: 20.5821
+  MaxWidth: 41.1641
+  MinHeight: 20.5821
+  MaxHeight: 41.1641
   Depth: 32
   Shininess: 1
   ParallaxScale: 1

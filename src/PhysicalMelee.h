@@ -2,6 +2,7 @@
 #include "Services.h"
 #include "NpcCollision.h"
 #include "BladePolicy.h"
+#include "NativeMeleeBridge.h"
 #include "PhysicalMeleePolicy.h"
 #include "Telemetry.h"
 #include <atomic>
@@ -28,6 +29,7 @@ namespace redux {
             bool rejected{}; // Recorded only for telemetry; never strikes.
             telemetry::Outcome reason{};
             float strikerSpeed{}; // m/s: the striker's mean tracked speed when the contact arrived.
+            RE::NiPoint3 edge{}; // World, across a profiled blade's edges; zero for other strikers.
         };
         struct Pending {
             RE::ActorHandle actor{};
@@ -40,7 +42,9 @@ namespace redux {
             telemetry::Surface surface{};
             blade::Stroke stroke{};
             float damageScale{};
-            bool insertion{}; // A blade driven home rather than a stroke's contact.
+            native_melee::Phase phase{}; // Deep or Skewer: a blade driven home rather than a stroke's contact.
+            float depth{};
+            RE::NiPoint3 localEdge{}; // In the struck node's frame, as localNormal.
         };
         struct HitMarker {
             Pending contact{}; // Actor handle and identities only; no retained scene pointers.
@@ -90,7 +94,8 @@ namespace redux {
         void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
         // A blade this slot drove into an NPC body (BladePenetration::Insertion),
         // struck as a pierce after this slot's update in the same weapon callback.
-        void insert(Services&,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale);
+        void insert(Services&,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale,
+            native_melee::Phase phase,float depth);
         // Hand strikers: hand contacts and the NativeInteraction update.
         void contact(Services&,const ni::HandContact&);
         void update(Services&,const ni::Frame&,const NpcCollision&);

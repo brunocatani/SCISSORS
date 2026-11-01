@@ -61,7 +61,8 @@ namespace redux::native_melee {
         constexpr std::uint64_t kRecentMs=500;
         void remember(const Strike& strike) {
             std::scoped_lock lock(recentLock);
-            recent[nextRecent]={{strike.target->GetFormID(),strike.point,strike.normal,strike.velocity,strike.unarmed,strike.stroke},GetTickCount64()};
+            recent[nextRecent]={{strike.target->GetFormID(),strike.point,strike.normal,strike.velocity,strike.edge,strike.unarmed,strike.stroke,
+                strike.phase,strike.depth},GetTickCount64()};
             nextRecent=(nextRecent+1)%recent.size();
         }
         std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {

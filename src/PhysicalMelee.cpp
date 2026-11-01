@@ -124,7 +124,10 @@ namespace redux {
         RE::NiPoint3 unit{};
         const float closing=blade::normalized(normal,unit)?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
         const auto stroke=bladeWorld&&bladePoint?blade::stroke(math::worldVectorToLocal(*bladeWorld,velocity),*bladePoint,_maximum.y):blade::Stroke::Unknown;
-        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed};
+        // The blade source's X axis lies across its edges: a stab's slit runs along it.
+        RE::NiPoint3 edge{};
+        if(!bladeWorld||!blade::normalized(math::localVectorToWorld(*bladeWorld,RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
+        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed,edge};
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
         if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
         _queueBusy.clear(std::memory_order_release);
@@ -223,10 +226,12 @@ namespace redux {
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                 math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.closing,contact.body.body,contact.layer,
                 contact.surface,contact.stroke,physical_melee::damageScale(contact.closing)*
-                (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f)};
+                (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f),native_melee::Phase::Contact,0.0f,
+                math::worldVectorToLocal(node->world,contact.edge)};
         }
     }
-    void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale) {
+    void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale,
+        native_melee::Phase phase,float depth) {
         if(_striker!=Striker::Weapon||_surface!=Surface::Blade||!_previousValid)return;
         havok::BodySample live{};
         if(!api.read(target.body,live)||live.identity!=target)return;
@@ -242,7 +247,7 @@ namespace redux {
         const float speed=std::sqrt(blade::dot(velocity,velocity))/perMeter;
         _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),target.ownerNode,target.collisionObject,now(),_generation,_form,
             math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
-            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,true};
+            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,phase,depth,RE::NiPoint3{}};
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
@@ -308,7 +313,8 @@ namespace redux {
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
                 pending.damageScale,pending.stroke,
-                !pending.insertion&&blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing)};
+                pending.phase==native_melee::Phase::Contact&&blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing),
+                math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;
@@ -331,7 +337,7 @@ namespace redux {
             }
             constexpr const char* kStrokes[]{"none","pierce","slash","flat"};
             spdlog::info("PHYSICAL_MELEE {} strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
-                pending.insertion?"insertion":"contact",label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
+                pending.phase==native_melee::Phase::Contact?"contact":pending.phase==native_melee::Phase::Deep?"deep insertion":"skewer insertion",label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
                 std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z,
                 pending.closing,strike.damageScale,damage.weapon,damage.limb);
         }
