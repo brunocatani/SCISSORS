@@ -65,6 +65,15 @@ namespace redux::active_ragdoll {
         // world Redux assigned to a seated actor. Redux hands the actor back
         // first, as for a native add.
         constexpr std::uintptr_t kNativeSetWorldCalls[]{0xEC9486,0xECEEDE,0xED80ED,0xEC807F,0xDB4EF9,0xDC7B03,0xE04A48,0xE1502D,0xFF215D,0x1486606};
+        // The graph manager's driver reset (140EDECE0: per graph, vfunc +0x30
+        // 1416AEB50 -> hkbRagdollDriver reset 14177FEE0) rebinds the driver's
+        // ragdoll and frees its pose buffers and frame state while the ragdoll
+        // stays in the world: an owned ragdoll then falls in a heap although
+        // Redux still forces its controls. Callers: the sit/sleep state change
+        // to normal (140EC8D80 at 140EC943D, after it re-adds the character
+        // controller), AddRagdollHandler (140FF1BB8) and 140EDEDC0 (140EDEDE9).
+        constexpr std::uintptr_t kResetDrivers=0xEDECE0,kResetDriversFunctor=0x8119C0; // functor call at +0x8F as for the others
+        constexpr std::uintptr_t kNativeResetCalls[]{0xEC943D,0xEDEDE9,0xFF1BB8};
         constexpr std::uintptr_t kGraphDriver=0x208,kGraphWorld=0x3B8,kDriverInterface=0x70,kDriverRemoveWhenIdle=0x1C;
         // Manager graph array (engine iterators above): flags +0x40 (bit 31 =
         // inline storage at +0x48, else a pointer there), count +0x50.
@@ -474,6 +483,13 @@ namespace redux::active_ragdoll {
             handBack(manager,callSite(_ReturnAddress()));
             return addRagdoll(manager,args);
         }
+        GraphManagerCall resetDrivers{};
+        // The engine's own driver reset on an owned manager: Redux's ragdoll
+        // goes first, so the reset only ever meets a ragdoll out of the world.
+        std::uint64_t nativeResetDrivers(void* manager,void* args) noexcept {
+            handBack(manager,callSite(_ReturnAddress()));
+            return resetDrivers(manager,args);
+        }
         // The engine's own set-world on an owned manager: setting the world
         // the graphs already hold only makes it the engine's; any other world,
         // null included, hands the actor back before the graphs lose theirs.
@@ -549,8 +565,9 @@ namespace redux::active_ragdoll {
         const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&callTargets(base,kRouteLateCall,kMovementRoute);
         bool nativeSites=true;for(const auto call:kNativeAddCalls)nativeSites&=callTargets(base,call,kAddRagdoll);
         for(const auto call:kNativeSetWorldCalls)nativeSites&=callTargets(base,call,kSetWorld);
+        for(const auto call:kNativeResetCalls)nativeSites&=callTargets(base,call,kResetDrivers);
         const bool manager=nativeSites&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
-            callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor);
+            callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor)&&callTargets(base,kResetDrivers+kFunctorCall,kResetDriversFunctor);
         if(!site||!movement||!route||!manager) {
             spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
@@ -562,10 +579,12 @@ namespace redux::active_ragdoll {
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
         for(const auto call:kNativeSetWorldCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeSetWorld));
+        resetDrivers=reinterpret_cast<GraphManagerCall>(base+kResetDrivers);
+        for(const auto call:kNativeResetCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeResetDrivers));
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
         postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
         nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&twistedNodeFromBody)));
-        installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add and set-world sites verified");return true;
+        installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add, set-world and driver-reset sites verified");return true;
     }
 
     void Runtime::trace(Owned& owned,RE::Actor* actor,float delta) {
