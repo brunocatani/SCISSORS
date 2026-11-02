@@ -121,7 +121,7 @@ namespace redux {
     }
     void PhysicalMelee::record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
         RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,bool rejected,telemetry::Outcome reason,
-        const RE::NiTransform* bladeWorld,const RE::NiPoint3* bladePoint) {
+        const RE::NiTransform* bladeWorld,const RE::NiPoint3* bladePoint,float substepSeconds) {
         const auto previous=math::localPointToWorld(_previousRequest,pointInRequest);
         const auto requested=math::localPointToWorld(_request,pointInRequest);
         const RE::NiPoint3 velocity{(requested.x-previous.x-_hmdDelta.x)/_delta,
@@ -132,11 +132,16 @@ namespace redux {
         // is what separates a stroke into the body from a withdrawal.
         RE::NiPoint3 unit{};
         const float closing=blade::normalized(normal,unit)?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
-        const auto stroke=bladeWorld&&bladePoint?blade::stroke(math::worldVectorToLocal(*bladeWorld,velocity),*bladePoint,_maximum.y):blade::Stroke::Unknown;
+        const auto bladeVelocity=bladeWorld?math::worldVectorToLocal(*bladeWorld,velocity):RE::NiPoint3{};
+        const auto stroke=bladeWorld&&bladePoint?blade::stroke(bladeVelocity,*bladePoint,_maximum.y,substepSeconds):blade::Stroke::Unknown;
         // The blade source's X axis lies across its edges: a stab's slit runs along it.
         RE::NiPoint3 edge{};
         if(!bladeWorld||!blade::normalized(math::localVectorToWorld(*bladeWorld,RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
         Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed,edge};
+        if(bladeWorld&&bladePoint) {
+            const float bladeSpeed=std::sqrt(blade::dot(bladeVelocity,bladeVelocity));
+            sample.along=bladeSpeed>1.0e-3f?bladeVelocity.y/bladeSpeed:0.0f;sample.tipGap=_maximum.y-bladePoint->y;
+        }
         if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
         if(_contactCount<_contacts.size())_contacts[_contactCount++]=sample;else _dropped.fetch_add(1,std::memory_order_relaxed);
         _queueBusy.clear(std::memory_order_release);
@@ -167,7 +172,8 @@ namespace redux {
         const bool edged=_surface==Surface::Blade;
         const auto bladeWorld=edged?math::composeTransforms(physical,_sourceInWeapon):RE::NiTransform{};
         record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,event.targetLayer,
-            edged?telemetry::Surface::Blade:telemetry::Surface::Body,false,{},edged?&bladeWorld:nullptr,edged?&local:nullptr);
+            edged?telemetry::Surface::Blade:telemetry::Surface::Body,false,{},edged?&bladeWorld:nullptr,edged?&local:nullptr,
+            event.frame.substepSeconds>0.0f?event.frame.substepSeconds:_delta);
     }
     void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
         if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
@@ -255,7 +261,7 @@ namespace redux {
                 _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                     contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                     math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,closing,contact.body.body,contact.layer,
-                    contact.surface,stroke,damageScale,phase,0.0f,math::worldVectorToLocal(node->world,contact.edge),_swing.id};
+                    contact.surface,stroke,damageScale,phase,0.0f,math::worldVectorToLocal(node->world,contact.edge),_swing.id,contact.along,contact.tipGap};
             };
             if(!_episodes.visit(actor->GetFormID(),contact.time,qualified)) {
                 // An edge drawn far enough along him cuts once, however slowly.
@@ -405,8 +411,9 @@ namespace redux {
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
             constexpr const char* kStrokes[]{"none","pierce","slash","flat"};
-            spdlog::info("PHYSICAL_MELEE {} strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
+            spdlog::info("PHYSICAL_MELEE {} strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} along={:.2f} tipGap={:.1f}gu speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
                 kPhases[static_cast<std::size_t>(pending.phase)],label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
+                pending.along,pending.tipGap,
                 std::sqrt(blade::dot(pending.velocity,pending.velocity))/(_gamePerMeter>0?_gamePerMeter:1),strike.point.x,strike.point.y,strike.point.z,
                 pending.closing,strike.damageScale,damage.weapon,damage.limb);
         }
