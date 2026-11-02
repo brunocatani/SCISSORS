@@ -111,7 +111,14 @@ namespace redux::active_ragdoll {
         constexpr std::uintptr_t kSitSleepFlags=0x134;
         constexpr std::uint32_t kSitSleepMask=0x180000;
         constexpr std::uint32_t kHumanRace=0x00013746; // Fallout4.esm HumanRace; children excluded.
-        constexpr float kReachGame=240.0f,kRetainGame=320.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
+        // PLANCK's activeRagdollStartDistance / EndDistance (50 and 60 Havok
+        // units, ~50 m), measured here from the HMD; the kActorCapacity
+        // nearest take it.
+        constexpr float kReachGame=3500.0f,kRetainGame=4200.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
+        // Ranking keeps an owned actor until a newcomer is this much closer
+        // (distance ratio), so two actors near the last place do not trade
+        // the ragdoll every scan.
+        constexpr float kOwnedRankShare=0.8f;
         // An owned actor that moves farther than this between two updates was
         // placed (console move, door, script), not walked: its ragdoll would be
         // dragged across the gap, so it is removed and re-added on the new pose
@@ -880,20 +887,25 @@ namespace redux::active_ragdoll {
             const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition),reach=owned?kRetainGame:kReachGame;
             if(std::isfinite(distance)&&(_scan.nearest<0||distance<_scan.nearest)){_scan.nearest=distance;_scan.nearestForm=form;}
             if(!std::isfinite(distance)||distance>reach*reach){++_scan.outOfReach;continue;}
-            std::size_t insert=0;while(insert<count&&candidates[insert].distance<=distance)++insert;
+            // Squared distances: the owned share squared.
+            const float rank=owned?distance*kOwnedRankShare*kOwnedRankShare:distance;
+            std::size_t insert=0;while(insert<count&&candidates[insert].distance<=rank)++insert;
             if(insert>=limit)continue;
             if(count<limit)++count;
             for(std::size_t j=count-1;j>insert;--j)candidates[j]=candidates[j-1];
-            candidates[insert]={handles[i],actor.get(),distance};
+            candidates[insert]={handles[i],actor.get(),rank};
         }
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             bool wanted=false;for(std::size_t i=0;i<count;++i)wanted|=candidates[i].handle==slot.handle&&candidates[i].actor->GetFormID()==slot.form;
             if(!wanted)release(slot,true,"not selected");
         }
+        // One new actor per scan, nearest first (PLANCK spaces its adds by
+        // frames): a cell full of NPCs fills over a couple of seconds
+        // instead of adding eight ragdolls in one frame.
         for(std::size_t i=0;i<count;++i) {
             bool owned=false;for(const auto& slot:_owned)owned|=slot.form==candidates[i].actor->GetFormID()&&slot.handle==candidates[i].handle;
-            if(!owned)acquire(frame,candidates[i].actor,candidates[i].handle);
+            if(!owned){acquire(frame,candidates[i].actor,candidates[i].handle);break;}
         }
     }
     void Runtime::update(Services& api,const ni::Frame& frame) {
