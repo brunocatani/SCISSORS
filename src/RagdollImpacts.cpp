@@ -340,7 +340,6 @@ namespace redux::ragdoll_impacts {
                 d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.speed,d.spin,
                 d.distance,d.shot->damage,d.shot->ammo,d.loosened,limbCount,matched);
         }
-        // After a fall the stumbles ignore his further pushes.
         for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i)
             _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass);
     }

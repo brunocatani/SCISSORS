@@ -207,6 +207,15 @@ namespace redux::movement {
         const auto* lead=find(form);
         return lead&&lead->owner==owner;
     }
+    int movementState(RE::Actor* actor) noexcept {
+        // The movement-mode interface's state index at +0x70 (controller
+        // +0x198), read by both its motion-driven (0x140FA61C0) and its
+        // animation-driven (0x140FA61E0) queries.
+        auto* direct=ready&&actor?plannerDirect(actor):nullptr;
+        auto* mode=direct?static_cast<std::byte*>(direct)+kMovementModeFromPlannerDirect:nullptr;
+        if(!mode||*reinterpret_cast<std::uintptr_t*>(mode)!=movementModeVtable)return -1;
+        return *reinterpret_cast<const std::int32_t*>(mode+0x70);
+    }
     bool knockDown(RE::Actor* actor,const RE::NiPoint3& from,float force) noexcept {
         auto* process=ready&&actor?actor->currentProcess:nullptr;
         if(!process)return false;

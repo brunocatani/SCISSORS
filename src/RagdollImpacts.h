@@ -13,7 +13,7 @@ namespace RE { class Actor; class HitData; }
 // damage. The drive loosens that bone and its neighbours, which then recover
 // (active_ragdoll::loosen), so the limb swings with the impact before the
 // animation takes it back. With bActiveRagdollShotStumbles each shot also
-// pushes his balance (stumbles::Runtime): he steps along it or falls.
+// pushes his balance (stumbles::Runtime): he steps along it.
 //
 // Thread model: onHit runs on the thread that processes the hit and only
 // copies the shot into a locked queue. Runtime::update runs in ROCK's
@@ -23,7 +23,7 @@ namespace RE { class Actor; class HitData; }
 namespace redux::ragdoll_impacts {
     // Frame callback: whether shots are taken (published for the hit thread).
     void enable(bool value) noexcept;
-    // Frame callback: whether shots push balance (stumbles and falls).
+    // Frame callback: whether shots push balance (stumbles).
     void enableStumbles(bool value) noexcept;
     // Hit thread (actor_hits): copies a shot on an actor whose ragdoll Redux drives.
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept;

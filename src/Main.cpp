@@ -103,7 +103,7 @@ namespace redux {
                     for(auto& fist:app._fists)fist.retire();
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
-                    if(frame)app._ragdoll.retire(*frame);else app._ragdoll.clear(false);
+                    if(frame)app._ragdoll.retire(*frame);else app._ragdoll.clear(false,"cleared: ROCK retired without a frame");
                     app._impacts.clear();
                     app._held.clear();
                     app._services.havok.retireWorld();

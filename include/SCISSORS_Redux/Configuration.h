@@ -69,7 +69,7 @@ namespace scissors::configuration {
         Metadata{Setting::ShotImpacts, Group::Developer, "bActiveRagdollShotImpacts", true,
             "With bActiveRagdoll: a shot that hits an NPC whose ragdoll is active pushes the limb it struck along the shot, as hard as the hit's damage; that limb and its neighbours give way and recover within half a second. Off leaves shots without a push. Applies live."},
         Metadata{Setting::ShotStumbles, Group::Developer, "bActiveRagdollShotStumbles", true,
-            "With bActiveRagdollShotImpacts: a shot also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the shot, still facing the same way, until he has caught himself; quick hits add up, and a push no step can catch knocks him down. Off keeps only the push of the struck limb. Applies live."},
+            "With bActiveRagdollShotImpacts: a shot also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the shot, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Off keeps only the push of the struck limb. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

@@ -32,16 +32,16 @@ namespace redux::stumbles {
         // and an idle first needs its bump: 0.4-0.9 s for held NPCs), up to
         // a run; done within kArrive of it.
         constexpr float kCatchUpRate=3.0f,kMaxLeadSpeed=3.0f,kArrive=0.05f;
-        // Faster than this no step catches him: he falls.
-        constexpr float kFallSpeed=2.6f;
+        // Hits never knock him down (no fall after a number of shots);
+        // a burst pushes him at most this fast, a
+        // stumble of at most v^2 / 2a, about 1.3 m.
+        constexpr float kMaxPushSpeed=2.0f;
         // Backstop: a stumble still walking this long after its last push
-        // ends (logged). Braking from kFallSpeed takes 1.6 s, an idle's bump
-        // up to 0.9 s more.
+        // ends (logged). Braking from kMaxPushSpeed takes 1.2 s, an idle's
+        // bump up to 0.9 s more.
         constexpr float kMaxStepSeconds=3.0f;
-        // Backstop: a knocked-down actor the engine has not taken by then
-        // (still an active ragdoll) can be pushed again (logged).
-        constexpr float kFallenSeconds=2.0f;
-        constexpr float kLogPerSecond=4.0f,kLogBurst=8.0f;
+        constexpr float kLogPerSecond=6.0f,kLogBurst=12.0f;
+        constexpr float kTraceSeconds=0.2f,kDegrees=57.2958f;
 
         float length(const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
         float omega(){return std::sqrt(kGravity/kComHeight);}
@@ -88,29 +88,20 @@ namespace redux::stumbles {
         along*=1.0f/size;
         auto* body=find(actor,actor->GetFormID());
         if(!body)for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
-        if(!body||body->fallen)return;
+        if(!body)return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
         const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass;
         body->velocity+=along*added;++body->pushes;body->sincePush=0.0f;
-        const float speed=length(body->velocity);
+        float speed=length(body->velocity);
+        const bool capped=speed>kMaxPushSpeed;
+        if(capped){body->velocity*=kMaxPushSpeed/speed;speed=kMaxPushSpeed;}
         body->peak=(std::max)(body->peak,speed);
-        const bool falls=speed>kFallSpeed;
-        if(_logBudget>=1.0f||falls) {
-            _logBudget=(std::max)(0.0f,_logBudget-1.0f);
-            spdlog::info("Shot stumble push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s, stops within {:.0f}cm (support {:.0f}cm){}",
-                body->form,limb?limb:"",damage,part,mass,added,speed,speed/omega()*100.0f,kSupportRadius*100.0f,falls?", falls":body->stepping?", stepping":"");
+        if(_logBudget>=1.0f) {
+            _logBudget-=1.0f;
+            spdlog::info("Shot stumble push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm (support {:.0f}cm){}",
+                body->form,limb?limb:"",damage,part,mass,added,speed,capped?" (capped)":"",speed/omega()*100.0f,kSupportRadius*100.0f,body->stepping?", stepping":"");
         }
-        if(!falls)return;
-        // No step catches him: the native knockdown, pushed from behind the motion.
-        const auto self=actor->GetPosition();const auto away=body->velocity*(1.0f/speed);
-        const RE::NiPoint3 from{self.x-away.x*100.0f,self.y-away.y*100.0f,self.z};
-        const float force=std::clamp((speed-kFallSpeed)*2.0f+1.0f,1.0f,4.0f);
-        if(body->stepping){movement::release(body->form,actor,movement::Owner::Stumble);body->stepping=false;}
-        const bool knocked=movement::knockDown(actor,from,force);
-        spdlog::info("Shot stumble fall: actor={:08X} at {:.2f}m/s after {} pushes, knockdown force={:.1f}{}",body->form,speed,body->pushes,force,knocked?"":" (no process: not knocked)");
-        if(!knocked){*body={};return;}
-        body->fallen=true;body->elapsed=0.0f;body->velocity={};
     }
 
     void Runtime::update(const ni::Frame& frame,bool enabled) noexcept {
@@ -122,18 +113,13 @@ namespace redux::stumbles {
         for(auto& body:_bodies) {
             if(!body.actor)continue;
             auto* actor=owned(body.actor,body.form);
-            if(body.fallen) {
-                // The knockdown's native ragdoll hands him back: done.
-                if(!actor){body={};continue;}
-                if((body.elapsed+=delta)>kFallenSeconds){spdlog::info("Shot stumble: {:08X} still an active ragdoll {:.0f}s after his knockdown (backstop: pushes count again)",body.form,kFallenSeconds);body={};}
-                continue;
-            }
             if(!actor){end(body,loaded(body.handle,body.form),"no longer an active ragdoll");continue;}
             const float speed=length(body.velocity);
             if(!body.stepping) {
                 if(speed>stepSpeed&&!active_ragdoll::seated(actor)) {
                     body.stepping=true;body.elapsed=0.0f;body.facing=actor->data.angle.z;
                     const auto root=actor->GetPosition();body.start={root.x,root.y,0.0f};
+                    body.sampled=body.start;body.sampleIn=0.0f;
                 } else {
                     // He stands against it.
                     body.velocity*=std::exp(-delta/kStandSeconds);
@@ -155,9 +141,23 @@ namespace redux::stumbles {
             if(body.sincePush>kMaxStepSeconds){end(body,actor,"backstop: still walking at the time limit");continue;}
             const float walk=std::clamp((std::max)(speed,behind*kCatchUpRate),0.0f,kMaxLeadSpeed);
             const float heading=owed>1.0e-4f?headingOf(body.owed):headingOf(body.velocity);
-            if(!movement::lead(actor,movement::Owner::Stumble,heading,behind>0.0f||speed>=kStopSpeed?walk*kUnitsPerMetre:0.0f,&body.facing)) {
+            const float asked=behind>0.0f||speed>=kStopSpeed?walk*kUnitsPerMetre:0.0f;
+            if(!movement::lead(actor,movement::Owner::Stumble,heading,asked,&body.facing)) {
                 spdlog::info("Shot stumble of {:08X} not led: a hand holds him or he has no NPC movement controller",body.form);
                 body={};continue;
+            }
+            // Evidence for what moves him: the lead's request against his
+            // ground speed and direction, his controller's movement state
+            // (8 = led) and hostility, a few times a second.
+            if((body.sampleIn-=delta)<=0.0f&&_logBudget>=1.0f) {
+                _logBudget-=1.0f;
+                const float span=kTraceSeconds-body.sampleIn;
+                const RE::NiPoint3 step{root.x-body.sampled.x,root.y-body.sampled.y,0.0f};
+                const float ground=span>0.0f?length(step)/span:0.0f;
+                spdlog::info("Shot stumble trace: actor={:08X} t={:.0f}ms asked={:.0f}u/s heading={:.0f}deg ground={:.0f}u/s moving={:.0f}deg facing={:.0f}deg behind={:.0f}cm state={} hostile={}",
+                    body.form,body.elapsed*1000.0f,asked,heading*kDegrees,ground,length(step)>0.5f?headingOf(step)*kDegrees:0.0f,actor->data.angle.z*kDegrees,
+                    behind*100.0f,movement::movementState(actor),actor->GetHostileToActor(RE::PlayerCharacter::GetSingleton()));
+                body.sampled={root.x,root.y,0.0f};body.sampleIn=kTraceSeconds;
             }
         }
     }

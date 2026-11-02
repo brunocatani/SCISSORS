@@ -43,6 +43,10 @@ namespace redux::movement {
     // Before a save (the controller saves its agents) and on disconnect.
     void releaseAll() noexcept;
     bool leads(std::uint32_t form,Owner owner) noexcept;
+    // Diagnostics: his movement controller's state index (8: Planner Direct
+    // Control, 2: path follower; 0, 4, 5, 9 animation-driven), -1 without
+    // an NPC movement controller.
+    int movementState(RE::Actor* actor) noexcept;
 
     // ObjectReference.PushActorAway's native push: ends any lead, then
     // queues a knockdown away from 'from' (game units) with the engine's

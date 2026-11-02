@@ -65,9 +65,9 @@ namespace redux::active_ragdoll {
         static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4;
         // ROCK NativeInteraction Update: game frame thread, outside the physics step.
         void update(Services&,const ni::Frame&);
-        // Releases every owned actor. Native removal runs only while the actor's
-        // world is still live (Update and the disable path).
-        void clear(bool worldLive);
+        // Releases every owned actor, logging why. Native removal runs only
+        // while the actor's world is still live (Update and the disable path).
+        void clear(bool worldLive,const char* why);
         // ROCK's Retire: also sent for interrupted frames (Pip-Boy and other
         // menus) while the world lives on. Redux's ragdolls are then removed,
         // never left in the world undriven; a lost world is only forgotten.
@@ -84,14 +84,18 @@ namespace redux::active_ragdoll {
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
-        std::array<Cooldown,kActorCapacity> _cooldowns{};
+        // Refused actors and far special idles: a reach of 50 m sees many.
+        std::array<Cooldown,32> _cooldowns{};
         std::uintptr_t _world{};
         float _discovery{},_logInterval{},_scanReport{};
         // Why discovery passed over actors since the last report (game thread).
-        struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
-        void acquire(const ni::Frame&,RE::Actor*,RE::ActorHandle);
+        struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
+        // FarIdle: a special idle or seated actor beyond the near reach, passed
+        // over quietly; the scan tries the next actor.
+        enum class Acquired {Added,Refused,FarIdle};
+        Acquired acquire(const ni::Frame&,RE::Actor*,RE::ActorHandle,float distance2);
         void release(Owned&,bool removeNative,const char* reason);
         void discover(const ni::Frame&);
-        void block(std::uint32_t form);
+        void block(std::uint32_t form,float seconds);
     };
 }
