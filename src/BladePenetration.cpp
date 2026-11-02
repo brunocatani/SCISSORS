@@ -1,4 +1,5 @@
 #include "BladePenetration.h"
+#include "PhysicalMeleePolicy.h"
 #include "Telemetry.h"
 #include <RE/Bethesda/Actor.h>
 #include <RPS/Runtime/Shape.h>
@@ -21,6 +22,9 @@ namespace redux {
         // blade's requested line each physics step, at most this fast: the
         // limb follows the hand with weight instead of snapping to it.
         constexpr float kDragGain=0.35f,kDragMaxSpeedHavok=3.0f;
+        // A pressed-in entry still breaks the skin: at least a fifth of the
+        // weapon's damage (the deep hit that follows deals the rest).
+        constexpr float kEntryMinimumDamageScale=0.2f;
         havok::physics::Vector4 havokPoint(const RE::NiPoint3& game,float scale){return {game.x*scale,game.y*scale,game.z*scale,0};}
     }
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
@@ -85,7 +89,7 @@ namespace redux {
                 telemetry::write(_frameIndex,p);
             }
         }
-        _depth=_reached=_friction=0;_deep=_skewered=_drag=false;
+        _depth=_reached=_friction=0;_deep=_skewered=_drag=_entryPending=false;
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
@@ -204,6 +208,7 @@ namespace redux {
             if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return;}
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
             _deep=_skewered=_drag=false;_entryWeaponLocal=math::worldPointToLocal(physical,point);
+            _entryPending=true;_entrySpeed=entry.speedMeters;
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);
             const std::string_view bone=owner&&owner->name.c_str()?owner->name.c_str():"";
             _part=blade::part(bone);
@@ -247,16 +252,20 @@ namespace redux {
         if(_drag){_dragTarget=math::localPointToWorld(requested,_entryWeaponLocal);_dragAxis=axis;}
         const float speed=timed?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
         const auto penetration=blade::penetration(_part);
-        const auto event=[&](float scale,const char* kind,bool skewer) {
-            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},scale,reached,skewer,true};
+        const auto event=[&](float scale,const char* kind,native_melee::Phase phase) {
+            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},scale,reached,phase,true};
             spdlog::info("BLADE {}: slot={} target={} depth={:.1f}gu speed={:.2f}m/s damageScale={:.2f}",kind,_slot,_contact.target.body,reached,speed/perMeter,scale);
         };
-        if(axial&&!_deep&&reached>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
-            _deep=true;event(penetration.deepDamageScale,"deep",false);
+        // A slow or pressed-in entry strikes as it went in (PhysicalMelee
+        // skips it when the stroke's own contact already struck him).
+        if(axial&&_entryPending) {
+            _entryPending=false;event((std::max)(physical_melee::damageScale(_entrySpeed),kEntryMinimumDamageScale),"entry",native_melee::Phase::Entry);
+        } else if(axial&&!_deep&&reached>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
+            _deep=true;event(penetration.deepDamageScale,"deep",native_melee::Phase::Deep);
         } else if(axial&&_deep&&!_skewered&&reached>=blade::kSkewerDepthMeters*perMeter&&
             !_shapes.contains(api.havok,targetBody,math::localPointToWorld(actual.weaponWorld,_blade.tipLocal))) {
             // Blade & Sorcery's skewer: the tip has left the body on the far side.
-            _skewered=true;event(penetration.skewerDamageScale,"skewer",true);
+            _skewered=true;event(penetration.skewerDamageScale,"skewer",native_melee::Phase::Skewer);
         }
         _reached=reached;
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);

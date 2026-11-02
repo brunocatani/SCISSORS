@@ -1,5 +1,6 @@
 #pragma once
 #include "BladePolicy.h"
+#include "NativeMeleeBridge.h"
 #include "ShapeView.h"
 #include <atomic>
 
@@ -16,12 +17,13 @@ namespace redux {
         // A pierce damage event: the struck body, the entry point on it, the
         // blade axis into it, the tip velocity (game units per second), the
         // native hit scale, the tip's depth past the entry (game units) and
-        // whether it is the skewer (the tip out through the far side).
+        // which event it is (entry, deep or skewer).
         struct Insertion {
             ni::BodyIdentity target{};
             RE::NiPoint3 point{},axis{},velocity{};
             float damageScale{},depth{};
-            bool skewer{},valid{};
+            native_melee::Phase phase{};
+            bool valid{};
         };
     private:
         struct Contact {
@@ -53,6 +55,10 @@ namespace redux {
         havok::OwnedBody _anchor;
         havok::physics::OwnedConstraint _slider;
         bool _pair{},_unavailable{},_deep{},_skewered{};
+        // The entry is reported once, on the frame after it, as a strike
+        // when no stroke struck him (a slow or pressed-in stab).
+        bool _entryPending{};
+        float _entrySpeed{};
         blade::Part _part{};
         blade::Resistance _resistance{};
         RE::NiTransform _entry{},_lastTarget{};
@@ -75,7 +81,7 @@ namespace redux {
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
-        // Reports at most one damage event per frame: deep, then skewer.
+        // Reports at most one damage event per frame: entry, deep, then skewer.
         void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&,Insertion&);
         bool step(Services&,const ni::Frame&);
         void contact(Services&,const ni::Contact&);

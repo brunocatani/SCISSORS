@@ -12,9 +12,10 @@ namespace redux::native_melee {
     // any other non-melee weapon) struck with its whole body as a bash.
     enum class Owner { Native, Blade, Body, Bash };
     Owner classify(std::uint32_t weaponForm); // Game thread.
-    // A stroke's contact, or a blade already inside driven past the part's
-    // deep depth or out through its far side (BladePenetration).
-    enum class Phase : std::uint8_t { Contact, Deep, Skewer };
+    // A stroke's contact; a blade already inside driven past the part's deep
+    // depth or out through its far side, or a blade that entered without a
+    // stroke (BladePenetration); a blade's edge drawn along the skin.
+    enum class Phase : std::uint8_t { Contact, Deep, Skewer, Entry, Draw };
     struct Strike {
         RE::Actor* target{}; // Borrowed for this synchronous call only.
         RE::NiAVObject* node{};

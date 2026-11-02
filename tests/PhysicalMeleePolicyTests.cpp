@@ -23,8 +23,11 @@ int main() {
     assert(episodes.visit(100,1000,true));
     assert(!episodes.visit(100,1010,true)); // Same contact, another limb or manifold.
     assert(episodes.visit(200,1010,true)); // A distinct actor actually contacted.
+    assert(!episodes.claim(200,1020)); // A contact whose stroke struck takes no later judgement.
     assert(!episodes.visit(300,2000,false));assert(!episodes.visit(300,2000+kImpactWindowMs+50,true)); // Touched, then pushed harder.
     assert(episodes.visit(100,1010+kSeparationMs+1,true)); // Separation, then a new contact.
+    assert(episodes.claim(300,2000+kImpactWindowMs+60)); // The touch then drawn along him, or the blade entering: once.
+    assert(!episodes.claim(300,2000+kImpactWindowMs+70));assert(!episodes.visit(300,2000+kImpactWindowMs+80,true));
     episodes.clear();assert(!episodes.visit(100,5000,false));
     assert(episodes.visit(100,5010,true)); // A slow first point inside the window must not consume a real stroke.
     assert(suppressesNative(true,true,true,false));

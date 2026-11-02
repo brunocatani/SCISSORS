@@ -33,6 +33,24 @@ namespace redux::blood {
         constexpr std::uintptr_t kHitSite=0xE54376,kHandler=0xDF56F0;    // actor hit processing -> vanilla blood handler
         using Handler=void(*)(RE::Actor*,float,RE::HitData*);
         Handler handler{};
+        // The handler's skinned decal (raw disassembly, 2 Nov 2026): CALL
+        // 1403A1CE0 at 140DF5F94 with RCX = actor +0xB8, RDX = the record on its
+        // stack (+0x220), R8B = aggressor is the player; RAX is not read after
+        // it, and the handler releases the record's +0x68 reference itself.
+        // Redux's own strikes skip it: their wound is Redux's, and the knife's
+        // DecalBloodBladeHit (a splat with a hole and a long drip, on a random
+        // roll) read as a second wound.
+        constexpr std::uintptr_t kSkinnedDecalSite=0xDF5F94,kSkinnedDecal=0x3A1CE0;
+        using SkinnedDecal=void*(*)(void*,void*,bool);
+        SkinnedDecal skinnedDecal{};
+        thread_local bool ownStrike{};
+        void* vanillaSkinnedDecal(void* loaded,void* record,bool player) noexcept {
+            return ownStrike?nullptr:skinnedDecal(loaded,record,player);
+        }
+        // A strike that opens the skin where it lands (not a blade already inside).
+        bool opens(native_melee::Phase phase) {
+            return phase==native_melee::Phase::Contact||phase==native_melee::Phase::Entry||phase==native_melee::Phase::Draw;
+        }
         bool installed{};
         std::atomic<bool> enabled{};
         constexpr float kGamePerMeter=69.99f;
@@ -589,12 +607,13 @@ namespace redux::blood {
         // Cuts and rakes wait for their swing's path (PhysicalMelee) to be laid
         // from where the swing met him to where it left; a later strike in the
         // same swing adds no second cut. Hit threads add, the game thread
-        // places; kSwingWaitMs covers the swing's longest life and its close.
+        // places; kSwingWaitMs covers the longest swing (a slow draw cut's
+        // 1.5 s) and its close.
         struct Waiting {Hit hit{};std::uint64_t due{};bool used{};};
         std::mutex swingLock;
         std::array<Waiting,8> waiting{};
         std::array<SwingPath,8> paths{};std::size_t pathCount{};
-        constexpr std::uint64_t kSwingWaitMs=1000;
+        constexpr std::uint64_t kSwingWaitMs=2000;
         // True when the hit's wound waits for its swing (or is a later strike of it).
         bool defer(const Hit& hit) {
             if(!hit.swing||hit.plan.lay!=Lay::Motion)return false;
@@ -621,20 +640,30 @@ namespace redux::blood {
         }
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
+            const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
+            native_melee::Submitted submitted{};
+            const native_melee::Submitted* strike{};
+            bool bloodlessTarget{};
+            try {
+                if(ours) {
+                    bloodlessTarget=bloodlessBody(*target);
+                    if(native_melee::submitted(target->GetFormID(),copy(data->impactData.location),submitted))strike=&submitted;
+                }
+            }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
             LARGE_INTEGER start{},middle{},end{};QueryPerformanceCounter(&start);
+            // Robots and synths keep the handler's own oil and sparks.
+            ownStrike=strike&&!bloodlessTarget;
             handler(target,damage,data);
+            ownStrike=false;
             QueryPerformanceCounter(&middle);vanillaTicks.fetch_add(middle.QuadPart-start.QuadPart,std::memory_order_relaxed);
             if(!ours)return;
             try {
                 hits.fetch_add(1,std::memory_order_relaxed);
-                if(bloodlessBody(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
+                if(bloodlessTarget){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
                 static thread_local Random random{0x6C8E9CF5u};
                 Hit hit{};
-                const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
                 hit.point=copy(data->impactData.location);hit.velocity=copy(data->impactData.velocity);
                 Vec normal=copy(data->impactData.normal);
-                native_melee::Submitted submitted{};
-                const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
                 if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;}
                 const auto aggressor=data->aggressor.get();
                 if(aggressor)hit.range=length(sub(hit.point,aggressor->GetPosition()));
@@ -650,11 +679,11 @@ namespace redux::blood {
                 hit.cause=cause(*data,strike);hit.target=target->GetFormID();
                 hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
-                if(hit.phase==native_melee::Phase::Contact)onSkin(*target,hit);
+                if(opens(hit.phase))onSkin(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
-                if(hit.phase==native_melee::Phase::Contact&&!hit.plan.valid)return; // no wound and no blood
+                if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
                 wound(*target,hit);
-                if(hit.phase==native_melee::Phase::Skewer||(hit.phase==native_melee::Phase::Contact&&hit.plan.spray!=Spray::Burn)) {
+                if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.plan.spray!=Spray::Burn)) {
                     if(hit.phase==native_melee::Phase::Skewer)hit.plan.spray=Spray::Stab;
                     std::scoped_lock lock(queueLock);
                     if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
@@ -886,12 +915,20 @@ namespace redux::blood {
         if(std::memcmp(reinterpret_cast<void*>(base+kHandler),"\x48\x8b\xc4\x4c\x89\x40\x18\x55",8)!=0) {
             spdlog::error("Blood handler preflight failed; blood effects disabled");return false;
         }
-        handler=reinterpret_cast<Handler>(base+kHandler);
+        {
+            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+kSkinnedDecalSite),5);
+            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
+            if(bytes[0]!=0xE8||base+kSkinnedDecalSite+5+offset!=base+kSkinnedDecal) {
+                spdlog::error("Blood skinned decal call-site mismatch at RVA {:X}; blood effects disabled",kSkinnedDecalSite);return false;
+            }
+        }
+        handler=reinterpret_cast<Handler>(base+kHandler);skinnedDecal=reinterpret_cast<SkinnedDecal>(base+kSkinnedDecal);
         try {
+            F4SE::GetTrampoline().write_call<5>(base+kSkinnedDecalSite,reinterpret_cast<std::uintptr_t>(&vanillaSkinnedDecal));
             F4SE::GetTrampoline().write_call<5>(base+kHitSite,reinterpret_cast<std::uintptr_t>(&hook));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
         }catch(...) {spdlog::error("Blood hook installation failed; blood effects disabled");return false;}
-        installed=true;spdlog::info("Blood hook ready: hit handler verified");return true;
+        installed=true;spdlog::info("Blood hook ready: hit handler and its skinned decal call verified");return true;
     }
     void swingPath(const SwingPath& path) noexcept {
         std::scoped_lock lock(swingLock);

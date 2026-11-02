@@ -74,25 +74,51 @@ namespace redux::physical_melee {
     // Blade & Sorcery's bad-angle blunt fallback (badAngleDamage): a blade
     // landing flat or moving backwards along itself is a weak blunt hit.
     inline constexpr float kFlatDamageScale=0.25f;
+    // A draw cut (a blade's edge laid on the skin and drawn along it, at any
+    // speed): the edge faces him (|edge axis . contact normal| at least
+    // kEdgeFacing) while the blade slides along his surface at least
+    // kMinimumDrawSpeedMeters, for kDrawLengthGame of slide (about 4 cm) in
+    // one contact, gaps under kDrawGapMs; each contact step counts at most
+    // kDrawStepMs. It strikes once, for half to full damage by slide speed.
+    inline constexpr float kEdgeFacing=0.6f;
+    inline constexpr float kMinimumDrawSpeedMeters=0.15f;
+    inline constexpr float kDrawLengthGame=3.0f;
+    inline constexpr std::uint64_t kDrawGapMs=120,kDrawStepMs=50;
+    inline float drawDamageScale(float slideSpeedMeters) {
+        const float scale=0.5f+(std::isfinite(slideSpeedMeters)?slideSpeedMeters:0.0f);
+        return scale<0.5f?0.5f:scale>1.0f?1.0f:scale;
+    }
     // One judgement per contact with an actor (any limb), by contact time:
     // a qualified contact within kImpactWindowMs of the contact's start
     // strikes once; the contact ends after kSeparationMs without one.
     class ContactEpisodes {
         struct Slot {std::uint32_t actor{};std::uint64_t first{},last{};bool hit{};};
         std::array<Slot,16> _slots{};
-    public:
-        void clear(){_slots={};}
-        bool visit(std::uint32_t actor,std::uint64_t timeMs,bool qualified) {
-            if(!actor||!timeMs)return false;
+        Slot* find(std::uint32_t actor,std::uint64_t timeMs) {
             Slot* slot=nullptr;
             for(auto& value:_slots) {
                 if(value.actor&&timeMs>=value.last&&timeMs-value.last>kSeparationMs)value={};
                 if(value.actor==actor)slot=&value;
             }
             if(!slot)for(auto& value:_slots)if(!value.actor){slot=&value;value={actor,timeMs,timeMs,false};break;}
-            if(!slot)return false;
-            if(timeMs>slot->last)slot->last=timeMs;
-            if(!qualified||slot->hit||timeMs<slot->first||timeMs-slot->first>kImpactWindowMs)return false;
+            if(slot&&timeMs>slot->last)slot->last=timeMs;
+            return slot;
+        }
+    public:
+        void clear(){_slots={};}
+        bool visit(std::uint32_t actor,std::uint64_t timeMs,bool qualified) {
+            if(!actor||!timeMs)return false;
+            Slot* slot=find(actor,timeMs);
+            if(!slot||!qualified||slot->hit||timeMs<slot->first||timeMs-slot->first>kImpactWindowMs)return false;
+            slot->hit=true;return true;
+        }
+        // A judgement later in the contact (a blade's draw cut, or a blade
+        // that entered him without a stroke): once per contact, and never
+        // after its stroke already struck.
+        bool claim(std::uint32_t actor,std::uint64_t timeMs) {
+            if(!actor||!timeMs)return false;
+            Slot* slot=find(actor,timeMs);
+            if(!slot||slot->hit)return false;
             slot->hit=true;return true;
         }
     };

@@ -59,6 +59,16 @@ namespace redux {
             RE::NiPoint3 start{},end{},normal{};
             std::uint64_t opened{},last{};
             bool open{};
+            bool drawn{}; // A draw cut's: its end follows the edge's slide, not the contact point.
+        };
+        // A blade's edge laid on one actor and drawn along him (PhysicalMeleePolicy
+        // draw cut): where it first lay and how far and which way it has slid
+        // since, in his root's frame, and its latest slide speed (m/s).
+        struct Draw {
+            std::uint32_t form{};
+            std::uint64_t last{};
+            float slid{},speed{};
+            RE::NiPoint3 start{},travel{};
         };
         struct HitMarker {
             Pending contact{}; // Actor handle and identities only; no retained scene pointers.
@@ -76,6 +86,7 @@ namespace redux {
         std::size_t _nextHitMarker{};
         physical_melee::ContactEpisodes _episodes;
         Swing _swing{};
+        Draw _draw{};
         bool _armed{},_previousValid{};
         std::uintptr_t _world{};
         std::uint64_t _generation{}; // Weapon generation; 0 for hands.
