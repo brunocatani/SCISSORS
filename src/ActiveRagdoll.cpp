@@ -329,7 +329,7 @@ namespace redux::active_ragdoll {
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> planSequence{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> planActive{};
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> poseSkeleton{};
-        std::atomic<std::uint64_t> steeredMoves{},poseSteps{},poseRejected{},refusedAttacks{};
+        std::atomic<std::uint64_t> steeredMoves{},poseSteps{},poseRejected{},refusedAttacks{},passedAttacks{};
         bool steeringReady{},attackRowsReady{};
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
@@ -770,6 +770,8 @@ namespace redux::active_ragdoll {
         // Every actor action, any thread: a steered owner's attack starts are
         // refused (compares pointers only, then reads the action data the
         // engine passed); everything else goes to the engine's processor.
+        // Owners' attack starts that pass are counted too, so the log shows
+        // whether an owner's attacks reach the processor at all.
         using ProcessAction=bool(*)(void*,void*);
         ProcessAction processAction{};
         bool performAction(void* processor,void* data) noexcept {
@@ -777,9 +779,12 @@ namespace redux::active_ragdoll {
             const auto source=address?read<std::uintptr_t>(address+kActionSource):0;
             for(std::size_t i=0;source&&i<ownedActors.size();++i) {
                 if(ownedActors[i].load(std::memory_order_acquire)!=source)continue;
-                if(!steered[i].load(std::memory_order_acquire))break;
                 const auto action=read<std::uintptr_t>(address+kActionForm);
-                for(const auto& attack:attackActions)if(action&&attack.load(std::memory_order_relaxed)==action){refusedAttacks.fetch_add(1,std::memory_order_relaxed);return false;}
+                bool attack=false;
+                for(const auto& start:attackActions)attack|=action&&start.load(std::memory_order_relaxed)==action;
+                if(!attack)break;
+                if(steered[i].load(std::memory_order_acquire)){refusedAttacks.fetch_add(1,std::memory_order_relaxed);return false;}
+                passedAttacks.fetch_add(1,std::memory_order_relaxed);
                 break;
             }
             return processAction(processor,data);
@@ -1374,8 +1379,10 @@ namespace redux::active_ragdoll {
             const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
             if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
             const auto moves=steeredMoves.exchange(0,std::memory_order_relaxed),posed=poseSteps.exchange(0,std::memory_order_relaxed),
-                rejected=poseRejected.exchange(0,std::memory_order_relaxed),attacks=refusedAttacks.exchange(0,std::memory_order_relaxed);
-            if(moves||posed||rejected||attacks)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={}",moves,posed,rejected,attacks);
+                rejected=poseRejected.exchange(0,std::memory_order_relaxed),attacks=refusedAttacks.exchange(0,std::memory_order_relaxed),
+                passed=passedAttacks.exchange(0,std::memory_order_relaxed);
+            if(moves||posed||rejected||attacks||passed)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={} attacksPassed={}",
+                moves,posed,rejected,attacks,passed);
             _logInterval=1.0f;
         }
     }
