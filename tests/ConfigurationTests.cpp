@@ -42,9 +42,10 @@ int main(int argc,char** argv) {
     const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
     assert(redux::configuration().initialize(directory/"provider",false));
     assert(api->setValue(config::Setting::PhysicalMelee,1,nullptr,0)==config::Status::Ok);
-    // Blood and the held-NPC Action Points cost default on, so they are set in
-    // every snapshot below unless a file turns them off.
-    constexpr std::uint32_t kDefaultsOn=config::bit(config::Setting::Blood)|config::bit(config::Setting::HeldNpcActionPoints);
+    // Blood, the held-NPC Action Points cost and ragdoll shot impacts default
+    // on, so they are set in every snapshot below unless a file turns them off.
+    constexpr std::uint32_t kDefaultsOn=config::bit(config::Setting::Blood)|config::bit(config::Setting::HeldNpcActionPoints)|
+        config::bit(config::Setting::ShotImpacts);
     config::Snapshot view;
     assert(api->snapshot(&view)==config::Status::Ok&&view.values==(65|kDefaultsOn));
     assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);

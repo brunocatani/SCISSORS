@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "ActorHits.h"
 #include "BloodArtCatalogue.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
@@ -27,12 +28,8 @@ namespace redux::blood {
     namespace {
         namespace collision=rock::api::collision;
         using Vec=RE::NiPoint3;
-        // FO4VR 1.2.72 raw disassembly, checked 29 Oct 2026.
-        // The vanilla handler keeps its own skinned and spray decals; Redux's
-        // wounds and spatter are placed on top of them.
-        constexpr std::uintptr_t kHitSite=0xE54376,kHandler=0xDF56F0;    // actor hit processing -> vanilla blood handler
-        using Handler=void(*)(RE::Actor*,float,RE::HitData*);
-        Handler handler{};
+        // The vanilla handler (run first by actor_hits) keeps its own skinned
+        // and spray decals; Redux's wounds and spatter are placed on top of them.
         // A strike that opens the skin where it lands (not a blade already inside).
         bool opens(native_melee::Phase phase) {
             return phase==native_melee::Phase::Contact||phase==native_melee::Phase::Entry||phase==native_melee::Phase::Draw;
@@ -619,12 +616,11 @@ namespace redux::blood {
         bool bloodlessBody(RE::Actor& target) {
             return raceHas(target.GetVisualsRace(),{Keyword::Robot,Keyword::Synth,Keyword::Turret,Keyword::LibertyPrime});
         }
-        void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
-            const bool ours=enabled.load(std::memory_order_acquire)&&target&&data&&target!=RE::PlayerCharacter::GetSingleton();
-            LARGE_INTEGER start{},middle{},end{};QueryPerformanceCounter(&start);
-            handler(target,damage,data);
-            QueryPerformanceCounter(&middle);vanillaTicks.fetch_add(middle.QuadPart-start.QuadPart,std::memory_order_relaxed);
-            if(!ours)return;
+        // Hit thread, after the vanilla handler ran.
+        void received(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
+            vanillaTicks.fetch_add(static_cast<std::uint64_t>(vanillaHandlerTicks),std::memory_order_relaxed);
+            if(!enabled.load(std::memory_order_acquire)||!target||!data||target==RE::PlayerCharacter::GetSingleton())return;
+            LARGE_INTEGER middle{},end{};QueryPerformanceCounter(&middle);
             try {
                 hits.fetch_add(1,std::memory_order_relaxed);
                 if(bloodlessBody(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
@@ -877,21 +873,11 @@ namespace redux::blood {
     }
     bool install() {
         if(installed)return true;
-        const auto base=REL::Module::get().base();
-        {
-            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+kHitSite),5);
-            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-            if(bytes[0]!=0xE8||base+kHitSite+5+offset!=base+kHandler){spdlog::error("Blood call-site mismatch at RVA {:X}; blood effects disabled",kHitSite);return false;}
-        }
-        if(std::memcmp(reinterpret_cast<void*>(base+kHandler),"\x48\x8b\xc4\x4c\x89\x40\x18\x55",8)!=0) {
-            spdlog::error("Blood handler preflight failed; blood effects disabled");return false;
-        }
-        handler=reinterpret_cast<Handler>(base+kHandler);
-        try {
-            F4SE::GetTrampoline().write_call<5>(base+kHitSite,reinterpret_cast<std::uintptr_t>(&hook));
-            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
-        }catch(...) {spdlog::error("Blood hook installation failed; blood effects disabled");return false;}
-        installed=true;spdlog::info("Blood hook ready: hit handler verified");return true;
+        if(!actor_hits::installed()){spdlog::error("Blood effects disabled: the actor hit hook is unavailable");return false;}
+        installed=true;spdlog::info("Blood ready on the actor hit hook");return true;
+    }
+    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
+        received(target,data,vanillaHandlerTicks);
     }
     void swingPath(const SwingPath& path) noexcept {
         std::scoped_lock lock(swingLock);

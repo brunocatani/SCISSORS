@@ -10,7 +10,9 @@
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
+#include "ActorHits.h"
 #include "ActiveRagdoll.h"
+#include "RagdollImpacts.h"
 #include "HeldActors.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
@@ -26,6 +28,7 @@ namespace redux {
         Services _services;
         NpcCollision _npcs;
         active_ragdoll::Runtime _ragdoll;
+        ragdoll_impacts::Runtime _impacts;
         held_actors::Runtime _held;
         std::array<BladePenetration,kWeaponSlots> _blades{BladePenetration{0},BladePenetration{1}};
         using Striker=PhysicalMelee::Striker;
@@ -56,6 +59,7 @@ namespace redux {
             telemetry::sync(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
+            ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
             blood::update(_services,frame);
@@ -75,7 +79,9 @@ namespace redux {
                     app._services.havok.bind(frame->world,frame->bhkWorld,frame->gameToHavok,frame->havokToGame);
                     // Before NPC collision: limbs added to the world gain native
                     // presence and their supplements retire in the same update.
-                    {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);app._held.update(app._services,*frame);}
+                    // Impacts after the ragdoll update: it has just validated every owned actor.
+                    {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);app._impacts.update(app._services,*frame);
+                        app._held.update(app._services,*frame);}
                     {const profile::Scope scope{profile::Section::NpcUpdate};app._npcs.update(app._services,*frame);}
                     const profile::Scope scope{profile::Section::FistUpdate};
                     for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
@@ -95,6 +101,7 @@ namespace redux {
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
                     if(frame)app._ragdoll.retire(*frame);else app._ragdoll.clear(false);
+                    app._impacts.clear();
                     app._held.clear();
                     app._services.havok.retireWorld();
                 },true);
@@ -189,7 +196,7 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();
+                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
                 _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
@@ -232,8 +239,10 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         // release the first while its hooks still jump through it.
         F4SE::AllocTrampoline(512);
         if(!redux::native_melee::install())return false;
-        // Blood is optional: a failed preflight leaves vanilla blood in place.
-        if(redux::decals::install())(void)redux::blood::install();
+        // Optional: blood and ragdoll shot impacts take hits through this one
+        // call; a failed preflight leaves vanilla blood and no shot impacts.
+        const bool hits=redux::actor_hits::install();
+        if(hits&&redux::decals::install())(void)redux::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)redux::test_targets::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.

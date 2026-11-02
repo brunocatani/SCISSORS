@@ -9,7 +9,8 @@ namespace redux {
         }
         if(snapshot.revision==configurationRevision)return;
         settings=Settings::fromBits(snapshot.values);configurationRevision=snapshot.revision;
-        spdlog::info("Redux settings applied: collisions={} penetration={} visualizer={} native={} supplemental={} labels={} physicalMelee={} telemetry={} blood={} invincibleNpcs={} passiveNpcs={}",
-            settings.collision,settings.penetration,settings.master,settings.nativeShapes,settings.copies,settings.labels,settings.physicalMelee,settings.telemetry,settings.blood,settings.invincibleNpcs,settings.passiveNpcs);
+        spdlog::info("Redux settings applied: collisions={} penetration={} visualizer={} native={} supplemental={} labels={} physicalMelee={} telemetry={} blood={} invincibleNpcs={} passiveNpcs={} activeRagdoll={} shotImpacts={}",
+            settings.collision,settings.penetration,settings.master,settings.nativeShapes,settings.copies,settings.labels,settings.physicalMelee,settings.telemetry,settings.blood,settings.invincibleNpcs,settings.passiveNpcs,
+            settings.activeRagdoll,settings.shotImpacts);
     }
 }

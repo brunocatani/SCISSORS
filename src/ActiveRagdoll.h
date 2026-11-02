@@ -2,6 +2,7 @@
 #include "Services.h"
 #include <RE/Bethesda/BSPointerHandle.h>
 #include <array>
+#include <cstdint>
 
 // Active ragdoll for human NPCs (PLANCK's method on FO4VR's Havok Behavior
 // driver). Redux adds the actor's own ragdoll to the world through the graph
@@ -17,6 +18,25 @@ namespace redux::active_ragdoll {
     // Any thread: the actor's ragdoll is in the world, driven by Redux.
     // Compares the address only.
     bool owns(const void* actor) noexcept;
+
+    // Impacts (RagdollImpacts), Update thread after Runtime::update. The
+    // driver keys its per-bone controls by the bones of the ragdoll skeleton
+    // (hkaSkeleton), which differs from the animation skeleton.
+    inline constexpr std::uint32_t kMaxRagdollBones=32;
+    struct RagdollSkeleton {
+        std::size_t owner{};
+        std::uint32_t count{};
+        std::array<std::int16_t,kMaxRagdollBones> parents{}; // -1 for the root; parents precede children
+        std::array<const char*,kMaxRagdollBones> names{};    // into the skeleton: valid only during this update
+    };
+    // False unless the actor is owned and its first graph's ragdoll skeleton
+    // passes every plausibility check.
+    bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept;
+    // The bone of the owner's first graph gives way by strength (0..1) and
+    // recovers within kLooseRecoverMs; whichever of this and what is left of
+    // an earlier loosening is stronger wins. count is the skeleton's.
+    inline constexpr std::uint32_t kLooseRecoverMs=450;
+    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept;
 
     class Runtime {
     public:

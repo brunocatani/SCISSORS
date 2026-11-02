@@ -4,17 +4,22 @@
 #include <ROCK/Core.h>
 #include <cstdint>
 
+namespace RE { class Actor; class HitData; }
+
 // Wounds and blood spatter for every hit on an NPC, in place of the vanilla
 // blood decals (Docs/SCISSORS_Redux/docs/BloodAndWounds.md).
 //
-// Thread model: the native hit handler runs on the thread that processes the
-// hit. There Redux lets the vanilla handler play its mist and sound with its
-// two decal placements suppressed (thread-local flag), places the wound
-// decal in that same context, and copies the hit into a locked queue. The
-// game thread (ROCK frame callback) spawns droplets, casts their arcs through
-// ROCK's world raycast within its per-frame budget and places the stains.
+// Thread model: actor_hits calls onHit on the thread that processes the hit,
+// after the vanilla handler placed its own decals, mist and sound. There Redux
+// places the wound decal in the same context and copies the hit into a locked
+// queue. The game thread (ROCK frame callback) spawns droplets, casts their
+// arcs through ROCK's world raycast within its per-frame budget and places
+// the stains.
 namespace redux::blood {
-    bool install(); // load time, after decals::install
+    bool install(); // load time, after actor_hits::install and decals::install
+    // Hit thread: one hit on an actor, after the vanilla handler, which took
+    // vanillaHandlerTicks (QueryPerformanceCounter) for the profile report.
+    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept;
     // Game data ready: binds the wound texture sets of SCISSORS_Redux.esp.
     void bindArt() noexcept;
     void enable(bool value) noexcept;

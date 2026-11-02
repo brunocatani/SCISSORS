@@ -25,6 +25,7 @@ namespace scissors::configuration {
         Profile = 11,
         HeldNpcActionPoints = 12,
         PassiveNpcs = 13,
+        ShotImpacts = 14,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -64,6 +65,8 @@ namespace scissors::configuration {
             "Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live."},
         Metadata{Setting::PassiveNpcs, Group::Developer, "bDebugPassiveNpcs", false,
             "Testing on NPCs: no NPC notices you, starts a fight or attacks, even when you hit them. Turns the game's AI detection and combat AI off (the console's tdetect and tcai) and stops any combat that still starts. They keep walking and doing their routines. Off turns detection and combat AI back on. Applies live."},
+        Metadata{Setting::ShotImpacts, Group::Developer, "bActiveRagdollShotImpacts", true,
+            "With bActiveRagdoll: a shot that hits an NPC whose ragdoll is active pushes the limb it struck along the shot, as hard as the hit's damage; that limb and its neighbours give way and recover within half a second. Damage, staggers and knockdowns stay as in the game. Off leaves shots without a push. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

@@ -75,6 +75,17 @@ namespace redux::active_ragdoll {
         constexpr std::uintptr_t kResetDrivers=0xEDECE0,kResetDriversFunctor=0x8119C0; // functor call at +0x8F as for the others
         constexpr std::uintptr_t kNativeResetCalls[]{0xEC943D,0xEDEDE9,0xFF1BB8};
         constexpr std::uintptr_t kGraphDriver=0x208,kGraphWorld=0x3B8,kDriverInterface=0x70,kDriverRemoveWhenIdle=0x1C;
+        // The driver's ragdoll interface is an hkbnpRagdollInterface (vtable
+        // 0x142E04498 by RTTI). Its slot +0x50 (0x1417B76D0: MOV RAX,[RCX+0x18];
+        // MOV RAX,[RAX+0x40]; RET) returns the ragdoll skeleton (hkaSkeleton):
+        // driveToPose (call at 0x14177E94A) and the pose extraction 0x141781370
+        // (0x1417813AA) size their per-bone arrays by its bone count (+0x30),
+        // and driveToPose passes its parents (+0x18) to the local-to-model pose
+        // routine 0x141909890 (int16, -1 = root). driveToPose copies one palette
+        // index per ragdoll bone from the rigid and powered tracks (0x14177EC30,
+        // 0x14177EB90), so palette entry i controls ragdoll bone i.
+        constexpr std::uintptr_t kRagdollInterfaceVtable=0x2E04498,kSkeletonGetterSlot=0x50,kSkeletonGetter=0x17B76D0;
+        constexpr std::uintptr_t kInterfaceRagdoll=0x18,kRagdollSkeleton=0x40;
         // Manager graph array (engine iterators above): flags +0x40 (bit 31 =
         // inline storage at +0x48, else a pointer there), count +0x50.
         constexpr std::uintptr_t kManagerGraphFlags=0x40,kManagerGraphStorage=0x48,kManagerGraphCount=0x50;
@@ -148,7 +159,7 @@ namespace redux::active_ragdoll {
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> handBackSite{};
         std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
         std::atomic<std::uint32_t> driveThread{};
-        bool installed{};
+        bool installed{},skeletonReady{};
 
         using DriveToPose=void(*)(void*,float,void*,void*);
         using PostPhysics=void(*)(void*,void*,float,void*);
@@ -228,6 +239,94 @@ namespace redux::active_ragdoll {
             reinterpret_cast<PoweredControl*>(data(master,powered))->maxForce=0.0f;
             return Applied::Forced;
         }
+        // Impacts: a struck ragdoll bone of an owner's first graph gives way and
+        // recovers (RagdollImpacts publishes, the drive applies). Per owner and
+        // bone: the strength (float bits, low half) and the millisecond tick it
+        // was set (high half). looseCount is the bone count of the skeleton the
+        // entries index (0: none set); the drive loosens only a rigid track
+        // whose palette holds exactly that many bones.
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*kMaxRagdollBones> loose{};
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> looseCount{};
+        std::atomic<std::uint64_t> loosenedSteps{},looseMismatches{};
+        // At full strength a bone keeps this share of its keyframe hierarchy,
+        // velocity and position gains, so an impulse carries the limb instead
+        // of being matched back to the animation within a few steps.
+        constexpr float kLooseGainScale=0.05f;
+        std::uint32_t tick() noexcept {return static_cast<std::uint32_t>(GetTickCount64());}
+        std::uint64_t packLoose(float strength,std::uint32_t at) {std::uint32_t bits{};std::memcpy(&bits,&strength,4);return std::uint64_t{bits}|(std::uint64_t{at}<<32);}
+        // Strength left now: held at first, then eased back to none (smoothstep).
+        float looseWeight(std::uint64_t packed,std::uint32_t now) noexcept {
+            if(!packed)return 0.0f;
+            float strength{};const auto bits=static_cast<std::uint32_t>(packed);std::memcpy(&strength,&bits,4);
+            const auto elapsed=now-static_cast<std::uint32_t>(packed>>32);
+            if(elapsed>=kLooseRecoverMs||!(strength>0.0f))return 0.0f;
+            const float t=static_cast<float>(elapsed)/static_cast<float>(kLooseRecoverMs);
+            return strength*(1.0f-t*t*(3.0f-2.0f*t));
+        }
+        void clearLoose(std::size_t owner) noexcept {
+            looseCount[owner].store(0,std::memory_order_release);
+            for(std::uint32_t b=0;b<kMaxRagdollBones;++b)loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
+        }
+        // What the drive changed in a rigid track to loosen bones, per driver
+        // slot. Only that driver's driveToPose touches it; the engine itself
+        // writes the driver unsynchronized there, so it runs one at a time per
+        // driver. A track the graph has not regenerated since still holds these
+        // entries and is put back before every drive, so loosening never
+        // compounds and leaves nothing behind when it ends.
+        struct Loosened {
+            std::uintptr_t driver{};TrackMaster* master{};
+            std::int16_t base{},count{};std::uint32_t changed{};
+            std::array<std::uint8_t,kMaxRagdollBones> bones{};std::array<std::int8_t,kMaxRagdollBones> original{};
+        };
+        std::array<Loosened,kDriverSlots> loosened{};
+        // The output's track buffer when it plausibly holds the tracks the drive edits.
+        TrackMaster* tracks(void* output) noexcept {
+            auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
+            if(!master||master->numTracks<=static_cast<std::int32_t>(kModeTrack)||master->numTracks>=128||
+                master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return nullptr;
+            return master;
+        }
+        void restore(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+            auto& state=loosened[slot];
+            if(!state.master)return;
+            const Loosened done=state;state={};
+            if(done.driver!=driver||done.master!=master||!master)return;
+            auto& rigid=reinterpret_cast<TrackHeader*>(master+1)[kRigidTrack];
+            if(rigid.numData!=done.count||!usable(*master,rigid,sizeof(RigidControl)))return;
+            auto* index=indices(master,rigid);
+            for(std::uint32_t i=0;i<done.changed;++i)
+                if(done.bones[i]>=rigid.capacity||index[done.bones[i]]!=static_cast<std::int8_t>(done.base+static_cast<std::int16_t>(i)))return;
+            for(std::uint32_t i=0;i<done.changed;++i)index[done.bones[i]]=done.original[i];
+            rigid.numData=done.base;
+        }
+        // After apply(): each loose bone gets its own copy of the rigid control
+        // it used, with the gains scaled down, appended after the entries in use.
+        void loosenBones(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+            if(!master||slot%Runtime::kGraphCapacity)return;
+            const auto owner=slot/Runtime::kGraphCapacity;
+            const auto count=looseCount[owner].load(std::memory_order_acquire);
+            if(!count)return;
+            auto& rigid=reinterpret_cast<TrackHeader*>(master+1)[kRigidTrack];
+            if(rigid.capacity!=static_cast<std::int16_t>(count)||rigid.numData<1||!usable(*master,rigid,sizeof(RigidControl))) {
+                looseMismatches.fetch_add(1,std::memory_order_relaxed);return;
+            }
+            const auto now=tick();auto* index=indices(master,rigid);auto* elements=data(master,rigid);
+            Loosened state{driver,master,rigid.numData,rigid.numData};
+            for(std::uint32_t bone=0;bone<count&&rigid.numData<rigid.capacity;++bone) {
+                const float weight=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now);
+                const auto source=index[bone];
+                if(!(weight>0.0f)||source<0||source>=state.base)continue;
+                auto* entry=elements+rigid.numData*rigid.elementSize;
+                std::memcpy(entry,elements+source*rigid.elementSize,static_cast<std::size_t>(rigid.elementSize));
+                auto& control=*reinterpret_cast<RigidControl*>(entry);
+                const float scale=1.0f-weight*(1.0f-kLooseGainScale);
+                control.hierarchyGain*=scale;control.velocityGain*=scale;control.positionGain*=scale;
+                state.bones[state.changed]=static_cast<std::uint8_t>(bone);state.original[state.changed]=source;++state.changed;
+                index[bone]=static_cast<std::int8_t>(rigid.numData++);
+            }
+            if(!state.changed)return;
+            state.count=rigid.numData;loosened[slot]=state;loosenedSteps.fetch_add(1,std::memory_order_relaxed);
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -236,11 +335,16 @@ namespace redux::active_ragdoll {
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
-                switch(limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire)?applyLimp(output):apply(output,snap)) {
+                const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
+                auto* master=tracks(output);
+                restore(slot,key,master);
+                const auto applied=limping?applyLimp(output):apply(output,snap);
+                switch(applied) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
+                if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master);
                 break;
             }
             driveToPose(driver,deltaSeconds,context,output);
@@ -386,6 +490,7 @@ namespace redux::active_ragdoll {
         bool publishOwner(std::size_t i,std::uintptr_t actor,std::uintptr_t manager,std::uintptr_t world) {
             std::uintptr_t empty=0;
             if(i>=ownedManagers.size())return false;
+            clearLoose(i);
             limp[i].store(false,std::memory_order_relaxed);engineWorld[i].store(false,std::memory_order_relaxed);
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             if(!ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel))return false;
@@ -407,7 +512,7 @@ namespace redux::active_ragdoll {
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
-                limp[i].store(false,std::memory_order_relaxed);
+                limp[i].store(false,std::memory_order_relaxed);clearLoose(i);
                 for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
@@ -505,6 +610,40 @@ namespace redux::active_ragdoll {
         for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
         return false;
     }
+    bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept {
+        out={};
+        const auto key=reinterpret_cast<std::uintptr_t>(actor);
+        for(std::size_t i=0;skeletonReady&&key&&i<ownedActors.size();++i) {
+            if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+            // Update validated this owner's graphs and drivers earlier in this
+            // callback; only the verified live interface class is read.
+            const auto driver=ownedDrivers[i*Runtime::kGraphCapacity].load(std::memory_order_acquire);
+            const auto face=driver?read<std::uintptr_t>(driver+kDriverInterface):0;
+            if(!face||read<std::uintptr_t>(face)!=REL::Module::get().base()+kRagdollInterfaceVtable)return false;
+            const auto ragdoll=read<std::uintptr_t>(face+kInterfaceRagdoll);
+            const auto skeleton=ragdoll?read<std::uintptr_t>(ragdoll+kRagdollSkeleton):0;
+            const auto count=skeleton?read<std::int32_t>(skeleton+kSkeletonBoneCount):0;
+            const auto parents=skeleton?read<std::uintptr_t>(skeleton+kSkeletonParents):0,bones=skeleton?read<std::uintptr_t>(skeleton+kSkeletonBones):0;
+            if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!parents||!bones)return false;
+            for(std::int32_t b=0;b<count;++b) {
+                const auto parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(b)*2);
+                const auto* name=boneName(bones,b);
+                // Havok skeletons list parents before their children.
+                if(parent<-1||parent>=b||!name){out={};return false;}
+                out.parents[b]=parent;out.names[b]=name;
+            }
+            out.owner=i;out.count=static_cast<std::uint32_t>(count);return true;
+        }
+        return false;
+    }
+    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept {
+        if(owner>=Runtime::kActorCapacity||!count||count>kMaxRagdollBones||bone>=count||!(strength>0.0f))return;
+        strength=(std::min)(strength,1.0f);
+        const auto now=tick();auto& entry=loose[owner*kMaxRagdollBones+bone];
+        if(looseWeight(entry.load(std::memory_order_relaxed),now)>=strength)return;
+        entry.store(packLoose(strength,now),std::memory_order_relaxed);
+        looseCount[owner].store(count,std::memory_order_release);
+    }
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();
@@ -524,6 +663,10 @@ namespace redux::active_ragdoll {
             spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
         }
+        // Optional: impacts loosen bones only through the verified skeleton getter.
+        skeletonReady=read<std::uintptr_t>(base+kRagdollInterfaceVtable+kSkeletonGetterSlot)==base+kSkeletonGetter&&
+            std::memcmp(reinterpret_cast<void*>(base+kSkeletonGetter),"\x48\x8b\x41\x18\x48\x8b\x40\x40\xc3",9)==0;
+        if(!skeletonReady)spdlog::warn("Active ragdoll skeleton getter preflight failed; shots push limbs without loosening them");
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
@@ -724,6 +867,8 @@ namespace redux::active_ragdoll {
                 handedBack.exchange(0,std::memory_order_relaxed),calls,
                 forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
+            const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
+            if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
             _logInterval=1.0f;
         }
     }
