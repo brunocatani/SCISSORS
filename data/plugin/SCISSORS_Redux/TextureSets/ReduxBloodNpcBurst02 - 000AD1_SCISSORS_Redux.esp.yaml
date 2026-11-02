@@ -1,0 +1,18 @@
+FormKey: 000AD1:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcBurst02
+Diffuse: SCISSORS_Redux/Blood/npc_burst_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_burst_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_burst_02_s.dds
+Decal:
+  MinWidth: 21.1401
+  MaxWidth: 35.2335
+  MinHeight: 21.1401
+  MaxHeight: 35.2335
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

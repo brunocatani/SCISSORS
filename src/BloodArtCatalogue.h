@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace redux::blood::art {
-    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcFineSpatter,NpcEntry,NpcExit,NpcGhoulEntry,NpcGraze,NpcStabSingle,NpcStabDouble,NpcPuncture,NpcCut,NpcChop,NpcBoneGash,NpcBoneSplinter,NpcShred,NpcClawShallow,NpcClawDeep,NpcLaceration,NpcButtLaceration,NpcKnuckleSplit,NpcBurst,NpcBruise,NpcDeepBruise,NpcBite,NpcSmallBite,NpcShotgunBlast,NpcShotgunCluster,NpcShotgunSpread,NpcLaserBurn,NpcPlasmaBurn,NpcFlameBurn,NpcBloodRun,Count};
+    enum class Family : std::uint8_t {RoundDrop,TailedDrop,GrazingStreak,DirectionalCluster,CastoffTrail,DripHead,DripSegment,BloodSmear,NpcFineSpatter,NpcEntry,NpcExit,NpcGhoulEntry,NpcGraze,NpcStabSingle,NpcStabDouble,NpcPuncture,NpcCut,NpcCutMedium,NpcCutLong,NpcCutXlong,NpcChop,NpcBoneGash,NpcBoneSplinter,NpcShred,NpcClawShallow,NpcClawDeep,NpcLaceration,NpcButtLaceration,NpcKnuckleSplit,NpcBurst,NpcBruise,NpcDeepBruise,NpcBite,NpcSmallBite,NpcShotgunBlast,NpcShotgunCluster,NpcShotgunSpread,NpcLaserBurn,NpcPlasmaBurn,NpcFlameBurn,Count};
     enum class Motion : std::uint8_t {None,Up,Down};
     // Records first..first+variants-1 in SCISSORS_Redux.esp, with canvas
     // ratios kVariants[firstVariant..]. Visible sizes are the family's mark
@@ -13,7 +13,7 @@ namespace redux::blood::art {
         float visibleWidth[2],visibleHeight[2];};
     // A decal spanning a variant's whole canvas is visible * canvasPerVisible.
     struct VariantInfo {float canvasPerVisibleWidth,canvasPerVisibleHeight;};
-    inline constexpr std::array<FamilyInfo,38> kFamilies{{
+    inline constexpr std::array<FamilyInfo,40> kFamilies{{
         {0x900,12,0,Motion::None,{0.7f,2.1f},{0.7f,2.1f}}, // RoundDrop
         {0x910,12,12,Motion::Up,{0.7f,2.1f},{1.4f,5.6f}}, // TailedDrop
         {0x920,8,24,Motion::Up,{0.21f,0.7f},{2.1f,10.5f}}, // GrazingStreak
@@ -24,38 +24,40 @@ namespace redux::blood::art {
         {0x970,8,64,Motion::Up,{3.5f,14.0f},{7.0f,28.0f}}, // BloodSmear
         {0x980,8,72,Motion::Up,{3.5f,14.0f},{3.5f,14.0f}}, // NpcFineSpatter
         {0x990,8,80,Motion::None,{2.35863f,3.30208f},{2.5f,3.5f}}, // NpcEntry
-        {0x9A0,10,88,Motion::None,{3.51351f,6.14865f},{4.0f,7.0f}}, // NpcExit
+        {0x9A0,10,88,Motion::None,{3.51351f,5.85878f},{4.0f,6.67f}}, // NpcExit
         {0x9B0,3,98,Motion::None,{2.36538f,3.94231f},{3.0f,5.0f}}, // NpcGhoulEntry
-        {0x9C0,6,101,Motion::Up,{0.568299f,1.7049f},{3.5f,10.5f}}, // NpcGraze
-        {0x9D0,2,107,Motion::None,{0.445392f,1.18771f},{1.5f,4.0f}}, // NpcStabSingle
-        {0x9E0,2,109,Motion::None,{0.634766f,1.26953f},{2.5f,5.0f}}, // NpcStabDouble
-        {0x9F0,2,111,Motion::None,{0.741667f,1.85417f},{0.8f,2.0f}}, // NpcPuncture
-        {0xA00,8,113,Motion::None,{0.85728f,3.08621f},{2.5f,9.0f}}, // NpcCut
-        {0xA10,6,121,Motion::None,{2.84821f,5.69643f},{6.0f,12.0f}}, // NpcChop
-        {0xA20,2,127,Motion::None,{3.77853f,6.61243f},{8.0f,14.0f}}, // NpcBoneGash
-        {0xA30,2,129,Motion::None,{3.90131f,7.15239f},{6.0f,11.0f}}, // NpcBoneSplinter
-        {0xA40,2,131,Motion::None,{4.10903f,8.21806f},{7.0f,14.0f}}, // NpcShred
-        {0xA50,2,133,Motion::Up,{4.79261f,9.58523f},{7.0f,14.0f}}, // NpcClawShallow
-        {0xA60,4,135,Motion::Up,{6.72414f,13.4483f},{10.0f,20.0f}}, // NpcClawDeep
-        {0xA70,4,139,Motion::None,{1.41764f,2.83528f},{2.5f,5.0f}}, // NpcLaceration
-        {0xA80,2,143,Motion::None,{1.46927f,2.69367f},{3.0f,5.5f}}, // NpcButtLaceration
-        {0xA90,2,145,Motion::None,{1.98123f,3.30205f},{3.0f,5.0f}}, // NpcKnuckleSplit
-        {0xAA0,2,147,Motion::None,{4.0f,7.0f},{3.86581f,6.76518f}}, // NpcBurst
-        {0xAB0,4,149,Motion::None,{2.58521f,5.17042f},{3.0f,6.0f}}, // NpcBruise
-        {0xAC0,2,153,Motion::None,{3.93893f,7.87786f},{4.0f,8.0f}}, // NpcDeepBruise
-        {0xAD0,2,155,Motion::None,{2.59102f,4.44175f},{3.5f,6.0f}}, // NpcBite
-        {0xAE0,2,157,Motion::None,{2.0f,3.5f},{0.855738f,1.49754f}}, // NpcSmallBite
-        {0xAF0,2,159,Motion::None,{2.5f,4.5f},{2.47859f,4.46146f}}, // NpcShotgunBlast
-        {0xB00,2,161,Motion::None,{3.40164f,5.95287f},{4.0f,7.0f}}, // NpcShotgunCluster
-        {0xB10,2,163,Motion::None,{6.71215f,13.4243f},{7.0f,14.0f}}, // NpcShotgunSpread
-        {0xB20,4,165,Motion::None,{1.18209f,2.56119f},{1.2f,2.6f}}, // NpcLaserBurn
-        {0xB30,4,169,Motion::None,{2.92698f,5.85396f},{3.0f,6.0f}}, // NpcPlasmaBurn
-        {0xB40,4,173,Motion::None,{5.55208f,9.71615f},{8.0f,14.0f}}, // NpcFlameBurn
-        {0xB50,8,177,Motion::Down,{0.843411f,1.37054f},{8.0f,13.0f}}, // NpcBloodRun
+        {0x9C0,6,101,Motion::Up,{0.649485f,1.08302f},{4.0f,6.67f}}, // NpcGraze
+        {0x9D0,2,107,Motion::None,{0.593857f,0.988771f},{2.0f,3.33f}}, // NpcStabSingle
+        {0x9E0,2,109,Motion::None,{0.710938f,1.18574f},{2.8f,4.67f}}, // NpcStabDouble
+        {0x9F0,2,111,Motion::None,{0.927083f,1.54823f},{1.0f,1.67f}}, // NpcPuncture
+        {0xA00,8,113,Motion::None,{0.85728f,1.42994f},{2.5f,4.17f}}, // NpcCut
+        {0xA10,8,121,Motion::None,{1.05865f,1.76188f},{4.17f,6.94f}}, // NpcCutMedium
+        {0xA20,8,129,Motion::None,{1.3219f,2.20381f},{6.94f,11.57f}}, // NpcCutLong
+        {0xA30,8,137,Motion::None,{1.65286f,2.75571f},{11.57f,19.29f}}, // NpcCutXlong
+        {0xA40,6,145,Motion::None,{3.08557f,5.12679f},{6.5f,10.8f}}, // NpcChop
+        {0xA50,2,151,Motion::None,{3.96746f,6.61243f},{8.4f,14.0f}}, // NpcBoneGash
+        {0xA60,2,153,Motion::None,{4.29144f,7.15239f},{6.6f,11.0f}}, // NpcBoneSplinter
+        {0xA70,2,155,Motion::None,{4.69604f,7.80716f},{8.0f,13.3f}}, // NpcShred
+        {0xA80,2,157,Motion::Up,{5.13494f,8.55824f},{7.5f,12.5f}}, // NpcClawShallow
+        {0xA90,4,159,Motion::Up,{8.06897f,13.4483f},{12.0f,20.0f}}, // NpcClawDeep
+        {0xAA0,4,163,Motion::None,{1.70117f,2.83528f},{3.0f,5.0f}}, // NpcLaceration
+        {0xAB0,2,167,Motion::None,{1.6162f,2.69367f},{3.3f,5.5f}}, // NpcButtLaceration
+        {0xAC0,2,169,Motion::None,{1.98123f,3.30205f},{3.0f,5.0f}}, // NpcKnuckleSplit
+        {0xAD0,2,171,Motion::None,{4.2f,7.0f},{4.05911f,6.76518f}}, // NpcBurst
+        {0xAE0,4,173,Motion::None,{3.10225f,5.17042f},{3.6f,6.0f}}, // NpcBruise
+        {0xAF0,2,177,Motion::None,{4.72672f,7.87786f},{4.8f,8.0f}}, // NpcDeepBruise
+        {0xB00,2,179,Motion::None,{2.66505f,4.44175f},{3.6f,6.0f}}, // NpcBite
+        {0xB10,2,181,Motion::None,{2.1f,3.5f},{0.898525f,1.49754f}}, // NpcSmallBite
+        {0xB20,2,183,Motion::None,{2.7f,4.5f},{2.67687f,4.46146f}}, // NpcShotgunBlast
+        {0xB30,2,185,Motion::None,{3.57172f,5.95287f},{4.2f,7.0f}}, // NpcShotgunCluster
+        {0xB40,2,187,Motion::None,{8.05458f,13.4243f},{8.4f,14.0f}}, // NpcShotgunSpread
+        {0xB50,4,189,Motion::None,{1.47761f,2.46269f},{1.5f,2.5f}}, // NpcLaserBurn
+        {0xB60,4,193,Motion::None,{3.51237f,5.85396f},{3.6f,6.0f}}, // NpcPlasmaBurn
+        {0xB70,4,197,Motion::None,{5.82969f,9.71615f},{8.4f,14.0f}}, // NpcFlameBurn
     }};
     // Family names, for logs.
-    inline constexpr std::array<const char*,38> kFamilyNames{{"round_drop","tailed_drop","grazing_streak","directional_cluster","castoff_trail","drip_head","drip_segment","blood_smear","npc_fine_spatter","npc_entry","npc_exit","npc_ghoul_entry","npc_graze","npc_stab_single","npc_stab_double","npc_puncture","npc_cut","npc_chop","npc_bone_gash","npc_bone_splinter","npc_shred","npc_claw_shallow","npc_claw_deep","npc_laceration","npc_butt_laceration","npc_knuckle_split","npc_burst","npc_bruise","npc_deep_bruise","npc_bite","npc_small_bite","npc_shotgun_blast","npc_shotgun_cluster","npc_shotgun_spread","npc_laser_burn","npc_plasma_burn","npc_flame_burn","npc_blood_run"}};
-    inline constexpr std::array<VariantInfo,185> kVariants{{
+    inline constexpr std::array<const char*,40> kFamilyNames{{"round_drop","tailed_drop","grazing_streak","directional_cluster","castoff_trail","drip_head","drip_segment","blood_smear","npc_fine_spatter","npc_entry","npc_exit","npc_ghoul_entry","npc_graze","npc_stab_single","npc_stab_double","npc_puncture","npc_cut","npc_cut_medium","npc_cut_long","npc_cut_xlong","npc_chop","npc_bone_gash","npc_bone_splinter","npc_shred","npc_claw_shallow","npc_claw_deep","npc_laceration","npc_butt_laceration","npc_knuckle_split","npc_burst","npc_bruise","npc_deep_bruise","npc_bite","npc_small_bite","npc_shotgun_blast","npc_shotgun_cluster","npc_shotgun_spread","npc_laser_burn","npc_plasma_burn","npc_flame_burn"}};
+    inline constexpr std::array<VariantInfo,201> kVariants{{
         {2.7826f,2.7826f}, // ReduxBloodRoundDrop01
         {1.5515f,1.5515f}, // ReduxBloodRoundDrop02
         {1.8156f,1.8156f}, // ReduxBloodRoundDrop03
@@ -157,89 +159,105 @@ namespace redux::blood::art {
         {10.1463f,8.0000f}, // ReduxBloodNpcGhoulEntry01
         {10.1463f,7.0260f}, // ReduxBloodNpcGhoulEntry02
         {10.1463f,3.3986f}, // ReduxBloodNpcGhoulEntry03
-        {42.2313f,6.8571f}, // ReduxBloodNpcGraze01
-        {37.1868f,6.8571f}, // ReduxBloodNpcGraze02
-        {34.5817f,6.8571f}, // ReduxBloodNpcGraze03
-        {16.0000f,6.8571f}, // ReduxBloodNpcGraze04
-        {36.3665f,6.8571f}, // ReduxBloodNpcGraze05
-        {28.2000f,6.8571f}, // ReduxBloodNpcGraze06
-        {53.8851f,16.0000f}, // ReduxBloodNpcStabSingle01
-        {30.8571f,16.0000f}, // ReduxBloodNpcStabSingle02
-        {37.8092f,9.6000f}, // ReduxBloodNpcStabDouble01
-        {27.3000f,9.6000f}, // ReduxBloodNpcStabDouble02
-        {32.3596f,30.0000f}, // ReduxBloodNpcPuncture01
-        {29.3651f,30.0000f}, // ReduxBloodNpcPuncture02
+        {36.9524f,6.0000f}, // ReduxBloodNpcGraze01
+        {32.5385f,6.0000f}, // ReduxBloodNpcGraze02
+        {30.2590f,6.0000f}, // ReduxBloodNpcGraze03
+        {14.0000f,6.0000f}, // ReduxBloodNpcGraze04
+        {31.8207f,6.0000f}, // ReduxBloodNpcGraze05
+        {24.6750f,6.0000f}, // ReduxBloodNpcGraze06
+        {40.4138f,12.0000f}, // ReduxBloodNpcStabSingle01
+        {23.1429f,12.0000f}, // ReduxBloodNpcStabSingle02
+        {33.7582f,8.5714f}, // ReduxBloodNpcStabDouble01
+        {24.3750f,8.5714f}, // ReduxBloodNpcStabDouble02
+        {25.8876f,24.0000f}, // ReduxBloodNpcPuncture01
+        {23.4921f,24.0000f}, // ReduxBloodNpcPuncture02
         {27.9955f,9.6000f}, // ReduxBloodNpcCut01
-        {27.9955f,6.6150f}, // ReduxBloodNpcCut02
-        {27.9955f,5.9901f}, // ReduxBloodNpcCut03
-        {27.9955f,3.4003f}, // ReduxBloodNpcCut04
-        {27.9955f,4.2274f}, // ReduxBloodNpcCut05
-        {27.9955f,7.7108f}, // ReduxBloodNpcCut06
-        {27.9955f,7.2978f}, // ReduxBloodNpcCut07
-        {27.9955f,5.9572f}, // ReduxBloodNpcCut08
-        {8.4263f,4.0000f}, // ReduxBloodNpcChop01
-        {7.2845f,4.0000f}, // ReduxBloodNpcChop02
-        {8.4263f,3.4303f}, // ReduxBloodNpcChop03
-        {8.4263f,3.8234f}, // ReduxBloodNpcChop04
-        {8.2538f,4.0000f}, // ReduxBloodNpcChop05
-        {8.4263f,3.8408f}, // ReduxBloodNpcChop06
-        {6.3517f,3.0000f}, // ReduxBloodNpcBoneGash01
-        {5.0591f,3.0000f}, // ReduxBloodNpcBoneGash02
-        {6.1518f,4.0000f}, // ReduxBloodNpcBoneSplinter01
-        {6.1518f,3.6810f}, // ReduxBloodNpcBoneSplinter02
-        {5.8408f,3.4286f}, // ReduxBloodNpcShred01
-        {5.1890f,3.4286f}, // ReduxBloodNpcShred02
-        {5.0077f,3.4286f}, // ReduxBloodNpcClawShallow01
-        {5.0077f,2.7434f}, // ReduxBloodNpcClawShallow02
-        {3.5692f,2.4000f}, // ReduxBloodNpcClawDeep01
-        {3.4710f,2.4000f}, // ReduxBloodNpcClawDeep02
-        {3.5692f,1.8133f}, // ReduxBloodNpcClawDeep03
-        {3.3768f,2.4000f}, // ReduxBloodNpcClawDeep04
-        {16.9296f,9.6000f}, // ReduxBloodNpcLaceration01
-        {16.9296f,8.4107f}, // ReduxBloodNpcLaceration02
-        {13.6136f,9.6000f}, // ReduxBloodNpcLaceration03
-        {14.5513f,9.6000f}, // ReduxBloodNpcLaceration04
-        {16.3346f,8.0000f}, // ReduxBloodNpcButtLaceration01
-        {8.4558f,8.0000f}, // ReduxBloodNpcButtLaceration02
+        {40.6286f,9.6000f}, // ReduxBloodNpcCut02
+        {44.8667f,9.6000f}, // ReduxBloodNpcCut03
+        {79.0400f,9.6000f}, // ReduxBloodNpcCut04
+        {63.5755f,9.6000f}, // ReduxBloodNpcCut05
+        {34.8545f,9.6000f}, // ReduxBloodNpcCut06
+        {36.8271f,9.6000f}, // ReduxBloodNpcCut07
+        {45.1145f,9.6000f}, // ReduxBloodNpcCut08
+        {22.6703f,5.7554f}, // ReduxBloodNpcCutMedium01
+        {32.8488f,5.7554f}, // ReduxBloodNpcCutMedium02
+        {36.3066f,5.7554f}, // ReduxBloodNpcCutMedium03
+        {63.6123f,5.7554f}, // ReduxBloodNpcCutMedium04
+        {51.4312f,5.7554f}, // ReduxBloodNpcCutMedium05
+        {28.1077f,5.7554f}, // ReduxBloodNpcCutMedium06
+        {29.6950f,5.7554f}, // ReduxBloodNpcCutMedium07
+        {36.6252f,5.7554f}, // ReduxBloodNpcCutMedium08
+        {18.1556f,3.4582f}, // ReduxBloodNpcCutLong01
+        {26.3767f,3.4582f}, // ReduxBloodNpcCutLong02
+        {29.3075f,3.4582f}, // ReduxBloodNpcCutLong03
+        {51.8114f,3.4582f}, // ReduxBloodNpcCutLong04
+        {41.4986f,3.4582f}, // ReduxBloodNpcCutLong05
+        {22.6945f,3.4582f}, // ReduxBloodNpcCutLong06
+        {23.8106f,3.4582f}, // ReduxBloodNpcCutLong07
+        {29.0144f,3.4582f}, // ReduxBloodNpcCutLong08
+        {14.5203f,2.0743f}, // ReduxBloodNpcCutXlong01
+        {21.1986f,2.0743f}, // ReduxBloodNpcCutXlong02
+        {23.4904f,2.0743f}, // ReduxBloodNpcCutXlong03
+        {41.4372f,2.0743f}, // ReduxBloodNpcCutXlong04
+        {33.4685f,2.0743f}, // ReduxBloodNpcCutXlong05
+        {18.1288f,2.0743f}, // ReduxBloodNpcCutXlong06
+        {18.9395f,2.0743f}, // ReduxBloodNpcCutXlong07
+        {23.2048f,2.0743f}, // ReduxBloodNpcCutXlong08
+        {7.7782f,3.6923f}, // ReduxBloodNpcChop01
+        {6.7241f,3.6923f}, // ReduxBloodNpcChop02
+        {9.0698f,3.6923f}, // ReduxBloodNpcChop03
+        {8.1374f,3.6923f}, // ReduxBloodNpcChop04
+        {7.6189f,3.6923f}, // ReduxBloodNpcChop05
+        {8.1006f,3.6923f}, // ReduxBloodNpcChop06
+        {6.0492f,2.8571f}, // ReduxBloodNpcBoneGash01
+        {4.8182f,2.8571f}, // ReduxBloodNpcBoneGash02
+        {5.5925f,3.6364f}, // ReduxBloodNpcBoneSplinter01
+        {6.0772f,3.6364f}, // ReduxBloodNpcBoneSplinter02
+        {5.1107f,3.0000f}, // ReduxBloodNpcShred01
+        {4.5404f,3.0000f}, // ReduxBloodNpcShred02
+        {4.6739f,3.2000f}, // ReduxBloodNpcClawShallow01
+        {5.8413f,3.2000f}, // ReduxBloodNpcClawShallow02
+        {2.9744f,2.0000f}, // ReduxBloodNpcClawDeep01
+        {2.8925f,2.0000f}, // ReduxBloodNpcClawDeep02
+        {3.9368f,2.0000f}, // ReduxBloodNpcClawDeep03
+        {2.8140f,2.0000f}, // ReduxBloodNpcClawDeep04
+        {14.1080f,8.0000f}, // ReduxBloodNpcLaceration01
+        {16.1028f,8.0000f}, // ReduxBloodNpcLaceration02
+        {11.3446f,8.0000f}, // ReduxBloodNpcLaceration03
+        {12.1261f,8.0000f}, // ReduxBloodNpcLaceration04
+        {14.8496f,7.2727f}, // ReduxBloodNpcButtLaceration01
+        {7.6871f,7.2727f}, // ReduxBloodNpcButtLaceration02
         {12.1137f,8.0000f}, // ReduxBloodNpcKnuckleSplit01
         {9.9338f,8.0000f}, // ReduxBloodNpcKnuckleSplit02
-        {6.0000f,6.2083f}, // ReduxBloodNpcBurst01
-        {6.0000f,5.2850f}, // ReduxBloodNpcBurst02
-        {9.2836f,8.0000f}, // ReduxBloodNpcBruise01
-        {6.0370f,8.0000f}, // ReduxBloodNpcBruise02
-        {7.6765f,8.0000f}, // ReduxBloodNpcBruise03
-        {6.9808f,8.0000f}, // ReduxBloodNpcBruise04
-        {6.0930f,6.0000f}, // ReduxBloodNpcDeepBruise01
-        {5.7857f,6.0000f}, // ReduxBloodNpcDeepBruise02
-        {9.2628f,6.8571f}, // ReduxBloodNpcBite01
-        {4.2420f,6.8571f}, // ReduxBloodNpcBite02
-        {12.0000f,28.0460f}, // ReduxBloodNpcSmallBite01
-        {12.0000f,24.0945f}, // ReduxBloodNpcSmallBite02
-        {9.6000f,9.6829f}, // ReduxBloodNpcShotgunBlast01
-        {9.6000f,8.7912f}, // ReduxBloodNpcShotgunBlast02
-        {7.0554f,6.0000f}, // ReduxBloodNpcShotgunCluster01
-        {5.7574f,6.0000f}, // ReduxBloodNpcShotgunCluster02
-        {3.5756f,3.4286f}, // ReduxBloodNpcShotgunSpread01
-        {3.5756f,2.4764f}, // ReduxBloodNpcShotgunSpread02
-        {20.3030f,20.0000f}, // ReduxBloodNpcLaserBurn01
-        {16.0577f,20.0000f}, // ReduxBloodNpcLaserBurn02
-        {16.0959f,20.0000f}, // ReduxBloodNpcLaserBurn03
-        {10.0000f,20.0000f}, // ReduxBloodNpcLaserBurn04
-        {8.1996f,8.0000f}, // ReduxBloodNpcPlasmaBurn01
-        {8.1996f,7.5865f}, // ReduxBloodNpcPlasmaBurn02
-        {6.9912f,8.0000f}, // ReduxBloodNpcPlasmaBurn03
-        {8.1996f,7.6601f}, // ReduxBloodNpcPlasmaBurn04
-        {4.3227f,3.0000f}, // ReduxBloodNpcFlameBurn01
-        {4.0201f,3.0000f}, // ReduxBloodNpcFlameBurn02
-        {3.1832f,3.0000f}, // ReduxBloodNpcFlameBurn03
-        {4.0156f,3.0000f}, // ReduxBloodNpcFlameBurn04
-        {28.4559f,3.0000f}, // ReduxBloodNpcBloodRun01
-        {21.3782f,3.0000f}, // ReduxBloodNpcBloodRun02
-        {12.0541f,3.0000f}, // ReduxBloodNpcBloodRun03
-        {8.6786f,3.0000f}, // ReduxBloodNpcBloodRun04
-        {12.6346f,3.0000f}, // ReduxBloodNpcBloodRun05
-        {12.4688f,3.0000f}, // ReduxBloodNpcBloodRun06
-        {19.5273f,3.0000f}, // ReduxBloodNpcBloodRun07
-        {18.5077f,3.0000f}, // ReduxBloodNpcBloodRun08
+        {5.7143f,5.9126f}, // ReduxBloodNpcBurst01
+        {5.7143f,5.0334f}, // ReduxBloodNpcBurst02
+        {7.7363f,6.6667f}, // ReduxBloodNpcBruise01
+        {5.0309f,6.6667f}, // ReduxBloodNpcBruise02
+        {6.3971f,6.6667f}, // ReduxBloodNpcBruise03
+        {5.8173f,6.6667f}, // ReduxBloodNpcBruise04
+        {5.0775f,5.0000f}, // ReduxBloodNpcDeepBruise01
+        {4.8214f,5.0000f}, // ReduxBloodNpcDeepBruise02
+        {9.0055f,6.6667f}, // ReduxBloodNpcBite01
+        {4.1242f,6.6667f}, // ReduxBloodNpcBite02
+        {11.4286f,26.7105f}, // ReduxBloodNpcSmallBite01
+        {11.4286f,22.9471f}, // ReduxBloodNpcSmallBite02
+        {8.8889f,8.9657f}, // ReduxBloodNpcShotgunBlast01
+        {8.8889f,8.1400f}, // ReduxBloodNpcShotgunBlast02
+        {6.7194f,5.7143f}, // ReduxBloodNpcShotgunCluster01
+        {5.4832f,5.7143f}, // ReduxBloodNpcShotgunCluster02
+        {2.9797f,2.8571f}, // ReduxBloodNpcShotgunSpread01
+        {2.9797f,2.0637f}, // ReduxBloodNpcShotgunSpread02
+        {16.2424f,16.0000f}, // ReduxBloodNpcLaserBurn01
+        {12.8462f,16.0000f}, // ReduxBloodNpcLaserBurn02
+        {12.8767f,16.0000f}, // ReduxBloodNpcLaserBurn03
+        {8.0000f,16.0000f}, // ReduxBloodNpcLaserBurn04
+        {6.8330f,6.6667f}, // ReduxBloodNpcPlasmaBurn01
+        {6.8330f,6.3221f}, // ReduxBloodNpcPlasmaBurn02
+        {5.8260f,6.6667f}, // ReduxBloodNpcPlasmaBurn03
+        {6.8330f,6.3834f}, // ReduxBloodNpcPlasmaBurn04
+        {4.1169f,2.8571f}, // ReduxBloodNpcFlameBurn01
+        {3.8287f,2.8571f}, // ReduxBloodNpcFlameBurn02
+        {3.0316f,2.8571f}, // ReduxBloodNpcFlameBurn03
+        {3.8244f,2.8571f}, // ReduxBloodNpcFlameBurn04
     }};
 }

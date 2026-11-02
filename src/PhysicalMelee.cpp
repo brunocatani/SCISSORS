@@ -1,5 +1,6 @@
 #include "PhysicalMelee.h"
 #include "BladePolicy.h"
+#include "Blood.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include "MeleeHitVisualization.h"
@@ -17,6 +18,12 @@ namespace redux {
         // ROCK reports only while bActiveRagdoll asks for them).
         bool strikable(std::uint32_t layer){return layer==33||layer==8||layer==ni::kPassiveObstacleLayer;}
         std::uint64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+        // A swing stays open this long after its last contact (a blade bouncing
+        // off and back within one stroke) and at most this long in all.
+        constexpr std::uint64_t kSwingGapMs=200,kSwingMaxMs=700;
+        // Swing identities, shared by every striker (they all update on ROCK's
+        // update thread; atomic for the hit thread's reads through Blood).
+        std::atomic<std::uint32_t> nextSwing{1};
         // A tracked hand that jumps further than this in one physics frame was
         // repositioned (teleport, recentring), not swung.
         constexpr float kHandRecoveryDistanceGame=30.0f;
@@ -38,7 +45,7 @@ namespace redux {
     }
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;
-        _contactCount=_pendingCount=0;_episodes.clear();
+        _contactCount=_pendingCount=0;_episodes.clear();closeSwing(false);
         _speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;
         _hitMarkers={};_nextHitMarker=0;
     }
@@ -215,6 +222,10 @@ namespace redux {
             if(!std::isfinite(contact.closing)){emit(frameIndex,contact,Outcome::NoNormal,actor->GetFormID(),bone);continue;}
             const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,kind,contact.strikerSpeed});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
+            // Every contact with the swing's actor carries its path on, struck or not.
+            const bool sameSwing=_swing.open&&_swing.form==actor->GetFormID()&&contact.time>=_swing.last&&contact.time-_swing.last<=kSwingGapMs;
+            const auto local=math::worldPointToLocal(root->world,contact.point);
+            if(sameSwing){_swing.end=local;_swing.normal=math::worldVectorToLocal(root->world,contact.normal);_swing.last=contact.time;++_swing.contacts;}
             if(!_episodes.visit(actor->GetFormID(),contact.time,qualified)) {
                 emit(frameIndex,contact,qualified?Outcome::Latched:Outcome::Slow,actor->GetFormID(),bone);continue;
             }
@@ -222,13 +233,29 @@ namespace redux {
                 _dropped.fetch_add(1,std::memory_order_relaxed);emit(frameIndex,contact,Outcome::Overflow,actor->GetFormID(),bone);continue;
             }
             emit(frameIndex,contact,Outcome::Struck,actor->GetFormID(),bone);
+            // A strike while his swing is open strikes again within the same swing.
+            if(!sameSwing) {
+                closeSwing(true);
+                _swing={handle,actor->GetFormID(),nextSwing.fetch_add(1,std::memory_order_relaxed),1,local,local,
+                    math::worldVectorToLocal(root->world,contact.normal),contact.time,contact.time,true};
+            }
             auto& pending=_pending[_pendingCount++];pending={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                 contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                 math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,contact.closing,contact.body.body,contact.layer,
                 contact.surface,contact.stroke,physical_melee::damageScale(contact.closing)*
                 (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f),native_melee::Phase::Contact,0.0f,
-                math::worldVectorToLocal(node->world,contact.edge)};
+                math::worldVectorToLocal(node->world,contact.edge),_swing.id};
         }
+        if(_swing.open&&(currentTime-_swing.last>kSwingGapMs||currentTime-_swing.opened>kSwingMaxMs))closeSwing(true);
+    }
+    void PhysicalMelee::closeSwing(bool publish) {
+        if(!_swing.open)return;
+        const auto swing=_swing;_swing={};
+        if(!publish)return;
+        auto actor=swing.actor.get();auto* root=actor?actor->Get3D():nullptr;
+        if(!actor||actor->GetFormID()!=swing.form||!root||!physics_math::isFiniteTransform(root->world))return;
+        blood::swingPath({swing.id,swing.form,swing.contacts,math::localPointToWorld(root->world,swing.start),math::localPointToWorld(root->world,swing.end),
+            math::localVectorToWorld(root->world,swing.normal),swing.last-swing.opened});
     }
     void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale,
         native_melee::Phase phase,float depth) {
@@ -314,7 +341,7 @@ namespace redux {
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
                 pending.damageScale,pending.stroke,
                 pending.phase==native_melee::Phase::Contact&&blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing),
-                math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth};
+                math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;

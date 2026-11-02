@@ -1,6 +1,8 @@
 #pragma once
 #include "Services.h"
+#include <RE/NetImmerse/NiPoint.h>
 #include <ROCK/Core.h>
+#include <cstdint>
 
 // Wounds and blood spatter for every hit on an NPC, in place of the vanilla
 // blood decals (Docs/SCISSORS_Redux/docs/BloodAndWounds.md).
@@ -17,4 +19,14 @@ namespace redux::blood {
     void bindArt() noexcept;
     void enable(bool value) noexcept;
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept;
+    // A closed swing across an actor (PhysicalMelee): its first and last
+    // contact and the latest contact normal (out of him), world space now,
+    // its contact count and how long it lasted. A cut its strike left waiting
+    // is laid from start to end on the next update. Any thread.
+    struct SwingPath {
+        std::uint32_t swing{},target{},contacts{};
+        RE::NiPoint3 start{},end{},normal{};
+        std::uint64_t milliseconds{};
+    };
+    void swingPath(const SwingPath& path) noexcept;
 }

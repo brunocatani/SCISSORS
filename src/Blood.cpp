@@ -112,8 +112,8 @@ namespace redux::blood {
             kSyringer=0x18506B,kMissile=0x0CABA3,kMiniNuke=0x0E6B2E;
 
         // How a wound is drawn: its art family and size (t across the family's
-        // visible range), how the art's top is laid on the skin, whether a
-        // blood run leaves it and how its spatter flies.
+        // visible range), how the art's top is laid on the skin and how its
+        // spatter flies.
         // Lay: Motion along the stroke across the skin (cuts, grazes, rakes);
         // Upright, bleeding down (gunshots); Spin, at random (round marks);
         // Edge along the blade's width (a stab's slit); Across the stroke (the
@@ -121,7 +121,7 @@ namespace redux::blood {
         enum class Lay : std::uint8_t {Motion,Upright,Spin,Edge,Across};
         enum class Spray : std::uint8_t {Burn,Cut,Stab,Blunt,Punch,Shot};
         constexpr const char* kSprays[]{"burn","cut","stab","blunt","punch","shot"};
-        struct Plan {Family family{};float t{};Lay lay{};bool bleeds{};Spray spray{};bool valid{};};
+        struct Plan {Family family{};float t{};Lay lay{};Spray spray{};bool valid{};};
 
         // One hit, copied on the hit thread for the game thread. Velocity is the
         // striker's (or projectile's) travel in game units per second.
@@ -129,10 +129,11 @@ namespace redux::blood {
         // skin: point lies on the posed skin, not on a collision capsule; exit:
         // where a bullet's line leaves the skin; grazes: a bullet that only
         // skimmed it. range: from the attacker, game units (0: unknown).
+        // swing: PhysicalMelee's swing of the strike (0: not Redux's strike).
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
-            std::uint32_t target{},weapon{},ammo{};float depth{},range{};
+            std::uint32_t target{},weapon{},ammo{},swing{};float depth{},range{};
             bool skin{},exits{},grazes{},ghoul{};
         };
         std::mutex queueLock;
@@ -266,92 +267,105 @@ namespace redux::blood {
         }
         float ramp(float value,float from,float span){return std::clamp((value-from)/span,0.0f,1.0f);}
         // A stab's slit, sized by the blade (the art's mark includes the blood
-        // around the slit, about 1.4 times its length).
+        // around the slit, about 1.25 times its length).
         Plan stabbed(const Hit& hit,Family family) {
-            return {family,sized(family,1.4f*bladeWidth(hit.weapon)),Lay::Edge,hit.cause!=Cause::Shishkebab,Spray::Stab,true};
+            return {family,sized(family,1.25f*bladeWidth(hit.weapon)),Lay::Edge,Spray::Stab,true};
+        }
+        // Cuts come in four lengths of the same incisions, the longer ones
+        // drawn out thinner (tools/build_blood_art.py), because a skinned
+        // decal's square only spans 24-40 units: each tier covers 1.67 times
+        // its shortest cut.
+        constexpr std::array<Family,4> kCutTiers{Family::NpcCut,Family::NpcCutMedium,Family::NpcCutLong,Family::NpcCutXlong};
+        // The cut tier and its size for a cut this long on the skin.
+        void cutOf(float length,Family& family,float& t) {
+            family=kCutTiers.back();
+            for(const auto tier:kCutTiers)if(length<=info(tier).visibleHeight[1]){family=tier;break;}
+            t=std::clamp(sized(family,length),0.0f,1.0f);
         }
         Plan plan(const Hit& hit,const Motion& m,Random& random) {
             const float hard=m.closing;
-            const auto make=[](Family family,float t,Lay lay,bool bleeds,Spray spray){return Plan{family,std::clamp(t,0.0f,1.0f),lay,bleeds,spray,true};};
+            const auto make=[](Family family,float t,Lay lay,Spray spray){return Plan{family,std::clamp(t,0.0f,1.0f),lay,spray,true};};
             // An edge drawn across the skin more than into it only grazes it.
             const bool skims=m.across>=3.0f*std::max(hard,0.1f);
-            const float cut=std::max(ramp(m.across,1.0f,4.0f),ramp(hard,1.0f,5.0f));
-            const auto edged=[&](Family stab,float chop,float bone,bool bleeds)->Plan {
+            const auto edged=[&](Family stab,float chop,float bone)->Plan {
                 switch(hit.stroke) {
                 case blade::Stroke::Pierce:return stabbed(hit,stab);
-                case blade::Stroke::Flat:return make(Family::NpcBruise,ramp(hard,1.0f,4.0f),Lay::Spin,false,Spray::Punch);
+                // A blade's flat (a slap, or the blade drawn back out) leaves no mark.
+                case blade::Stroke::Flat:return {};
                 default:break;
                 }
-                if(skims)return make(Family::NpcGraze,ramp(m.across,1.0f,5.0f),Lay::Motion,bleeds,Spray::Cut);
-                if(hard>=bone)return make(Family::NpcBoneGash,ramp(hard,bone,2.5f),Lay::Motion,bleeds,Spray::Cut);
-                if(hard>=chop)return make(Family::NpcChop,ramp(hard,chop,2.0f),Lay::Motion,bleeds,Spray::Cut);
-                return make(Family::NpcCut,cut,Lay::Motion,bleeds,Spray::Cut);
+                if(skims)return make(Family::NpcGraze,ramp(m.across,1.0f,5.0f),Lay::Motion,Spray::Cut);
+                if(hard>=bone)return make(Family::NpcBoneGash,ramp(hard,bone,2.5f),Lay::Motion,Spray::Cut);
+                if(hard>=chop)return make(Family::NpcChop,ramp(hard,chop,2.0f),Lay::Motion,Spray::Cut);
+                // Without its swing's path a cut's length follows its speed.
+                Family family{};float t{};
+                cutOf(2.5f+5.5f*std::max(ramp(m.across,1.0f,4.0f),ramp(hard,1.0f,5.0f)),family,t);
+                return make(family,t,Lay::Motion,Spray::Cut);
             };
             constexpr float kNever=1.0e9f;
             switch(hit.cause) {
             case Cause::Ballistic:
-                if(hit.grazes)return make(Family::NpcGraze,random.next(),Lay::Motion,true,Spray::Cut);
-                // Gunshot art carries its own bleeding; no separate run below it.
-                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,random.next(),Lay::Upright,false,Spray::Shot);
+                if(hit.grazes)return make(Family::NpcGraze,random.next(),Lay::Motion,Spray::Cut);
+                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,random.next(),Lay::Upright,Spray::Shot);
             case Cause::Shotgun:
                 // The spread opens with range: a scorched crater at the muzzle,
                 // a tight cluster within a few metres, a wide spread beyond,
                 // single pellet holes far off (each pellet its own hit).
-                if(hit.range>0.0f&&hit.range<105.0f)return make(Family::NpcShotgunBlast,random.next(),Lay::Spin,true,Spray::Shot);
-                if(hit.range<350.0f)return make(Family::NpcShotgunCluster,random.next(),Lay::Spin,true,Spray::Shot);
-                if(hit.range<840.0f)return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,true,Spray::Shot);
-                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,0.0f,Lay::Upright,false,Spray::Shot);
-            case Cause::Laser:return make(Family::NpcLaserBurn,random.next(),Lay::Spin,false,Spray::Burn);
-            case Cause::Plasma:return make(Family::NpcPlasmaBurn,random.next()*0.7f,Lay::Spin,false,Spray::Burn);
-            case Cause::PlasmaBlast:return make(Family::NpcPlasmaBurn,0.7f+0.3f*random.next(),Lay::Spin,false,Spray::Burn);
-            case Cause::Flame:return make(Family::NpcFlameBurn,random.next(),Lay::Spin,false,Spray::Burn);
-            case Cause::Syringe:return make(Family::NpcPuncture,0.0f,Lay::Spin,false,Spray::Burn);
-            case Cause::Shrapnel:return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,true,Spray::Shot);
+                if(hit.range>0.0f&&hit.range<105.0f)return make(Family::NpcShotgunBlast,random.next(),Lay::Spin,Spray::Shot);
+                if(hit.range<350.0f)return make(Family::NpcShotgunCluster,random.next(),Lay::Spin,Spray::Shot);
+                if(hit.range<840.0f)return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,Spray::Shot);
+                return make(hit.ghoul?Family::NpcGhoulEntry:Family::NpcEntry,0.0f,Lay::Upright,Spray::Shot);
+            case Cause::Laser:return make(Family::NpcLaserBurn,random.next(),Lay::Spin,Spray::Burn);
+            case Cause::Plasma:return make(Family::NpcPlasmaBurn,random.next()*0.7f,Lay::Spin,Spray::Burn);
+            case Cause::PlasmaBlast:return make(Family::NpcPlasmaBurn,0.7f+0.3f*random.next(),Lay::Spin,Spray::Burn);
+            case Cause::Flame:return make(Family::NpcFlameBurn,random.next(),Lay::Spin,Spray::Burn);
+            case Cause::Syringe:return make(Family::NpcPuncture,0.0f,Lay::Spin,Spray::Burn);
+            case Cause::Shrapnel:return make(Family::NpcShotgunSpread,random.next(),Lay::Spin,Spray::Shot);
             case Cause::Bloodless:return {};
-            case Cause::Knife:return edged(Family::NpcStabSingle,kNever,kNever,true);
-            case Cause::Sword:return edged(Family::NpcStabDouble,4.5f,kNever,true);
-            case Cause::Machete:return edged(Family::NpcStabSingle,2.5f,5.0f,true);
-            case Cause::Shishkebab:return edged(Family::NpcStabDouble,4.5f,kNever,false); // the flame cauterizes
+            case Cause::Knife:return edged(Family::NpcStabSingle,kNever,kNever);
+            case Cause::Sword:case Cause::Shishkebab:return edged(Family::NpcStabDouble,4.5f,kNever);
+            case Cause::Machete:return edged(Family::NpcStabSingle,2.5f,5.0f);
             case Cause::Axe:
-                if(hit.stroke==blade::Stroke::Pierce)return make(Family::NpcChop,0.0f,Lay::Motion,true,Spray::Cut);
-                return edged(Family::NpcChop,2.0f,4.5f,true);
-            case Cause::Ripper:return make(Family::NpcShred,random.next(),Lay::Motion,true,Spray::Cut);
-            case Cause::Fist:return make(Family::NpcBruise,ramp(hard,1.5f,4.5f),Lay::Spin,false,Spray::Punch);
-            case Cause::BoxingGlove:return make(Family::NpcBruise,0.4f+0.6f*ramp(hard,1.5f,4.5f),Lay::Spin,false,Spray::Punch);
+                if(hit.stroke==blade::Stroke::Pierce)return make(Family::NpcChop,0.0f,Lay::Motion,Spray::Cut);
+                return edged(Family::NpcChop,2.0f,4.5f);
+            case Cause::Ripper:return make(Family::NpcShred,random.next(),Lay::Motion,Spray::Cut);
+            case Cause::Fist:return make(Family::NpcBruise,ramp(hard,1.5f,4.5f),Lay::Spin,Spray::Punch);
+            case Cause::BoxingGlove:return make(Family::NpcBruise,0.4f+0.6f*ramp(hard,1.5f,4.5f),Lay::Spin,Spray::Punch);
             case Cause::Knuckles:
-                if(hard>=3.0f)return make(Family::NpcKnuckleSplit,ramp(hard,3.0f,3.0f),Lay::Across,true,Spray::Punch);
-                return make(Family::NpcBruise,ramp(hard,1.5f,1.5f),Lay::Spin,false,Spray::Punch);
+                if(hard>=3.0f)return make(Family::NpcKnuckleSplit,ramp(hard,3.0f,3.0f),Lay::Across,Spray::Punch);
+                return make(Family::NpcBruise,ramp(hard,1.5f,1.5f),Lay::Spin,Spray::Punch);
             case Cause::PowerFist:
-                if(hard>=4.0f)return make(Family::NpcBurst,ramp(hard,4.0f,4.0f),Lay::Spin,true,Spray::Blunt);
-                return make(Family::NpcDeepBruise,ramp(hard,1.0f,3.0f),Lay::Spin,false,Spray::Punch);
+                if(hard>=4.0f)return make(Family::NpcBurst,ramp(hard,4.0f,4.0f),Lay::Spin,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,3.0f),Lay::Spin,Spray::Punch);
             case Cause::Gauntlet:
-                if(hard>=4.5f)return make(Family::NpcClawDeep,ramp(hard,4.5f,3.0f),Lay::Motion,true,Spray::Cut);
-                return make(Family::NpcClawShallow,ramp(hard,1.5f,3.0f),Lay::Motion,true,Spray::Cut);
+                if(hard>=4.5f)return make(Family::NpcClawDeep,ramp(hard,4.5f,3.0f),Lay::Motion,Spray::Cut);
+                return make(Family::NpcClawShallow,ramp(hard,1.5f,3.0f),Lay::Motion,Spray::Cut);
             case Cause::LightBlunt:
-                if(hard>=5.0f)return make(Family::NpcLaceration,ramp(hard,5.0f,3.0f),Lay::Across,true,Spray::Blunt);
-                return make(Family::NpcBruise,ramp(hard,1.0f,4.0f),Lay::Spin,false,Spray::Punch);
+                if(hard>=5.0f)return make(Family::NpcLaceration,ramp(hard,5.0f,3.0f),Lay::Across,Spray::Blunt);
+                return make(Family::NpcBruise,ramp(hard,1.0f,4.0f),Lay::Spin,Spray::Punch);
             case Cause::Blunt:
-                if(hard>=4.0f)return make(Family::NpcLaceration,ramp(hard,4.0f,3.0f),Lay::Across,true,Spray::Blunt);
-                if(hard>=2.5f)return make(Family::NpcDeepBruise,ramp(hard,2.5f,1.5f),Lay::Spin,false,Spray::Blunt);
-                return make(Family::NpcBruise,ramp(hard,1.0f,1.5f),Lay::Spin,false,Spray::Punch);
+                if(hard>=4.0f)return make(Family::NpcLaceration,ramp(hard,4.0f,3.0f),Lay::Across,Spray::Blunt);
+                if(hard>=2.5f)return make(Family::NpcDeepBruise,ramp(hard,2.5f,1.5f),Lay::Spin,Spray::Blunt);
+                return make(Family::NpcBruise,ramp(hard,1.0f,1.5f),Lay::Spin,Spray::Punch);
             case Cause::Sledge:
-                if(hard>=3.0f)return make(Family::NpcBurst,ramp(hard,3.0f,3.0f),Lay::Spin,true,Spray::Blunt);
-                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,false,Spray::Blunt);
+                if(hard>=3.0f)return make(Family::NpcBurst,ramp(hard,3.0f,3.0f),Lay::Spin,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,Spray::Blunt);
             case Cause::SuperSledge:
-                if(hard>=5.0f)return make(Family::NpcBoneSplinter,ramp(hard,5.0f,3.0f),Lay::Across,true,Spray::Blunt);
-                if(hard>=2.0f)return make(Family::NpcBurst,ramp(hard,2.0f,3.0f),Lay::Spin,true,Spray::Blunt);
-                return make(Family::NpcDeepBruise,ramp(hard,1.0f,1.0f),Lay::Spin,false,Spray::Blunt);
+                if(hard>=5.0f)return make(Family::NpcBoneSplinter,ramp(hard,5.0f,3.0f),Lay::Across,Spray::Blunt);
+                if(hard>=2.0f)return make(Family::NpcBurst,ramp(hard,2.0f,3.0f),Lay::Spin,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,1.0f),Lay::Spin,Spray::Blunt);
             case Cause::GunBash:
-                if(hard>=3.0f)return make(Family::NpcButtLaceration,ramp(hard,3.0f,3.0f),Lay::Across,true,Spray::Blunt);
-                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,false,Spray::Punch);
-            case Cause::Bite:return make(Family::NpcBite,random.next(),Lay::Spin,true,Spray::Stab);
-            case Cause::SmallBite:return make(Family::NpcSmallBite,random.next(),Lay::Spin,true,Spray::Stab);
-            case Cause::Scratch:return make(Family::NpcClawShallow,0.5f*random.next(),Lay::Motion,true,Spray::Cut);
-            case Cause::Claw:return make(Family::NpcClawDeep,0.4f+0.6f*random.next(),Lay::Motion,true,Spray::Cut);
-            case Cause::Pincer:return make(Family::NpcLaceration,random.next(),Lay::Across,true,Spray::Blunt);
-            case Cause::Sting:return make(Family::NpcPuncture,0.6f+0.4f*random.next(),Lay::Spin,true,Spray::Stab);
-            case Cause::Crush:return make(Family::NpcDeepBruise,random.next(),Lay::Spin,false,Spray::Blunt);
-            case Cause::HeavyCrush:return make(Family::NpcBurst,random.next(),Lay::Spin,true,Spray::Blunt);
+                if(hard>=3.0f)return make(Family::NpcButtLaceration,ramp(hard,3.0f,3.0f),Lay::Across,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,Spray::Punch);
+            case Cause::Bite:return make(Family::NpcBite,random.next(),Lay::Spin,Spray::Stab);
+            case Cause::SmallBite:return make(Family::NpcSmallBite,random.next(),Lay::Spin,Spray::Stab);
+            case Cause::Scratch:return make(Family::NpcClawShallow,0.5f*random.next(),Lay::Motion,Spray::Cut);
+            case Cause::Claw:return make(Family::NpcClawDeep,0.4f+0.6f*random.next(),Lay::Motion,Spray::Cut);
+            case Cause::Pincer:return make(Family::NpcLaceration,random.next(),Lay::Across,Spray::Blunt);
+            case Cause::Sting:return make(Family::NpcPuncture,0.6f+0.4f*random.next(),Lay::Spin,Spray::Stab);
+            case Cause::Crush:return make(Family::NpcDeepBruise,random.next(),Lay::Spin,Spray::Blunt);
+            case Cause::HeavyCrush:return make(Family::NpcBurst,random.next(),Lay::Spin,Spray::Blunt);
+            default:break;
             }
             return {};
         }
@@ -362,14 +376,15 @@ namespace redux::blood {
             return {singles[static_cast<std::size_t>(family)][variant],0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight};
         }
         // Side of a square skinned decal whose canvas holds a single-texture mark
-        // at fraction t of its family's visible size range.
-        float skinSide(Family family,const Choice& choice,float t) {
+        // at fraction t of its family's visible size range. Upright marks
+        // (slits, cuts, rakes, splits) are sized by their length alone, so a
+        // cut is as long as its swing whichever variant is drawn.
+        float skinSide(Family family,const Choice& choice,float t,bool lengthwise=false) {
             const auto& i=info(family);
+            if(lengthwise)return lerp(i.visibleHeight,t)*choice.canvasHeight;
             return std::max(lerp(i.visibleHeight,t)*choice.canvasHeight,lerp(i.visibleWidth,t)*choice.canvasWidth);
         }
-        // Downhill direction on a surface with outward normal n; false when the
-        // surface is too flat for blood to run.
-        bool downhill(const Vec& n,Vec& out){return std::abs(n.z)<0.85f&&unit(Vec{n.x*n.z,n.y*n.z,n.z*n.z-1.0f},out);}
+        bool lengthwise(Lay lay){return lay==Lay::Motion||lay==Lay::Edge||lay==Lay::Across;}
         constexpr float kSkinLead=6.0f;
         // A mark with no direction turns at random about the projection axis.
         void spin(decals::Placement& p,Random& random) {
@@ -416,16 +431,6 @@ namespace redux::blood {
             if(p.skin)side=std::clamp(side,kMinimumSkinSide,kMaximumSkinSide);
             p.textures=choice.set;p.subTexture=choice.subTexture;p.length=side;p.width=side;
             return decals::place(p);
-        }
-        // Blood running down from an open wound, its source at the wound.
-        void bloodRun(decals::Placement p,const Vec& outward,float strength,Random& random) {
-            Vec down{};if(!downhill(outward,down))return;
-            const auto choice=single(Family::NpcBloodRun,random);
-            const float length=lerp(info(Family::NpcBloodRun).visibleHeight,strength);
-            const float side=length*choice.canvasHeight;
-            p.position=add(p.position,mul(down,length*0.45f));
-            p.along=mul(down,-1.0f); // the art flows toward its bottom
-            if(!place(p,choice,side))refusedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         // One line per wound, at most ten a second (hit threads share the window).
         void logWound(const Hit& hit,const decals::Placement& p,float side,const char* art,bool placed) {
@@ -540,7 +545,7 @@ namespace redux::blood {
             p=skinPlacement(skin,cell,point,mul(outward,-1.0f),onSkin);
             lay(p,hit,plan,m,random);
             const auto choice=single(plan.family,random);
-            side=skinSide(plan.family,choice,plan.t);
+            side=skinSide(plan.family,choice,plan.t,lengthwise(plan.lay));
             return place(p,choice,side);
         }
         // A blade driven through: its slit on the far side, only where the
@@ -560,21 +565,13 @@ namespace redux::blood {
             logWound(exit,p,side,"exit slit",placed);
             if(!placed){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(Spray::Stab)].fetch_add(1,std::memory_order_relaxed);
-            if(exit.plan.bleeds)bloodRun(p,exit.outward,random.next(),random);
         }
-        // Places the hit's wound; false when it leaves none (its spatter is
-        // still thrown unless the plan is invalid).
-        void wound(RE::Actor& target,Hit& hit) {
+        // Places a wound where its hit says: on the hit thread, or on the game
+        // thread for a cut whose swing path never came.
+        void placeNow(RE::Actor& target,const Hit& hit,Random& random) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
-            static thread_local Random random{0x2545F491u};
-            if(!skin||!cell||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
-            // A blade already inside opens no new hole: past the deep depth it
-            // only bleeds, and out through the far side it leaves an exit slit.
-            if(hit.phase==native_melee::Phase::Skewer){skewered(target,hit,skin,cell,random);return;}
-            if(hit.phase==native_melee::Phase::Deep)return;
+            if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const auto m=motion(hit);
-            if(!hit.plan.valid||absorbed(hit))return;
-            if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
             decals::Placement p{};float side{};
             const bool placed=woundAt(skin,cell,hit,hit.plan,hit.point,hit.outward,hit.skin,m,random,p,side);
             logWound(hit,p,side,name(hit.plan.family),placed);
@@ -586,10 +583,37 @@ namespace redux::blood {
                 if(place(exit,exitChoice,skinSide(Family::NpcExit,exitChoice,random.next())))wounds.fetch_add(1,std::memory_order_relaxed);
                 else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             }
-            if(placed) {
-                wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);
-                if(hit.plan.bleeds)bloodRun(p,hit.outward,random.next(),random);
-            }else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(placed){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);}
+            else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        // Cuts and rakes wait for their swing's path (PhysicalMelee) to be laid
+        // from where the swing met him to where it left; a later strike in the
+        // same swing adds no second cut. Hit threads add, the game thread
+        // places; kSwingWaitMs covers the swing's longest life and its close.
+        struct Waiting {Hit hit{};std::uint64_t due{};bool used{};};
+        std::mutex swingLock;
+        std::array<Waiting,8> waiting{};
+        std::array<SwingPath,8> paths{};std::size_t pathCount{};
+        constexpr std::uint64_t kSwingWaitMs=1000;
+        // True when the hit's wound waits for its swing (or is a later strike of it).
+        bool defer(const Hit& hit) {
+            if(!hit.swing||hit.plan.lay!=Lay::Motion)return false;
+            std::scoped_lock lock(swingLock);
+            for(const auto& w:waiting)if(w.used&&w.hit.swing==hit.swing)return true;
+            for(auto& w:waiting)if(!w.used){w={hit,GetTickCount64()+kSwingWaitMs,true};return true;}
+            return false; // all waiting: this one is placed as struck
+        }
+        void wound(RE::Actor& target,Hit& hit) {
+            static thread_local Random random{0x2545F491u};
+            if(!target.Get3D()||!target.GetParentCell()||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            // A blade already inside opens no new hole: past the deep depth it
+            // only bleeds, and out through the far side it leaves an exit slit.
+            if(hit.phase==native_melee::Phase::Skewer){skewered(target,hit,target.Get3D(),target.GetParentCell(),random);return;}
+            if(hit.phase==native_melee::Phase::Deep)return;
+            if(!hit.plan.valid||absorbed(hit))return;
+            if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
+            if(defer(hit))return;
+            placeNow(target,hit,random);
         }
         // Machines and Gen 1-2 synths have no skin or blood.
         bool bloodlessBody(RE::Actor& target) {
@@ -611,7 +635,7 @@ namespace redux::blood {
                 Vec normal=copy(data->impactData.normal);
                 native_melee::Submitted submitted{};
                 const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
-                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;}
+                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;}
                 const auto aggressor=data->aggressor.get();
                 if(aggressor)hit.range=length(sub(hit.point,aggressor->GetPosition()));
                 if(!strike&&length(hit.velocity)<1.0f) {
@@ -775,6 +799,62 @@ namespace redux::blood {
                 if(decals::place(p))++placed;else ++refusedStains;
             }
         }
+        // A swing this short on the skin is laid as it struck.
+        constexpr float kShortestPath=1.5f;
+        Random cutting{0x1B873593u};
+        // A waiting cut laid along its swing's path across the posed skin: the
+        // path's middle found on the skin along the contact normal, the art's
+        // top toward where the swing left, its length the path's.
+        void placeAlong(RE::Actor& target,const Hit& hit,const SwingPath& path) {
+            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
+            if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            Vec normal{};
+            if(!unit(path.normal,normal))normal=hit.outward;
+            const Vec middle=mul(add(path.start,path.end),0.5f);
+            Hit cut=hit;cut.point=middle;cut.outward=normal;cut.skin=false;
+            decals::Crossing c{};
+            if(crossing(target,middle,mul(normal,-1.0f),kMeleeSearch,kMeleeSearch,c)) {
+                cut.skin=true;
+                if(c.found){cut.point=add(middle,mul(normal,kMeleeSearch-c.entry));cut.outward=c.entryNormal;}
+                else{cut.point=c.nearPoint;cut.outward=c.nearNormal;}
+            }
+            const Vec travel=sub(path.end,path.start);
+            const float span=length(sub(travel,mul(cut.outward,dot(travel,cut.outward))));
+            Vec along{};
+            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,cutting);return;}
+            Plan plan=hit.plan;
+            if(std::find(kCutTiers.begin(),kCutTiers.end(),plan.family)!=kCutTiers.end())cutOf(span,plan.family,plan.t);
+            else plan.t=std::clamp(sized(plan.family,span),0.0f,1.0f);
+            auto p=skinPlacement(skin,cell,cut.point,mul(cut.outward,-1.0f),cut.skin);
+            p.along=along;
+            const auto choice=single(plan.family,cutting);
+            const float side=skinSide(plan.family,choice,plan.t,true);
+            const bool laid=place(p,choice,side);
+            spdlog::info("BLOOD swing cut {} cause={} target={:08X} path={:.1f}gu over {} ms ({} contacts) side={:.1f} at=({:.1f},{:.1f},{:.1f}) along=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
+                name(plan.family),kCauses[static_cast<std::size_t>(hit.cause)],hit.target,span,path.milliseconds,path.contacts,side,
+                cut.point.x,cut.point.y,cut.point.z,along.x,along.y,along.z,cut.skin,laid);
+            if(laid){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
+            else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+        }
+        RE::Actor* woundable(std::uint32_t form) {
+            auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
+            return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
+        }
+        void placeSwings(bool on) {
+            std::array<std::pair<Hit,SwingPath>,8> laid{};std::size_t laidCount{};
+            std::array<Hit,8> due{};std::size_t dueCount{};
+            {
+                std::scoped_lock lock(swingLock);
+                const auto now=GetTickCount64();
+                for(std::size_t i=0;i<pathCount;++i)
+                    for(auto& w:waiting)if(w.used&&w.hit.swing==paths[i].swing){laid[laidCount++]={w.hit,paths[i]};w={};break;}
+                pathCount=0;
+                for(auto& w:waiting)if(w.used&&(now>=w.due||!on)){due[dueCount++]=w.hit;w={};}
+            }
+            if(!on||!artBound.load(std::memory_order_acquire))return;
+            for(std::size_t i=0;i<laidCount;++i)if(auto* actor=woundable(laid[i].first.target))placeAlong(*actor,laid[i].first,laid[i].second);
+            for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target))placeNow(*actor,due[i],cutting);
+        }
         double ticksToMicroseconds(std::uint64_t ticks) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
             return static_cast<double>(ticks)*1.0e6/frequency;
@@ -812,6 +892,10 @@ namespace redux::blood {
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
         }catch(...) {spdlog::error("Blood hook installation failed; blood effects disabled");return false;}
         installed=true;spdlog::info("Blood hook ready: hit handler verified");return true;
+    }
+    void swingPath(const SwingPath& path) noexcept {
+        std::scoped_lock lock(swingLock);
+        if(pathCount<paths.size())paths[pathCount++]=path;
     }
     void enable(bool value) noexcept {
         enabled.store(value&&installed,std::memory_order_release);
@@ -852,6 +936,7 @@ namespace redux::blood {
                 spawn(batch[i],now);
             }
             else {dropCount=0;stainCount=0;}
+            placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);
             placeStains(now);

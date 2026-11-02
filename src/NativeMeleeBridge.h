@@ -29,6 +29,7 @@ namespace redux::native_melee {
         RE::NiPoint3 edge{}; // Unit, across a profiled blade's edges (its width); zero otherwise.
         Phase phase{};
         float depth{}; // Insertions: how far the tip is past the entry, game units.
+        std::uint32_t swing{}; // PhysicalMelee's swing this strike belongs to; 0 for none.
     };
     bool install();
     void enable(bool);
@@ -49,6 +50,7 @@ namespace redux::native_melee {
         blade::Stroke stroke{};
         Phase phase{};
         float depth{};
+        std::uint32_t swing{};
     };
     // Any thread: the latest strike on this actor whose point is the hit's
     // impact location (the impact builder writes it from the strike), at most

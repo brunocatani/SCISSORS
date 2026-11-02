@@ -47,49 +47,57 @@ ALIASES = {
 # Wound families on the skin, after the stains in table order: the art_v2 PNGs
 # each takes (a name prefix; one ending in a seed takes that seed only), the
 # visible size of its mark along its largest axis (game units, 0.7 per cm), the
-# image direction its motion points to, and whether the mark is turned so its
-# long axis is vertical (Blood.cpp then lays that axis along the cut, the
-# blade's edge or the rake).
-# Sizes: a gunshot entry with its collar and seep, and its exit (kept as the
-# user approved them); a knife's slit about its 2.5-unit blade, a sword's a
-# little wider; a syringe or stinger puncture; cuts of 4-13 cm; chops and
-# wounds to the bone; claw rakes of 10-20 cm (gauntlet) and 15-28 cm
-# (deathclaw); blunt splits of 3-8 cm and fist bruises of 4-9 cm; bites;
-# shotgun wounds from a point-blank crater to a spread of pellets; burns.
+# image direction its motion points to, whether the mark is turned so its long
+# axis is vertical (Blood.cpp then lays that axis along the cut, the blade's
+# edge or the rake), and how much longer than the source the mark is drawn.
+# A skinned decal's square spans only 24-40 units, so a family's largest mark
+# can be at most 40/24 times its smallest (checked below): cuts therefore come
+# in four lengths of the same incisions, the longer ones drawn out thinner so
+# a long slash keeps a blade's narrow gape.
+# Sizes: a gunshot entry with its collar and seep, and its exit (as the user
+# approved them); a knife's slit about its 2.5-unit blade, a sword's a little
+# wider; a syringe or stinger puncture; cuts of 3.5-28 cm; chops and wounds to
+# the bone; claw rakes of 11-18 cm (gauntlet) and 17-29 cm (deathclaw); blunt
+# splits of 4-10 cm and bruises of 5-11 cm; bites; shotgun wounds from a
+# point-blank crater to a spread of pellets; burns.
+SKIN_SPAN = 40.0 / 24.0
 WOUNDS = [
-    ("npc_entry", ["bullet_entry_"], [2.5, 3.5], "None", False),
-    ("npc_exit", ["bullet_exit_"], [4.0, 7.0], "None", False),
-    ("npc_ghoul_entry", ["ghoul_wound_01_", "ghoul_wound_02_s1"], [3.0, 5.0], "None", False),
-    ("npc_graze", ["graze_"], [3.5, 10.5], "Up", True),
-    ("npc_stab_single", ["stab_01_"], [1.5, 4.0], "None", True),
-    ("npc_stab_double", ["stab_02_"], [2.5, 5.0], "None", True),
-    ("npc_puncture", ["stab_03_"], [0.8, 2.0], "None", False),
-    ("npc_cut", ["incision_"], [2.5, 9.0], "None", True),
-    ("npc_chop", ["chop_"], [6.0, 12.0], "None", True),
-    ("npc_bone_gash", ["bone_gash_01_"], [8.0, 14.0], "None", True),
-    ("npc_bone_splinter", ["bone_gash_02_"], [6.0, 11.0], "None", True),
-    ("npc_shred", ["bone_gash_03_"], [7.0, 14.0], "None", True),
-    ("npc_claw_shallow", ["claw_rake_01_"], [7.0, 14.0], "Up", True),
-    ("npc_claw_deep", ["claw_rake_02_", "claw_rake_03_"], [10.0, 20.0], "Up", True),
-    ("npc_laceration", ["laceration_01_", "laceration_02_"], [2.5, 5.0], "None", True),
-    ("npc_butt_laceration", ["laceration_03_"], [3.0, 5.5], "None", True),
-    ("npc_knuckle_split", ["laceration_04_"], [3.0, 5.0], "None", True),
-    ("npc_burst", ["laceration_05_"], [4.0, 7.0], "None", False),
-    ("npc_bruise", ["bruise_01_", "bruise_04_"], [3.0, 6.0], "None", False),
-    ("npc_deep_bruise", ["bruise_02_"], [4.0, 8.0], "None", False),
-    ("npc_bite", ["bite_01_"], [3.5, 6.0], "None", False),
-    ("npc_small_bite", ["bite_02_"], [2.0, 3.5], "None", False),
-    ("npc_shotgun_blast", ["shotgun_wound_03_"], [2.5, 4.5], "None", False),
-    ("npc_shotgun_cluster", ["shotgun_wound_01_"], [4.0, 7.0], "None", False),
-    ("npc_shotgun_spread", ["shotgun_wound_02_"], [7.0, 14.0], "None", False),
-    ("npc_laser_burn", ["laser_burn_"], [1.2, 2.6], "None", False),
-    ("npc_plasma_burn", ["plasma_burn_"], [3.0, 6.0], "None", False),
-    ("npc_flame_burn", ["flamer_burn_"], [8.0, 14.0], "None", False),
-    ("npc_blood_run", ["blood_run_skin_"], [8.0, 13.0], "Down", False),
+    ("npc_entry", ["bullet_entry_"], [2.5, 3.5], "None", False, 1.0),
+    ("npc_exit", ["bullet_exit_"], [4.0, 6.67], "None", False, 1.0),
+    ("npc_ghoul_entry", ["ghoul_wound_01_", "ghoul_wound_02_s1"], [3.0, 5.0], "None", False, 1.0),
+    ("npc_graze", ["graze_"], [4.0, 6.67], "Up", True, 1.0),
+    ("npc_stab_single", ["stab_01_"], [2.0, 3.33], "None", True, 1.0),
+    ("npc_stab_double", ["stab_02_"], [2.8, 4.67], "None", True, 1.0),
+    ("npc_puncture", ["stab_03_"], [1.0, 1.67], "None", False, 1.0),
+    ("npc_cut", ["incision_"], [2.5, 4.17], "None", True, 1.0),
+    ("npc_cut_medium", ["incision_"], [4.17, 6.94], "None", True, 1.35),
+    ("npc_cut_long", ["incision_"], [6.94, 11.57], "None", True, 1.8),
+    ("npc_cut_xlong", ["incision_"], [11.57, 19.29], "None", True, 2.4),
+    ("npc_chop", ["chop_"], [6.5, 10.8], "None", True, 1.0),
+    ("npc_bone_gash", ["bone_gash_01_"], [8.4, 14.0], "None", True, 1.0),
+    ("npc_bone_splinter", ["bone_gash_02_"], [6.6, 11.0], "None", True, 1.0),
+    ("npc_shred", ["bone_gash_03_"], [8.0, 13.3], "None", True, 1.0),
+    ("npc_claw_shallow", ["claw_rake_01_"], [7.5, 12.5], "Up", True, 1.0),
+    ("npc_claw_deep", ["claw_rake_02_", "claw_rake_03_"], [12.0, 20.0], "Up", True, 1.0),
+    ("npc_laceration", ["laceration_01_", "laceration_02_"], [3.0, 5.0], "None", True, 1.0),
+    ("npc_butt_laceration", ["laceration_03_"], [3.3, 5.5], "None", True, 1.0),
+    ("npc_knuckle_split", ["laceration_04_"], [3.0, 5.0], "None", True, 1.0),
+    ("npc_burst", ["laceration_05_"], [4.2, 7.0], "None", False, 1.0),
+    ("npc_bruise", ["bruise_01_", "bruise_04_"], [3.6, 6.0], "None", False, 1.0),
+    ("npc_deep_bruise", ["bruise_02_"], [4.8, 8.0], "None", False, 1.0),
+    ("npc_bite", ["bite_01_"], [3.6, 6.0], "None", False, 1.0),
+    ("npc_small_bite", ["bite_02_"], [2.1, 3.5], "None", False, 1.0),
+    ("npc_shotgun_blast", ["shotgun_wound_03_"], [2.7, 4.5], "None", False, 1.0),
+    ("npc_shotgun_cluster", ["shotgun_wound_01_"], [4.2, 7.0], "None", False, 1.0),
+    ("npc_shotgun_spread", ["shotgun_wound_02_"], [8.4, 14.0], "None", False, 1.0),
+    ("npc_laser_burn", ["laser_burn_"], [1.5, 2.5], "None", False, 1.0),
+    ("npc_plasma_burn", ["plasma_burn_"], [3.6, 6.0], "None", False, 1.0),
+    ("npc_flame_burn", ["flamer_burn_"], [8.4, 14.0], "None", False, 1.0),
 ]
 # Left out of art_v2: old (three-day) bruises, a bite with teeth left in it, a
-# bayonet's three-pointed puncture (no such weapon), and the ghoul wound whose
-# matte lost the mark; the stains are still the catalogues'.
+# bayonet's three-pointed puncture (no such weapon), the ghoul wound whose
+# matte lost the mark, and the skin blood runs (they did not read as blood
+# running from a wound in game); the stains are still the catalogues'.
 FIRST_FORM = 0x900  # family i owns records FIRST_FORM + 0x10*i ..
 # Skinned decals are cubes: the engine reads one size for the texture square
 # and the projection depth (geometry decal constructor 14071EA10), and the
@@ -149,16 +157,32 @@ def upright(image):
     return canvas.resize(image.size, Image.LANCZOS), turn
 
 
+def stretched(image, factor):
+    """The mark drawn factor times taller, as wide as before, on a square
+    canvas of the same size."""
+    if factor == 1.0:
+        return image
+    box = image.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+    mark = image.crop(box)
+    mark = mark.resize((mark.width, max(1, round(mark.height * factor))), Image.LANCZOS)
+    side = round(max(mark.width, mark.height) / 0.82)  # the batch's central 82%
+    canvas = Image.new("RGBA", (side, side), image.getpixel((0, 0)))
+    canvas.paste(mark, ((side - mark.width) // 2, (side - mark.height) // 2))
+    return canvas.resize(image.size, Image.LANCZOS)
+
+
 def wound_marks(folder):
     """(family, mark) for every wound family's art_v2 PNGs, turned upright
     where the family asks; the turned PNGs are written to `work` later."""
     files = sorted(folder.glob("*.png"))
-    for family, sources, visible, motion, orient in WOUNDS:
+    for family, sources, visible, motion, orient, stretch in WOUNDS:
+        if visible[1] / visible[0] > SKIN_SPAN * 1.005:  # two-decimal ranges round up a little
+            raise SystemExit(f"{family}: {visible} spans more than a skinned decal's 24-40 units")
         chosen = [p for p in files if any(p.stem == s or (not s.endswith(("_s1", "_s2")) and p.stem.startswith(s)) for s in sources)]
         if not chosen:
             raise SystemExit(f"{family}: no PNG matches {sources}")
         for number, png in enumerate(chosen, 1):
-            yield family, {"variant": number, "png": png, "visible_range": visible, "motion": motion, "orient": orient}
+            yield family, {"variant": number, "png": png, "visible_range": visible, "motion": motion, "orient": orient, "stretch": stretch}
 
 
 def measured(image, visible_range):
@@ -286,6 +310,7 @@ def main():
                     turn = 0.0
                     if mark["orient"]:
                         image, turn = upright(image)
+                    image = stretched(image, mark["stretch"])
                     source = work / f"{mark['png'].stem}.png"
                     image.save(source)
                     canvas, visible = measured(image, mark["visible_range"])
@@ -297,8 +322,12 @@ def main():
                 placed = placed or visible
                 factor = 1.0
                 if family.startswith("npc_"):
-                    smallest = max(placed["width"][0] * canvas["width"][0] / visible["width"][0],
-                                   placed["height"][0] * canvas["height"][0] / visible["height"][0])
+                    # Upright marks are sized by their length alone (Blood.cpp
+                    # skinSide), so every variant's shortest mark spans 24.
+                    lengthwise = root is None and mark["orient"]
+                    smallest = (placed["height"][0] * canvas["height"][0] / visible["height"][0] if lengthwise else
+                                max(placed["width"][0] * canvas["width"][0] / visible["width"][0],
+                                    placed["height"][0] * canvas["height"][0] / visible["height"][0]))
                     factor = max(1.0, MIN_SKIN_SIDE / smallest)
                 for kind in ("d", "n", "s"):
                     target = textures / f"{stem}_{kind}.dds"

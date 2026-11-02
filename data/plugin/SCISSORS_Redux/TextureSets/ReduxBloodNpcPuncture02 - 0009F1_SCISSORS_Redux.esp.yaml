@@ -5,9 +5,9 @@ NormalOrGloss: SCISSORS_Redux/Blood/npc_puncture_02_n.dds
 SmoothSpec: SCISSORS_Redux/Blood/npc_puncture_02_s.dds
 Decal:
   MinWidth: 23.4921
-  MaxWidth: 58.7302
+  MaxWidth: 39.2317
   MinHeight: 23.4921
-  MaxHeight: 58.7302
+  MaxHeight: 39.2317
   Depth: 32
   Shininess: 1
   ParallaxScale: 1

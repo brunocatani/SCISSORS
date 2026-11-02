@@ -1,0 +1,18 @@
+FormKey: 000B21:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcShotgunBlast02
+Diffuse: SCISSORS_Redux/Blood/npc_shotgun_blast_02_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_shotgun_blast_02_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_shotgun_blast_02_s.dds
+Decal:
+  MinWidth: 21.978
+  MaxWidth: 36.63
+  MinHeight: 21.978
+  MaxHeight: 36.63
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -1,0 +1,18 @@
+FormKey: 000B00:SCISSORS_Redux.esp
+EditorID: ReduxBloodNpcBite01
+Diffuse: SCISSORS_Redux/Blood/npc_bite_01_d.dds
+NormalOrGloss: SCISSORS_Redux/Blood/npc_bite_01_n.dds
+SmoothSpec: SCISSORS_Redux/Blood/npc_bite_01_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 40
+  MinHeight: 24
+  MaxHeight: 40
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

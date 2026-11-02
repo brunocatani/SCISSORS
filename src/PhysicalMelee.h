@@ -45,6 +45,20 @@ namespace redux {
             native_melee::Phase phase{}; // Deep or Skewer: a blade driven home rather than a stroke's contact.
             float depth{};
             RE::NiPoint3 localEdge{}; // In the struck node's frame, as localNormal.
+            std::uint32_t swing{}; // The swing it belongs to; 0 for insertions.
+        };
+        // One swing across one actor, for Blood to lay a single cut from where
+        // it met him to where it left: opened by a strike, extended by every
+        // later contact with him (sliding, or striking again within the gap),
+        // closed kSwingGapMs after the last contact or kSwingMaxMs after the
+        // strike. Points and the latest contact normal (outward) are kept in
+        // his root's frame, so his own motion does not stretch the path.
+        struct Swing {
+            RE::ActorHandle actor{};
+            std::uint32_t form{},id{},contacts{};
+            RE::NiPoint3 start{},end{},normal{};
+            std::uint64_t opened{},last{};
+            bool open{};
         };
         struct HitMarker {
             Pending contact{}; // Actor handle and identities only; no retained scene pointers.
@@ -61,6 +75,7 @@ namespace redux {
         std::array<HitMarker,16> _hitMarkers{};
         std::size_t _nextHitMarker{};
         physical_melee::ContactEpisodes _episodes;
+        Swing _swing{};
         bool _armed{},_previousValid{};
         std::uintptr_t _world{};
         std::uint64_t _generation{}; // Weapon generation; 0 for hands.
@@ -86,6 +101,7 @@ namespace redux {
             bool rejected=false,telemetry::Outcome reason={},const RE::NiTransform* bladeWorld=nullptr,const RE::NiPoint3* bladePoint=nullptr);
         void emit(std::uint64_t frameIndex,const Contact&,telemetry::Outcome,std::uint32_t actor,const char* bone) const;
         void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
+        void closeSwing(bool publish);
         void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
     public:
         PhysicalMelee(Striker striker,std::uint32_t index):_striker(striker),_index(index){}
