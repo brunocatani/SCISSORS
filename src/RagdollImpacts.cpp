@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -26,10 +27,12 @@ namespace redux::ragdoll_impacts {
     };
     namespace {
         namespace physics=havok::physics;
-        // Impulse per point of the hit's damage (Havok: kg * m/s), clamped.
-        // Real shots carry about this much (a 10 g bullet at 800 m/s: 8); the
-        // damage keeps each weapon's own strength.
-        constexpr float kImpulsePerDamage=0.3f,kMinImpulse=2.0f,kMaxImpulse=18.0f;
+        // Impulse per point of the hit's damage (Havok: kg * m/s), clamped,
+        // for a body of kReferenceMass; heavier bodies take more by the square
+        // root of their mass, so a torso, chained to
+        // ~45 kg of body, still visibly gives way (bench, 2 Nov 2026: at a flat
+        // 15 the chest moved 1.4 cm). The damage keeps each weapon's strength.
+        constexpr float kImpulsePerDamage=0.3f,kMinImpulse=2.0f,kMaxImpulse=18.0f,kReferenceMass=4.0f,kMaxScaledImpulse=40.0f;
         // A shot fired down would press limbs into the ground: its downward
         // share is halved (PLANCK's rule).
         constexpr float kDownwardShare=0.5f;
@@ -41,14 +44,18 @@ namespace redux::ragdoll_impacts {
         // The impulse acts at the hit, at most this far off the bone axis, so
         // a hit on a capsule edge or loose armour cannot spin a limb wildly.
         constexpr float kMaxLever=0.12f;
-        // Loosening: full strength from this impulse up, never below the
-        // floor; bones one and two joints away take these shares; the root
-        // (pelvis) at most kRootLoose, so the body stays over its feet.
-        constexpr float kFullLooseImpulse=8.0f,kMinLoose=0.35f,kFirstRing=0.6f,kSecondRing=0.3f,kRootLoose=0.5f;
+        // Loosening: full strength from this (unscaled) impulse up, never
+        // below the floor; bones one and two joints away take these shares,
+        // since their motors otherwise absorb the push; the root (pelvis) at
+        // most kRootLoose, so the body stays over its feet.
+        constexpr float kFullLooseImpulse=8.0f,kMinLoose=0.35f,kFirstRing=1.0f,kSecondRing=0.7f,kRootLoose=0.5f;
         constexpr std::uint32_t kBipedLayer=8; // active ragdoll limbs
         constexpr std::size_t kQueue=32,kMaxLimbs=active_ragdoll::kMaxRagdollBones,kMaxNodes=512;
         // Detailed shot lines: at most this many per second, in bursts of kDetailBurst.
         constexpr float kDetailPerSecond=4.0f,kDetailBurst=8.0f,kReportSeconds=5.0f;
+        // How long a struck limb is followed after its shot; the loosening
+        // has recovered by then (kLooseRecoverMs).
+        constexpr float kFollowSeconds=0.6f,kCentimetresPerGameUnit=100.0f/69.99f;
 
         std::atomic<bool> enabled{};
         std::mutex queueLock;
@@ -78,7 +85,7 @@ namespace redux::ragdoll_impacts {
         }
 
         // One ragdoll body in the actor's 3D: identity from its node, the
-        // ragdoll bone of the same name (-1: none), and its live state.
+        // ragdoll bone whose body it is (-1: none), and its live state.
         struct Limb {
             ni::BodyIdentity identity{};
             std::int32_t bone{-1};
@@ -87,7 +94,8 @@ namespace redux::ragdoll_impacts {
             float mass{};
             bool live{};
         };
-        // The dynamic Biped bodies of the actor's 3D (its active ragdoll).
+        // The dynamic Biped bodies of the actor's 3D (its active ragdoll),
+        // each matched to its ragdoll bone through the ragdoll's own body map.
         std::size_t collect(Services& api,RE::NiAVObject* root,const active_ragdoll::RagdollSkeleton* skeleton,std::array<Limb,kMaxLimbs>& out) {
             std::array<RE::NiAVObject*,kMaxNodes> nodes{};nodes[0]=root;
             std::size_t cursor=0,pending=1,count=0;
@@ -99,8 +107,8 @@ namespace redux::ragdoll_impacts {
                     // hknp body flags: 2 dynamic, 4 keyframed.
                     if(id!=havok::kInvalidBody&&api.read(id,sample)&&(sample.flags&6)==2&&(sample.filter&0x7F)==kBipedLayer) {
                         auto& limb=out[count++];limb={};limb.identity=sample.identity;limb.name=node->name.c_str();
-                        for(std::uint32_t b=0;skeleton&&limb.name&&b<skeleton->count;++b)
-                            if(_stricmp(skeleton->names[b],limb.name)==0){limb.bone=static_cast<std::int32_t>(b);break;}
+                        for(std::uint32_t b=0;skeleton&&b<skeleton->count;++b)
+                            if(skeleton->bodies[b]==sample.identity.body){limb.bone=static_cast<std::int32_t>(b);break;}
                     }
                 }
                 if(auto* branch=node->IsNode()) {
@@ -160,9 +168,39 @@ namespace redux::ragdoll_impacts {
         std::scoped_lock lock(queueLock);
         _counts.dropped+=queued;queued=0;
     }
+    void Runtime::follow(Services& api,float delta) {
+        for(auto& response:_responses) {
+            if(!response.active)continue;
+            response.elapsed+=delta;
+            const auto turn=response.turning?active_ragdoll::watched(response.owner):active_ragdoll::Turn{};
+            if(response.turning&&turn.peak>response.turnPeak){response.turnPeak=turn.peak;response.turnPeakAt=response.elapsed;}
+            const auto end=[&](const char* why) {
+                if(response.turning)
+                    spdlog::info("Ragdoll shot response: actor={:08X} limb={} loosened={:.2f} turn peak={:.1f}deg at {:.0f}ms now={:.1f}deg; moved peak={:.1f}cm at {:.0f}ms {}",
+                        response.form,response.limb.data(),response.loosened,response.turnPeak,response.turnPeakAt*1000.0f,turn.now,
+                        response.peak*kCentimetresPerGameUnit,response.peakAt*1000.0f,why);
+                else spdlog::info("Ragdoll shot response: actor={:08X} limb={} loosened={:.2f} moved peak={:.1f}cm at {:.0f}ms {}",response.form,response.limb.data(),
+                    response.loosened,response.peak*kCentimetresPerGameUnit,response.peakAt*1000.0f,why);
+                response={};
+            };
+            // Owned means Update kept this live actor with the same 3D this update.
+            auto* actor=active_ragdoll::owns(response.actor)?static_cast<RE::Actor*>(const_cast<void*>(response.actor)):nullptr;
+            auto* root=actor&&actor->GetFormID()==response.form?actor->Get3D():nullptr;
+            havok::BodySample body{};
+            if(!root||reinterpret_cast<std::uintptr_t>(root)!=response.root||!api.read(response.identity.body,body)||body.identity!=response.identity) {
+                end("(followed until the ragdoll was released)");continue;
+            }
+            const auto local=math::worldPointToLocal(root->world,body.world.translate);
+            const float moved=length(sub(local,response.start));
+            if(moved>response.peak){response.peak=moved;response.peakAt=response.elapsed;}
+            if(response.elapsed>=kFollowSeconds)
+                end(fmt::format("end={:.1f}cm after {:.0f}ms",moved*kCentimetresPerGameUnit,response.elapsed*1000.0f).c_str());
+        }
+    }
     void Runtime::update(Services& api,const ni::Frame& frame) {
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         _detailBudget=(std::min)(kDetailBurst,_detailBudget+delta*kDetailPerSecond);
+        follow(api,delta);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||
@@ -183,7 +221,7 @@ namespace redux::ragdoll_impacts {
         if(in||full||failed||undirected||c.dropped)
             spdlog::info("Ragdoll shots: received={} applied={} missed={} notOwned={} noLimbs={} unmappedBone={} guardFailed={} impulseFailed={} dropped={} noDirection={} queueOverflow={} failures={}",
                 in,c.applied,c.missed,c.notOwned,c.noLimbs,c.unmapped,c.guardFailed,c.impulseFailed,c.dropped,undirected,full,failed);
-        _counts={};
+        _counts={};_skeletonReported=0;
     }
     void Runtime::process(Services& api,const Shot* const* shots,std::size_t count) {
         const auto* first=shots[0];
@@ -195,17 +233,28 @@ namespace redux::ragdoll_impacts {
         if(!root){_counts.notOwned+=count;return;}
         active_ragdoll::RagdollSkeleton skeleton{};
         const bool mapped=active_ragdoll::ragdollSkeleton(first->actor,skeleton);
+        if(!mapped&&skeleton.stage!=active_ragdoll::SkeletonStage::NotOwned) {
+            const auto bit=1u<<static_cast<std::uint32_t>(skeleton.stage);
+            if(!(_skeletonReported&bit)) {
+                _skeletonReported|=bit;
+                spdlog::warn("Ragdoll shots: ragdoll skeleton unavailable at stage '{}' (actor={:08X} interfaceVtable={:X} count={} bone={} parent={}); shots push without loosening",
+                    active_ragdoll::toString(skeleton.stage),first->form,skeleton.vtable,skeleton.rawCount,skeleton.badBone,skeleton.badParent);
+            }
+        }
         std::array<Limb,kMaxLimbs> limbs{};
         const auto limbCount=collect(api,root,mapped?&skeleton:nullptr,limbs);
-        std::size_t named=0;for(std::size_t i=0;i<limbCount;++i)named+=limbs[i].bone>=0;
+        std::size_t matched=0;for(std::size_t i=0;i<limbCount;++i)matched+=limbs[i].bone>=0;
         if(!limbCount){_counts.noLimbs+=count;return;}
-        if(mapped&&!named&&!_mappingReported) {
+        // Every bone's body is one of the actor's limb bodies when the map is read right.
+        std::size_t bodied=0;for(std::uint32_t b=0;mapped&&b<skeleton.count;++b)bodied+=skeleton.bodies[b]!=active_ragdoll::kNoRagdollBody;
+        if(mapped&&matched!=bodied&&!_mappingReported) {
             _mappingReported=true;
-            spdlog::warn("Ragdoll shots: no ragdoll bone name matches a limb node (actor={:08X} bones={} first={} limbs={} first={}); shots push without loosening",
-                first->form,skeleton.count,skeleton.names[0]?skeleton.names[0]:"",limbCount,limbs[0].name?limbs[0].name:"");
+            spdlog::warn("Ragdoll shots: the ragdoll's bone map names {} bodies but {} of {} limb bodies match (actor={:08X} bone0={} limb0={}); unmatched limbs push without loosening",
+                bodied,matched,limbCount,first->form,skeleton.bodies[0],limbs[0].identity.body);
         }
         // Logged after the world lock is released.
-        struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{};};
+        // speed/spin: the body right after the impulse (Havok units/s, rad/s).
+        struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{},speed{},spin{};};
         std::array<Detail,kQueue> details{};std::size_t detailCount=0;
         {
             physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
@@ -240,7 +289,8 @@ namespace redux::ragdoll_impacts {
                 }
                 if(best==limbCount){++_counts.missed;continue;}
                 const auto& limb=limbs[best];
-                const float magnitude=std::clamp(kImpulsePerDamage*shot.damage,kMinImpulse,kMaxImpulse);
+                const float strength=std::clamp(kImpulsePerDamage*shot.damage,kMinImpulse,kMaxImpulse);
+                const float magnitude=(std::min)(strength*std::sqrt(limb.mass/kReferenceMass),kMaxScaledImpulse);
                 auto impulse=mul(shot.direction,magnitude);
                 if(impulse.z<0.0f)impulse.z*=kDownwardShare;
                 auto lever=sub(hit,closest);
@@ -251,16 +301,33 @@ namespace redux::ragdoll_impacts {
                 }
                 ++_counts.applied;
                 float loosened=0.0f;
-                if(mapped&&limb.bone>=0)loosened=loosenAround(skeleton,static_cast<std::uint32_t>(limb.bone),std::clamp(magnitude/kFullLooseImpulse,kMinLoose,1.0f));
+                if(mapped&&limb.bone>=0)loosened=loosenAround(skeleton,static_cast<std::uint32_t>(limb.bone),std::clamp(strength/kFullLooseImpulse,kMinLoose,1.0f));
                 else ++_counts.unmapped;
-                if(_detailBudget>=1.0f&&detailCount<details.size()){_detailBudget-=1.0f;details[detailCount++]={&shot,&limb,engineBody,magnitude,distance,loosened};}
+                // postPhysics watches one bone per actor: the newest shot takes it.
+                for(auto& response:_responses)if(response.active&&response.actor==first->actor)response.turning=false;
+                for(auto& response:_responses) {
+                    if(response.active)continue;
+                    response={first->actor,first->form,limb.identity};
+                    std::snprintf(response.limb.data(),response.limb.size(),"%s",limb.name?limb.name:"");
+                    response.root=reinterpret_cast<std::uintptr_t>(root);
+                    response.start=math::worldPointToLocal(root->world,mul(limb.origin,api.havok.havokToGame()));
+                    response.loosened=loosened;response.active=true;
+                    response.owner=skeleton.owner;response.turning=mapped&&limb.name&&active_ragdoll::watch(skeleton.owner,limb.name);
+                    break;
+                }
+                if(_detailBudget>=1.0f&&detailCount<details.size()) {
+                    _detailBudget-=1.0f;
+                    const auto after=physics::snapshotBodyDuringSafeEpoch(api.havok.world(),physics::BodyId{limb.identity.body});
+                    const auto& motion=after.motion;
+                    details[detailCount++]={&shot,&limb,engineBody,magnitude,distance,loosened,length(toVec(motion.linearVelocity)),length(toVec(motion.angularVelocity))};
+                }
             }
         }
         for(std::size_t i=0;i<detailCount;++i) {
             const auto& d=details[i];
-            spdlog::info("Ragdoll shot: actor={:08X} limb={} bone={} by={} mass={:.1f}kg impulse={:.1f} deltaV={:.2f}m/s offAxis={:.3f} damage={:.1f} ammo={:08X} loosened={:.2f} limbs={} named={}",
-                d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.distance,
-                d.shot->damage,d.shot->ammo,d.loosened,limbCount,named);
+            spdlog::info("Ragdoll shot: actor={:08X} limb={} bone={} by={} mass={:.1f}kg impulse={:.1f} deltaV={:.2f}m/s speed={:.2f} spin={:.1f} offAxis={:.3f} damage={:.1f} ammo={:08X} loosened={:.2f} limbs={} mapped={}",
+                d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.speed,d.spin,
+                d.distance,d.shot->damage,d.shot->ammo,d.loosened,limbCount,matched);
         }
     }
 }

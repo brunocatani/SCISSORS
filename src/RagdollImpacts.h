@@ -1,5 +1,7 @@
 #pragma once
 #include "Services.h"
+#include <RE/NetImmerse/NiPoint.h>
+#include <array>
 #include <cstdint>
 
 namespace RE { class Actor; class HitData; }
@@ -32,6 +34,23 @@ namespace redux::ragdoll_impacts {
         struct Counts {std::uint64_t applied{},missed{},notOwned{},noLimbs{},guardFailed{},impulseFailed{},unmapped{},dropped{};} _counts{};
         float _report{},_detailBudget{};
         bool _mappingReported{};
+        std::uint32_t _skeletonReported{}; // bit per SkeletonStage logged in this report window
+        // The struck limb of a shot, followed for a moment: how far it moved
+        // in its actor's root frame, and how far the simulation turned its
+        // bone away from the animation (postPhysics, one limb per actor at a
+        // time). One log line per shot; evidence that the impact moved it.
+        struct Response {
+            const void* actor{};std::uint32_t form{};
+            ni::BodyIdentity identity{};
+            std::array<char,24> limb{};
+            std::uintptr_t root{}; // the actor's 3D when struck; another 3D ends the follow
+            RE::NiPoint3 start{};
+            float elapsed{},peak{},peakAt{},loosened{},turnPeak{},turnPeakAt{};
+            std::size_t owner{};
+            bool active{},turning{};
+        };
+        std::array<Response,8> _responses{};
+        void follow(Services&,float delta);
         // The shots of one actor from this update's batch.
         void process(Services&,const Shot* const* shots,std::size_t count);
     };

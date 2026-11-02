@@ -23,20 +23,37 @@ namespace redux::active_ragdoll {
     // driver keys its per-bone controls by the bones of the ragdoll skeleton
     // (hkaSkeleton), which differs from the animation skeleton.
     inline constexpr std::uint32_t kMaxRagdollBones=32;
+    // How far the skeleton read got: the first check that failed.
+    enum class SkeletonStage : std::uint8_t {NotOwned,Unverified,NoDriver,NoInterface,InterfaceClass,NoRagdoll,NoSkeleton,BoneCount,NoParents,BoneMap,Bone,Ready};
+    const char* toString(SkeletonStage stage) noexcept;
+    inline constexpr std::uint32_t kNoRagdollBody=0x7FFFFFFF;
     struct RagdollSkeleton {
         std::size_t owner{};
         std::uint32_t count{};
         std::array<std::int16_t,kMaxRagdollBones> parents{}; // -1 for the root; parents precede children
-        std::array<const char*,kMaxRagdollBones> names{};    // into the skeleton: valid only during this update
+        std::array<std::uint32_t,kMaxRagdollBones> bodies{}; // hknp body id of each bone (kNoRagdollBody: none)
+        // Diagnostics of a failed read: the stage, the interface's vtable
+        // (RVA), the bone count read and the first implausible bone.
+        SkeletonStage stage{SkeletonStage::NotOwned};
+        std::uintptr_t vtable{};
+        std::int32_t rawCount{},badBone{-1},badParent{};
     };
     // False unless the actor is owned and its first graph's ragdoll skeleton
-    // passes every plausibility check.
+    // passes every plausibility check; out.stage names the check that failed.
     bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept;
     // The bone of the owner's first graph gives way by strength (0..1) and
     // recovers within kLooseRecoverMs; whichever of this and what is left of
     // an earlier loosening is stronger wins. count is the skeleton's.
     inline constexpr std::uint32_t kLooseRecoverMs=450;
     void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept;
+    // Impacts evidence, Update thread: postPhysics measures how far the
+    // simulation turns the owner's animation bone of this name away from the
+    // animation (angle between its animated and mapped-back local rotation).
+    // False when the bone is not in the owner's animation skeleton.
+    bool watch(std::size_t owner,const char* bone) noexcept;
+    // The watched bone's turn now and its peak since watch(), in degrees.
+    struct Turn {float now{},peak{};};
+    Turn watched(std::size_t owner) noexcept;
 
     class Runtime {
     public:
