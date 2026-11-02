@@ -25,12 +25,19 @@ namespace redux::stumbles {
         constexpr float kGravity=9.81f,kComHeight=1.0f,kSupportRadius=0.12f;
         // A push he stands against fades within this time; quick hits add up.
         constexpr float kStandSeconds=0.25f;
-        // Stepping brakes him this hard (m/s^2) until he is this slow.
+        // Stepping brakes the push this hard (m/s^2) until it is this slow.
         constexpr float kStepBrake=1.5f,kStopSpeed=0.15f;
+        // The lead walks him the distance the push carried his body: at the
+        // push's speed, or faster while he is behind (walking starts late,
+        // and an idle first needs its bump: 0.4-0.9 s for held NPCs), up to
+        // a run; done within kArrive of it.
+        constexpr float kCatchUpRate=3.0f,kMaxLeadSpeed=3.0f,kArrive=0.05f;
         // Faster than this no step catches him: he falls.
         constexpr float kFallSpeed=2.6f;
-        // Backstop: a stumble that has not caught itself by then ends (logged).
-        constexpr float kMaxStepSeconds=1.5f;
+        // Backstop: a stumble still walking this long after its last push
+        // ends (logged). Braking from kFallSpeed takes 1.6 s, an idle's bump
+        // up to 0.9 s more.
+        constexpr float kMaxStepSeconds=3.0f;
         // Backstop: a knocked-down actor the engine has not taken by then
         // (still an active ragdoll) can be pushed again (logged).
         constexpr float kFallenSeconds=2.0f;
@@ -69,8 +76,8 @@ namespace redux::stumbles {
         if(body.stepping) {
             movement::release(body.form,actor,movement::Owner::Stumble);
             const float moved=actor?length(RE::NiPoint3{actor->GetPosition().x-body.start.x,actor->GetPosition().y-body.start.y,0.0f}):0.0f;
-            spdlog::info("Shot stumble ended: actor={:08X} stepped {:.0f}cm in {:.0f}ms, peak {:.2f}m/s, {} pushes ({})",body.form,
-                moved*100.0f/kUnitsPerMetre,body.elapsed*1000.0f,body.peak,body.pushes,why);
+            spdlog::info("Shot stumble ended: actor={:08X} stepped {:.0f}cm of {:.0f}cm in {:.0f}ms, peak {:.2f}m/s, {} pushes ({})",body.form,
+                moved*100.0f/kUnitsPerMetre,length(body.owed)*100.0f,body.elapsed*1000.0f,body.peak,body.pushes,why);
         }
         body={};
     }
@@ -85,7 +92,7 @@ namespace redux::stumbles {
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
         const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass;
-        body->velocity+=along*added;++body->pushes;
+        body->velocity+=along*added;++body->pushes;body->sincePush=0.0f;
         const float speed=length(body->velocity);
         body->peak=(std::max)(body->peak,speed);
         const bool falls=speed>kFallSpeed;
@@ -134,16 +141,24 @@ namespace redux::stumbles {
                     continue;
                 }
             }
-            body.elapsed+=delta;
-            if(speed<kStopSpeed){end(body,actor,"caught himself");continue;}
-            if(body.elapsed>kMaxStepSeconds){end(body,actor,"backstop: still moving at the step time limit");continue;}
-            if(!movement::lead(actor,movement::Owner::Stumble,headingOf(body.velocity),speed*kUnitsPerMetre,&body.facing)) {
+            body.elapsed+=delta;body.sincePush+=delta;
+            // The push carries his body on while the steps brake it.
+            body.owed+=body.velocity*delta;
+            if(speed>0.0f)body.velocity*=(std::max)(0.0f,speed-kStepBrake*delta)/speed;
+            // How far he still has to walk along it.
+            const auto root=actor->GetPosition();
+            const RE::NiPoint3 moved{(root.x-body.start.x)/kUnitsPerMetre,(root.y-body.start.y)/kUnitsPerMetre,0.0f};
+            const float owed=length(body.owed);
+            const auto along=owed>1.0e-4f?body.owed*(1.0f/owed):RE::NiPoint3{};
+            const float behind=owed-(moved.x*along.x+moved.y*along.y);
+            if(speed<kStopSpeed&&behind<kArrive){end(body,actor,"caught himself");continue;}
+            if(body.sincePush>kMaxStepSeconds){end(body,actor,"backstop: still walking at the time limit");continue;}
+            const float walk=std::clamp((std::max)(speed,behind*kCatchUpRate),0.0f,kMaxLeadSpeed);
+            const float heading=owed>1.0e-4f?headingOf(body.owed):headingOf(body.velocity);
+            if(!movement::lead(actor,movement::Owner::Stumble,heading,behind>0.0f||speed>=kStopSpeed?walk*kUnitsPerMetre:0.0f,&body.facing)) {
                 spdlog::info("Shot stumble of {:08X} not led: a hand holds him or he has no NPC movement controller",body.form);
                 body={};continue;
             }
-            // The steps brake him.
-            const float slower=(std::max)(0.0f,speed-kStepBrake*delta);
-            body.velocity*=slower/speed;
         }
     }
     void Runtime::clear() noexcept {

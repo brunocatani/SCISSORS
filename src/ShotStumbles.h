@@ -12,10 +12,10 @@ namespace RE { class Actor; }
 // legs most, arms least) and the mass of his ragdoll. He stands as long as
 // he can stop over his feet: a standing body stops within v / w0 of where it
 // is (its capture point; w0 = sqrt(g / centre-of-mass height)). Pushed past
-// his support, he steps along the push, still facing the way he faced,
-// braking until he has caught himself; quick hits add up, and a push no step
-// can catch knocks him down (the native knockdown). The struck limb's own
-// swing is RagdollImpacts'.
+// his support, his body travels on while braking, and he walks the distance
+// it travelled, still facing the way he faced, however late his walk starts;
+// quick hits add up, and a push no step can catch knocks him down (the
+// native knockdown). The struck limb's own swing is RagdollImpacts'.
 //
 // Thread model: ROCK's NativeInteraction Update, after the shot impulses and
 // outside the world lock. Steps go through movement::lead (Owner::Stumble);
@@ -36,8 +36,9 @@ namespace redux::stumbles {
             RE::ObjectRefHandle handle{};
             RE::NiPoint3 velocity{};   // horizontal, metres per second
             RE::NiPoint3 start{};      // root position when the steps began
+            RE::NiPoint3 owed{};       // metres the push has carried his body since then
             float facing{};            // heading kept while stepping
-            float elapsed{},peak{};
+            float elapsed{},sincePush{},peak{};
             std::uint32_t pushes{};
             bool stepping{};
             // Knocked down: the native push only queues the knockdown, so
