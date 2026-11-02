@@ -292,12 +292,7 @@ namespace redux::blood {
             // An edge drawn across the skin more than into it only grazes it.
             const bool skims=m.across>=3.0f*std::max(hard,0.1f);
             const auto edged=[&](Family stab,float chop,float bone)->Plan {
-                switch(hit.stroke) {
-                case blade::Stroke::Pierce:return stabbed(hit,stab);
-                // A blade's flat (a slap, or the blade drawn back out) leaves no mark.
-                case blade::Stroke::Flat:return {};
-                default:break;
-                }
+                if(hit.stroke==blade::Stroke::Pierce)return stabbed(hit,stab);
                 if(skims)return make(Family::NpcGraze,ramp(m.across,1.0f,5.0f),Lay::Motion,Spray::Cut);
                 if(hard>=bone)return make(Family::NpcBoneGash,ramp(hard,bone,2.5f),Lay::Motion,Spray::Cut);
                 if(hard>=chop)return make(Family::NpcChop,ramp(hard,chop,2.0f),Lay::Motion,Spray::Cut);

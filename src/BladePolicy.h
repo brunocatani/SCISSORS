@@ -122,17 +122,16 @@ namespace redux::blade
     // the blade source frame (+Y toward the tip, X across the edges, Z through
     // the flats), as Blade & Sorcery's damagers test their own axes:
     // - Pierce: travel within kPierceCone of the tip axis, contact on the tip.
-    // - Slash: the edge leads, travel more across the edges than through the flats.
-    // - Flat: a slap with the flat, or a pommel-first strike.
-    enum class Stroke : std::uint8_t { Unknown, Pierce, Slash, Flat };
+    // - Slash: every other blade contact. A blade has no flat-blade hit.
+    enum class Stroke : std::uint8_t { Unknown, Pierce, Slash };
     inline constexpr float kPierceCosine = 0.819f; // cos 35 degrees
     inline constexpr float kTipZoneGame = 2.5f;    // the tip's last 3.5 cm
 
     // A thrust's tip passes the surface during the Havok substep before its
     // contact is reported, so the contact lies further down the blade by the
     // substep's travel along it (a 9 m/s thrust is about 10 units in a 1/60 s
-    // substep; the user's thrusts closing faster than about 4.5 m/s were all
-    // judged flat, 1 Nov 2026): the tip zone grows by that travel.
+    // substep; the user's thrusts closing faster than about 4.5 m/s all
+    // missed the tip zone, 1 Nov 2026): the tip zone grows by that travel.
     inline float tipReach(const RE::NiPoint3& velocityLocal, float substepSeconds)
     {
         const float travel = velocityLocal.y * substepSeconds;
@@ -145,8 +144,7 @@ namespace redux::blade
         if (!std::isfinite(speed) || speed < 1.0e-3f || !std::isfinite(pointLocal.y)) return Stroke::Unknown;
         const float along = velocityLocal.y / speed;
         if (along >= kPierceCosine && pointLocal.y >= tipY - tipReach(velocityLocal, substepSeconds)) return Stroke::Pierce;
-        if (along <= -kPierceCosine) return Stroke::Flat;
-        return std::abs(velocityLocal.x) >= std::abs(velocityLocal.z) ? Stroke::Slash : Stroke::Flat;
+        return Stroke::Slash;
     }
 
     inline bool axisWorld(const Blade& blade, const RE::NiTransform& weapon, RE::NiPoint3& result)

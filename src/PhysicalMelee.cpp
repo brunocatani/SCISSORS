@@ -284,8 +284,7 @@ namespace redux {
                 closeSwing(true);
                 _swing={handle,actor->GetFormID(),nextSwing.fetch_add(1,std::memory_order_relaxed),1,local,local,localNormal,contact.time,contact.time,true,false};
             }
-            queue(contact.stroke,contact.closing,physical_melee::damageScale(contact.closing)*
-                (contact.stroke==blade::Stroke::Flat?physical_melee::kFlatDamageScale:1.0f),native_melee::Phase::Contact);
+            queue(contact.stroke,contact.closing,physical_melee::damageScale(contact.closing),native_melee::Phase::Contact);
         }
         // A drawn cut stays open as long as the edge keeps sliding on him.
         if(_swing.open&&(currentTime-_swing.last>kSwingGapMs||currentTime-_swing.opened>(_swing.drawn?kDrawnSwingMaxMs:kSwingMaxMs)))closeSwing(true);
@@ -410,7 +409,7 @@ namespace redux {
                 _hitMarkers[_nextHitMarker]={pending,currentTime,frame.sample.worldGeneration,frame.sample.skeletonGeneration,frame.sample.providerGeneration};
                 _nextHitMarker=(_nextHitMarker+1)%_hitMarkers.size();
             }
-            constexpr const char* kStrokes[]{"none","pierce","slash","flat"};
+            constexpr const char* kStrokes[]{"none","pierce","slash"};
             spdlog::info("PHYSICAL_MELEE {} strike: {}={} submitted={} weapon={:08X} target={:08X} bone={} stroke={} along={:.2f} tipGap={:.1f}gu speed={:.2f}m/s position=({:.2f},{:.2f},{:.2f}) closing={:.2f}m/s damageScale={:.2f} damage={:.1f}/{:.1f}",
                 kPhases[static_cast<std::size_t>(pending.phase)],label(),_index,submitted,pending.weapon,actor->GetFormID(),node->name.c_str(),kStrokes[static_cast<std::size_t>(pending.stroke)],
                 pending.along,pending.tipGap,

@@ -71,9 +71,6 @@ namespace redux::physical_melee {
         const float scale=closingSpeedMeters/kFullDamageClosingSpeedMeters;
         return scale<kMaximumDamageScale?scale:kMaximumDamageScale;
     }
-    // Blade & Sorcery's bad-angle blunt fallback (badAngleDamage): a blade
-    // landing flat or moving backwards along itself is a weak blunt hit.
-    inline constexpr float kFlatDamageScale=0.25f;
     // A draw cut (a blade's edge laid on the skin and drawn along it, at any
     // speed): the edge faces him (|edge axis . contact normal| at least
     // kEdgeFacing) while the blade slides along his surface at least
