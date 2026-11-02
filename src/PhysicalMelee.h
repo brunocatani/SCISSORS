@@ -34,6 +34,9 @@ namespace redux {
             // contact's distance down the blade from the tip (game units);
             // NaN for other strikers. Logged with the strike.
             float along{std::numeric_limits<float>::quiet_NaN()},tipGap{std::numeric_limits<float>::quiet_NaN()};
+            // Where it landed in the blade source frame, inside the blade test's
+            // box or not (NaN for other strikers); for the blade overlay.
+            RE::NiPoint3 bladeLocal{std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f};
         };
         struct Pending {
             RE::ActorHandle actor{};
@@ -88,6 +91,15 @@ namespace redux {
         std::array<Pending,16> _pending{};
         std::size_t _pendingCount{};
         std::array<HitMarker,16> _hitMarkers{};
+        // Blade overlay (master visualization, blade strikers): recent contacts
+        // in the blade source frame and whether the blade test counted them,
+        // the tip's speed along the blade (game units/s) and the latest Havok
+        // substep (s). Written in update, drawn in dispatch, as _pending.
+        struct Touch {RE::NiPoint3 local{};std::uint64_t time{};bool counted{};};
+        std::array<Touch,32> _touches{};std::size_t _nextTouch{};
+        float _tipAlong{},_substep{};
+        // The contact callback (physics thread) also records off-blade contacts while set.
+        std::atomic<bool> _showBlade{};
         std::size_t _nextHitMarker{};
         physical_melee::ContactEpisodes _episodes;
         Swing _swing{};
@@ -120,6 +132,7 @@ namespace redux {
         void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
         void closeSwing(bool publish);
         void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
+        void drawBlade(Services&,std::uint64_t currentTime);
     public:
         PhysicalMelee(Striker striker,std::uint32_t index):_striker(striker),_index(index){}
         // Weapon strikers: ROCK's weapon callbacks for this slot.

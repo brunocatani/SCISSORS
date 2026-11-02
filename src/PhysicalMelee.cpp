@@ -4,6 +4,7 @@
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include "MeleeHitVisualization.h"
+#include "BladeVisualization.h"
 #include <ROCK/Hands.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
@@ -50,6 +51,7 @@ namespace redux {
         _contactCount=_pendingCount=0;_episodes.clear();closeSwing(false);_draw={};
         _speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;
         _hitMarkers={};_nextHitMarker=0;
+        _touches={};_nextTouch=0;_tipAlong=0;
     }
     PhysicalMelee::Surface PhysicalMelee::resolveSurface(Services& api,const ni::WeaponFrame& frame) {
         if(!frame.form)return Surface::None;
@@ -138,6 +140,7 @@ namespace redux {
         RE::NiPoint3 edge{};
         if(!bladeWorld||!blade::normalized(math::localVectorToWorld(*bladeWorld,RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
         Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed,edge};
+        if(bladePoint)sample.bladeLocal=*bladePoint;
         if(bladeWorld&&bladePoint) {
             const float bladeSpeed=std::sqrt(blade::dot(bladeVelocity,bladeVelocity));
             sample.along=bladeSpeed>1.0e-3f?bladeVelocity.y/bladeSpeed:0.0f;sample.tipGap=_maximum.y-bladePoint->y;
@@ -164,8 +167,8 @@ namespace redux {
             if(local.x<_minimum.x-boundary||local.x>_maximum.x+boundary||local.y<_minimum.y-boundary||
                 local.y>_maximum.y+boundary||local.z<_minimum.z-boundary||local.z>_maximum.z+boundary) {
                 _outside.fetch_add(1,std::memory_order_relaxed);
-                if(telemetry::active())record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,
-                    event.targetLayer,telemetry::Surface::Blade,true,telemetry::Outcome::OffSurface);
+                if(telemetry::active()||_showBlade.load(std::memory_order_acquire))record(body,event.frame.world,event.frame.sample.frameIndex,point,
+                    fromApi(event.normalWorld),pointWeapon,event.targetLayer,telemetry::Surface::Blade,true,telemetry::Outcome::OffSurface,nullptr,&local);
                 return;
             }
         }
@@ -200,6 +203,9 @@ namespace redux {
             const auto& contact=_contacts[i];
             if(contact.world!=_world||contact.generation!=_generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs) {
                 emit(frameIndex,contact,Outcome::Stale,0,nullptr);continue;
+            }
+            if(_showBlade.load(std::memory_order_relaxed)&&std::isfinite(contact.bladeLocal.x)) {
+                _touches[_nextTouch]={contact.bladeLocal,contact.time,contact.reason!=Outcome::OffSurface};_nextTouch=(_nextTouch+1)%_touches.size();
             }
             havok::BodySample live{};
             if(!api.read(contact.body.body,live)||live.identity!=contact.body){emit(frameIndex,contact,Outcome::Unresolved,0,nullptr);continue;}
@@ -333,6 +339,18 @@ namespace redux {
         const auto surface=resolveSurface(api,frame);_weapon=frame.body;_center=fromApi(frame.centerWeaponLocal);_scale=frame.requestedWeapon.scale;
         track(surface!=Surface::None,fromApi(frame.requestedWeapon),fromApi(frame.frame.hmdPosition),frame.frame.deltaSeconds,
             frame.frame.havokToGame,frame.recoveryDistanceGame);
+        // The overlay's tip zone: the tip's tracked speed along the blade, as
+        // the contact's own stroke test measures it.
+        _showBlade.store(api.settings.master&&surface==Surface::Blade,std::memory_order_release);
+        _substep=frame.frame.substepSeconds>0.0f?frame.frame.substepSeconds:_delta;_tipAlong=0;
+        if(surface==Surface::Blade&&_armed) {
+            const auto now=math::composeTransforms(_request,_sourceInWeapon),before=math::composeTransforms(_previousRequest,_sourceInWeapon);
+            const RE::NiPoint3 tip{0.0f,_maximum.y,0.0f};
+            const auto a=math::localPointToWorld(now,tip),b=math::localPointToWorld(before,tip);
+            const RE::NiPoint3 velocity{(a.x-b.x-_hmdDelta.x)/_delta,(a.y-b.y-_hmdDelta.y)/_delta,(a.z-b.z-_hmdDelta.z)/_delta};
+            const float along=math::worldVectorToLocal(now,velocity).y;
+            _tipAlong=std::isfinite(along)?along:0.0f;
+        }
     }
     void PhysicalMelee::update(Services& api,const ni::Frame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.worldReady&&!frame.menuBlocked&&frame.hmdValid&&api.hands;
@@ -368,11 +386,33 @@ namespace redux {
             api.draw.lines.insert(api.draw.lines.end(),geometry.begin(),geometry.end());
         }
     }
+    void PhysicalMelee::drawBlade(Services& api,std::uint64_t currentTime) {
+        if(!api.settings.master||_striker!=Striker::Weapon||_surface!=Surface::Blade||_weapon==ni::kInvalidBody||!api.havok.ready()||
+            reinterpret_cast<std::uintptr_t>(api.havok.world())!=_world){_touches={};return;}
+        // The weapon body as the contact test reads it, not the requested pose.
+        havok::BodySample weapon{};
+        if(!api.read(_weapon,weapon))return;
+        const auto physical=blade::weaponFromBody(weapon.world,_center,_scale);
+        if(!physics_math::isFiniteTransform(physical)||!physics_math::isFiniteTransform(_sourceInWeapon))return;
+        const auto bladeWorld=math::composeTransforms(physical,_sourceInWeapon);
+        namespace view=blade_visualization;
+        constexpr float m=blade::kTipContactRadiusGame;
+        view::box(bladeWorld,_minimum-RE::NiPoint3{m,m,m},_maximum+RE::NiPoint3{m,m,m},view::kMargin,api.draw.lines);
+        view::box(bladeWorld,_minimum,_maximum,view::kBlade,api.draw.lines);
+        auto tipLow=_minimum;
+        tipLow.y=(std::max)(_minimum.y,_maximum.y-blade::tipReach(RE::NiPoint3{0.0f,_tipAlong,0.0f},_substep));
+        view::box(bladeWorld,tipLow,_maximum,view::kTip,api.draw.lines);
+        for(auto& touch:_touches) {
+            if(!touch.time)continue;
+            if(currentTime<touch.time||currentTime-touch.time>view::kTouchLifetimeMs){touch={};continue;}
+            view::cross(bladeWorld,touch.local,touch.counted?view::kCounted:view::kIgnored,api.draw.lines);
+        }
+    }
     void PhysicalMelee::dispatch(Services& api,const rock::api::core::Snapshot& frame) {
         const auto currentTime=now();
         const bool gameReady=frame.providerReady&&frame.frikSkeletonReady&&!frame.menuBlocking&&!frame.configBlocking;
         if(!gameReady||!api.settings.physicalMelee||!api.settings.collision) {
-            _pendingCount=0;_hitMarkers={};drawHits(api,frame,currentTime);return;
+            _pendingCount=0;_hitMarkers={};_touches={};drawHits(api,frame,currentTime);return;
         }
         for(std::size_t i=0;i<_pendingCount;++i) {
             const auto& pending=_pending[i];
@@ -418,6 +458,7 @@ namespace redux {
         }
         _pendingCount=0;
         drawHits(api,frame,currentTime);
+        drawBlade(api,currentTime);
         if(currentTime-_lastReport>=1000) {
             _lastReport=currentTime;
             const auto dropped=_dropped.exchange(0),stationary=_stationary.exchange(0),outside=_outside.exchange(0);
