@@ -5,12 +5,9 @@
 namespace RE { class Actor; }
 
 namespace redux::held_actors {
-    // Load time: verifies the engine functions. False leaves held-NPC
-    // behaviour off; grabbing still works.
+    // Load time, after movement::install: verifies the engine functions.
+    // False leaves held-NPC behaviour off; grabbing still works.
     bool install();
-    // Game data ready: checks the engine's interface name, which static
-    // initialization creates.
-    void bindNames();
 
     /*
      * PLANCK's behaviour for a live NPC a ROCK hand holds by a limb of its
@@ -18,10 +15,9 @@ namespace redux::held_actors {
      * - led by the hand: his movement controller's planner direct control
      *   (the engine's replacement for path following, unused by vanilla)
      *   walks him to keep the held limb where it was relative to his body,
-     *   PLANCK's keep-offset; an idle he is in when grabbed is broken with
-     *   the engine's quiet bump, as PLANCK does, and his idle's later
-     *   animation-driven requests are not applied while he is led;
-     *   released, his own AI movement resumes;
+     *   PLANCK's keep-offset, through a hand lead (movement::lead), which
+     *   takes him over from a shot stumble; released, his own AI movement
+     *   resumes;
      * - aggression: holding him makes him complain (the vanilla
      *   bumped-into lines), then sound an assault alarm;
      * - knockdown: letting go with a fast hand, or dragging his foot far
@@ -50,7 +46,6 @@ namespace redux::held_actors {
             float sinceTouched{};
             float sinceLine{};
             float pendingKnock{};
-            float bumpWait{};               // until the next idle bump
             const char* knockReason{""};
             Mood mood{Mood::Normal};
             bool steering{};
@@ -59,8 +54,6 @@ namespace redux::held_actors {
         };
         struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{};};
         Held* find(std::uint32_t form) noexcept;
-        // Publishes the led actors to the animation-driven handler.
-        void publishLed() noexcept;
         void steer(Services& api,Held& held,RE::Actor* actor) noexcept;
         void release(Held& held,RE::Actor* actor) noexcept;
         void knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept;
@@ -68,6 +61,5 @@ namespace redux::held_actors {
         std::array<Held,2> _held{};
         std::array<HandMotion,2> _hands{};
         float _footCooldown{};
-        float _delta{};
     };
 }

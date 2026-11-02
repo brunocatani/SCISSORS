@@ -510,10 +510,7 @@ namespace redux::active_ragdoll {
         // removing Redux's ragdoll and clearing that world leaves the engine's
         // own ragdoll on a graph without a world: the limbs collapse onto the
         // root. Redux keeps the ragdoll and world and makes it limp instead.
-        bool seated(const RE::Actor* actor) {
-            std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kSitSleepFlags,sizeof(flags));
-            return (flags&kSitSleepMask)!=0;
-        }
+        // (seated() is public, defined after this namespace.)
         bool knocked(RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
             return ((flags>>kKnockShift)&kKnockMask)!=0;
@@ -667,6 +664,10 @@ namespace redux::active_ragdoll {
         const auto key=reinterpret_cast<std::uintptr_t>(actor);
         for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
         return false;
+    }
+    bool seated(const RE::Actor* actor) noexcept {
+        std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kSitSleepFlags,sizeof(flags));
+        return (flags&kSitSleepMask)!=0;
     }
     const char* toString(SkeletonStage stage) noexcept {
         constexpr const char* kNames[]{"not owned","getter unverified","no driver","no interface","interface class","no ragdoll","no skeleton","bone count","no parents","bone map","bone","ready"};

@@ -4,6 +4,8 @@
 #include <array>
 #include <cstdint>
 
+namespace RE { class Actor; }
+
 // Active ragdoll for human NPCs (PLANCK's method on FO4VR's Havok Behavior
 // driver). Redux adds the actor's own ragdoll to the world through the graph
 // manager and, in hkbRagdollDriver::driveToPose, turns on the keyframe
@@ -18,6 +20,9 @@ namespace redux::active_ragdoll {
     // Any thread: the actor's ragdoll is in the world, driven by Redux.
     // Compares the address only.
     bool owns(const void* actor) noexcept;
+    // The actor's sit/sleep state is set (sitting, sleeping, furniture):
+    // Actor+0x134 bits 19-20, as ActorState slot 0x25 reads them.
+    bool seated(const RE::Actor* actor) noexcept;
 
     // Impacts (RagdollImpacts), Update thread after Runtime::update. The
     // driver keys its per-bone controls by the bones of the ragdoll skeleton

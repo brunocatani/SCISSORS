@@ -14,6 +14,7 @@
 #include "ActiveRagdoll.h"
 #include "RagdollImpacts.h"
 #include "HeldActors.h"
+#include "ActorMovement.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -60,6 +61,8 @@ namespace redux {
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
+            // The wound test mode promises hits never push NPCs.
+            ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&movement::installed());
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
             blood::update(_services,frame);
@@ -160,8 +163,9 @@ namespace redux {
             else if(status!=Status::NotReady&&!_registrationFailureLogged){_registrationFailureLogged=true;spdlog::error("Native interaction registration rejected: status={}",static_cast<unsigned>(status));}
         }
     public:
-        // The movement controller saves its mode: nobody is saved led by the hand.
-        void saving() noexcept {run([&]{_held.releaseMovement();},true);}
+        // The movement controller saves its mode: nobody is saved led by a
+        // hand or a stumble (a stumble takes him again next update).
+        void saving() noexcept {run([&]{_held.releaseMovement();movement::releaseAll();},true);}
         // Load time; without it NPC bodies stay off while other features run.
         void initialize() noexcept {run([&]{(void)_services.havok.initialize();},true);}
         void connect() noexcept {
@@ -196,7 +200,7 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();
+                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
                 _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
@@ -207,7 +211,7 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
-        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();held_actors::bindNames();runtime().connect();break;
+        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();movement::bindNames();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
         case F4SE::MessagingInterface::kPostLoadGame:
@@ -249,6 +253,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)redux::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
         (void)redux::active_ragdoll::install();
+        // Optional: a failed preflight leaves held NPCs and shot stumbles off.
+        (void)redux::movement::install();
         // Optional: a failed preflight leaves held NPCs unaffected.
         (void)redux::held_actors::install();
         redux::runtime().initialize();

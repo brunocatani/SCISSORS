@@ -45,7 +45,7 @@ int main(int argc,char** argv) {
     // Blood, the held-NPC Action Points cost and ragdoll shot impacts default
     // on, so they are set in every snapshot below unless a file turns them off.
     constexpr std::uint32_t kDefaultsOn=config::bit(config::Setting::Blood)|config::bit(config::Setting::HeldNpcActionPoints)|
-        config::bit(config::Setting::ShotImpacts);
+        config::bit(config::Setting::ShotImpacts)|config::bit(config::Setting::ShotStumbles);
     config::Snapshot view;
     assert(api->snapshot(&view)==config::Status::Ok&&view.values==(65|kDefaultsOn));
     assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);

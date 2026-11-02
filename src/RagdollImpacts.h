@@ -1,5 +1,6 @@
 #pragma once
 #include "Services.h"
+#include "ShotStumbles.h"
 #include <RE/NetImmerse/NiPoint.h>
 #include <array>
 #include <cstdint>
@@ -11,15 +12,19 @@ namespace RE { class Actor; class HitData; }
 // body it struck: an impulse at the hit, along the shot, sized by the hit's
 // damage. The drive loosens that bone and its neighbours, which then recover
 // (active_ragdoll::loosen), so the limb swings with the impact before the
-// animation takes it back. Damage, stagger, knockdown and death stay native.
+// animation takes it back. With bActiveRagdollShotStumbles each shot also
+// pushes his balance (stumbles::Runtime): he steps along it or falls.
 //
 // Thread model: onHit runs on the thread that processes the hit and only
 // copies the shot into a locked queue. Runtime::update runs in ROCK's
 // NativeInteraction Update after the active ragdoll's own update, outside the
-// physics step, and applies the impulses under the world write lock.
+// physics step, and applies the impulses under the world write lock; the
+// balance pushes follow after the lock is released.
 namespace redux::ragdoll_impacts {
     // Frame callback: whether shots are taken (published for the hit thread).
     void enable(bool value) noexcept;
+    // Frame callback: whether shots push balance (stumbles and falls).
+    void enableStumbles(bool value) noexcept;
     // Hit thread (actor_hits): copies a shot on an actor whose ragdoll Redux drives.
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept;
 
@@ -50,6 +55,7 @@ namespace redux::ragdoll_impacts {
             bool active{},turning{};
         };
         std::array<Response,8> _responses{};
+        stumbles::Runtime _stumbles;
         void follow(Services&,float delta);
         // The shots of one actor from this update's batch.
         void process(Services&,const Shot* const* shots,std::size_t count);

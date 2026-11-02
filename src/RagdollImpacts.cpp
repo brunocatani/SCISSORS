@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 namespace redux::ragdoll_impacts {
     using Vec=RE::NiPoint3;
@@ -57,7 +58,7 @@ namespace redux::ragdoll_impacts {
         // has recovered by then (kLooseRecoverMs).
         constexpr float kFollowSeconds=0.6f,kCentimetresPerGameUnit=100.0f/69.99f;
 
-        std::atomic<bool> enabled{};
+        std::atomic<bool> enabled{},stumbling{};
         std::mutex queueLock;
         std::array<Runtime::Shot,kQueue> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> received{},overflow{},failures{},noDirection{};
@@ -145,6 +146,10 @@ namespace redux::ragdoll_impacts {
         if(enabled.exchange(value,std::memory_order_acq_rel)!=value)
             try{spdlog::info("Ragdoll shot impacts {}",value?"on":"off");}catch(...){}
     }
+    void enableStumbles(bool value) noexcept {
+        if(stumbling.exchange(value,std::memory_order_acq_rel)!=value)
+            try{spdlog::info("Ragdoll shot stumbles {}",value?"on":"off");}catch(...){}
+    }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
         // Shots only: a hit with ammunition on an actor whose ragdoll Redux drives.
         if(!enabled.load(std::memory_order_acquire)||!target||!data.ammo||!active_ragdoll::owns(target))return;
@@ -165,8 +170,8 @@ namespace redux::ragdoll_impacts {
     }
 
     void Runtime::clear() noexcept {
-        std::scoped_lock lock(queueLock);
-        _counts.dropped+=queued;queued=0;
+        {std::scoped_lock lock(queueLock);_counts.dropped+=queued;queued=0;}
+        _stumbles.clear();
     }
     void Runtime::follow(Services& api,float delta) {
         for(auto& response:_responses) {
@@ -201,6 +206,7 @@ namespace redux::ragdoll_impacts {
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         _detailBudget=(std::min)(kDetailBurst,_detailBudget+delta*kDetailPerSecond);
         follow(api,delta);
+        _stumbles.update(frame,stumbling.load(std::memory_order_acquire)&&enabled.load(std::memory_order_acquire));
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||
@@ -256,6 +262,9 @@ namespace redux::ragdoll_impacts {
         // speed/spin: the body right after the impulse (Havok units/s, rad/s).
         struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{},speed{},spin{};};
         std::array<Detail,kQueue> details{};std::size_t detailCount=0;
+        // Applied shots, for the balance pushes after the lock.
+        std::array<std::pair<const Shot*,const Limb*>,kQueue> pushed{};std::size_t pushCount=0;
+        float bodyMass=0.0f;
         {
             physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             if(!guard.active()){_counts.guardFailed+=count;return;}
@@ -270,6 +279,7 @@ namespace redux::ragdoll_impacts {
                 const float inverse=unpackHalf(snapshot.motion.packedInverseInertia[3]);
                 limb.mass=std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f;
                 limb.live=limb.mass>0.0f&&std::isfinite(limb.mass)&&std::isfinite(length(limb.origin))&&std::isfinite(length(limb.com));
+                if(limb.live)bodyMass+=limb.mass;
             }
             const float toHavok=api.havok.gameToHavok();
             const physics::Api physicsApi{api.havok.module(),api.havok.world()};
@@ -300,6 +310,7 @@ namespace redux::ragdoll_impacts {
                     ++_counts.impulseFailed;continue;
                 }
                 ++_counts.applied;
+                pushed[pushCount++]={&shot,&limb};
                 float loosened=0.0f;
                 if(mapped&&limb.bone>=0)loosened=loosenAround(skeleton,static_cast<std::uint32_t>(limb.bone),std::clamp(strength/kFullLooseImpulse,kMinLoose,1.0f));
                 else ++_counts.unmapped;
@@ -329,5 +340,8 @@ namespace redux::ragdoll_impacts {
                 d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.speed,d.spin,
                 d.distance,d.shot->damage,d.shot->ammo,d.loosened,limbCount,matched);
         }
+        // After a fall the stumbles ignore his further pushes.
+        for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i)
+            _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass);
     }
 }

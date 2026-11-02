@@ -26,6 +26,7 @@ namespace scissors::configuration {
         HeldNpcActionPoints = 12,
         PassiveNpcs = 13,
         ShotImpacts = 14,
+        ShotStumbles = 15,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -66,7 +67,9 @@ namespace scissors::configuration {
         Metadata{Setting::PassiveNpcs, Group::Developer, "bDebugPassiveNpcs", false,
             "Testing on NPCs: no NPC notices you, starts a fight or attacks, even when you hit them. Turns the game's AI detection and combat AI off (the console's tdetect and tcai) and stops any combat that still starts. They keep walking and doing their routines. Off turns detection and combat AI back on. Applies live."},
         Metadata{Setting::ShotImpacts, Group::Developer, "bActiveRagdollShotImpacts", true,
-            "With bActiveRagdoll: a shot that hits an NPC whose ragdoll is active pushes the limb it struck along the shot, as hard as the hit's damage; that limb and its neighbours give way and recover within half a second. Damage, staggers and knockdowns stay as in the game. Off leaves shots without a push. Applies live."},
+            "With bActiveRagdoll: a shot that hits an NPC whose ragdoll is active pushes the limb it struck along the shot, as hard as the hit's damage; that limb and its neighbours give way and recover within half a second. Off leaves shots without a push. Applies live."},
+        Metadata{Setting::ShotStumbles, Group::Developer, "bActiveRagdollShotStumbles", true,
+            "With bActiveRagdollShotImpacts: a shot also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the shot, still facing the same way, until he has caught himself; quick hits add up, and a push no step can catch knocks him down. Off keeps only the push of the struck limb. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
