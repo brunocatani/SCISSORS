@@ -1,6 +1,7 @@
 #pragma once
 #include "Services.h"
 #include <RE/Bethesda/BSPointerHandle.h>
+#include <RE/NetImmerse/NiPoint.h>
 #include <array>
 #include <cstdint>
 
@@ -12,7 +13,9 @@ namespace RE { class Actor; }
 // hierarchy (track 13) and powered (track 15) controls so the native driver
 // pulls dynamic limbs toward the animation; native postPhysics maps the
 // simulated pose back. Locomotion, AI, knock state and graph sync stay native:
-// Redux never writes them. Design and evidence: Docs/SCISSORS_Redux/docs/ActiveRagdoll.md.
+// Redux never writes them. A shot stagger only replaces an owned actor's move
+// displacement (steer) and the pose the drive targets (pose). Design and
+// evidence: Docs/SCISSORS_Redux/docs/ActiveRagdoll.md and ActiveRagdollSystemDesign.md.
 namespace redux::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
@@ -59,6 +62,42 @@ namespace redux::active_ragdoll {
     // The watched bone's turn now and its peak since watch(), in degrees.
     struct Turn {float now{},peak{};};
     Turn watched(std::size_t owner) noexcept;
+
+    // Reactions (ShotStumbles), Update thread. Both authorities belong to
+    // the owner of that actor and end with it (release, hand-back, death).
+    //
+    // Root authority: while steered, the actor's own move (Actor vfunc
+    // +0x568, called by the early move route) goes at this horizontal world
+    // velocity (game units per second) instead of the AI's step, through his
+    // character controller, so walls and other actors still stop and push
+    // him; his facing is kept and he starts no attack (bindActions). Null
+    // ends it. False: not owned or unavailable.
+    bool steer(const void* actor,const RE::NiPoint3* velocity) noexcept;
+    // Pose authority: a procedural pose the drive targets in place of the
+    // animation's, blended by weight. Model space of the actor's skeleton
+    // (+x right, +y forward, +z up, game units at scale 1); feet are indexed
+    // right (0), left (1). The legs reach their ankle targets by two-bone IK
+    // with the knees toward forward, the feet keep the skeleton's reference
+    // (standing) orientation pitched by footPitch, the pelvis sinks by
+    // pelvisDrop and the torso tilts by lean (direction times radians).
+    struct PosePlan {
+        float weight{},pelvisDrop{};
+        float leanX{},leanY{};
+        std::array<RE::NiPoint3,2> ankles{};
+        std::array<float,2> footPitch{};
+    };
+    // Null ends it.
+    bool pose(const void* actor,const PosePlan* plan) noexcept;
+    // The drive has found the leg bones and the reference pose of this
+    // owner's animation skeleton, so pose() can move his legs.
+    bool poseReady(const void* actor) noexcept;
+    // Load-time result of the move-call preflight.
+    bool steering() noexcept;
+    // Game data ready: binds the attack actions a steered actor may not
+    // start (his left, right and dual attacks, power and sync attacks,
+    // melee, every fire action and throws; releases still end an attack
+    // under way). Without them, steered actors attack as usual.
+    void bindActions() noexcept;
 
     class Runtime {
     public:

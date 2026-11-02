@@ -67,11 +67,10 @@ namespace redux::movement {
         const RE::BSFixedString* plannerDirectName{};
         bool ready{};
 
-        // Leads, Update thread. Two hands and every active ragdoll (eight).
+        // Leads, Update thread: one per held NPC.
         struct Lead {
             std::uint32_t form{};
             RE::ObjectRefHandle handle{};
-            Owner owner{};
             std::chrono::steady_clock::time_point nextBump{};
         };
         constexpr std::size_t kLeads=10;
@@ -126,17 +125,17 @@ namespace redux::movement {
         const auto base=REL::Module::get().base();
         for(const auto& function:kFunctions)
             if(std::memcmp(reinterpret_cast<const void*>(base+function.rva),function.prologue.data(),function.prologue.size())!=0) {
-                spdlog::error("NPC movement preflight failed at {} (0x{:X}); held NPCs and shot stumbles stay off",function.name,function.rva);return false;
+                spdlog::error("NPC movement preflight failed at {} (0x{:X}); held NPCs stay off",function.name,function.rva);return false;
             }
         // The interface vtables must hold exactly the verified functions.
         const auto* slots=reinterpret_cast<const std::uintptr_t*>(base+kPlannerDirectVtable);
         const auto* modeSlots=reinterpret_cast<const std::uintptr_t*>(base+kMovementModeVtable);
         if(*reinterpret_cast<const std::uintptr_t*>(base+kAnimationDrivenHandlerSlot)!=base+kAnimationDrivenHandle) {
-            spdlog::error("NPC movement preflight failed at the animation-driven handler; held NPCs and shot stumbles stay off");return false;
+            spdlog::error("NPC movement preflight failed at the animation-driven handler; held NPCs stay off");return false;
         }
         if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles||slots[3]!=base+kDirectSpeed||slots[4]!=base+kDirectFace||
             slots[5]!=base+kDirectRelease||modeSlots[5]!=base+kAnimationDrivenQuery) {
-            spdlog::error("NPC movement preflight failed at the movement controller vtables; held NPCs and shot stumbles stay off");return false;
+            spdlog::error("NPC movement preflight failed at the movement controller vtables; held NPCs stay off");return false;
         }
         directAcquire=reinterpret_cast<DirectCall>(base+kDirectAcquire.rva);directAngles=reinterpret_cast<DirectAngles>(base+kDirectAngles);
         directSpeed=reinterpret_cast<DirectSpeed>(base+kDirectSpeed);directFace=reinterpret_cast<DirectAngles>(base+kDirectFace);
@@ -152,27 +151,22 @@ namespace redux::movement {
     }
     void bindNames() {
         if(ready&&std::string_view{plannerDirectName->c_str()}!=kPlannerDirectInterface) {
-            spdlog::error("NPC planner direct-control name is '{}', not {}; held NPCs and shot stumbles stay off",plannerDirectName->c_str(),kPlannerDirectInterface);
+            spdlog::error("NPC planner direct-control name is '{}', not {}; held NPCs stay off",plannerDirectName->c_str(),kPlannerDirectInterface);
             ready=false;
         }
     }
     bool installed() noexcept {return ready;}
-    const char* toString(Owner owner) noexcept {return owner==Owner::Hand?"hand":"stumble";}
 
-    bool lead(RE::Actor* actor,Owner owner,float moveHeading,float speed,const float* faceHeading) noexcept {
+    bool lead(RE::Actor* actor,float moveHeading,float speed,const float* faceHeading) noexcept {
         if(!ready||!actor)return false;
         const auto form=actor->GetFormID();
         auto* lead=find(form);
-        if(lead&&lead->owner!=owner) {
-            if(owner==Owner::Stumble)return false;
-            end(*lead,actor);lead=nullptr;
-        }
         auto* direct=plannerDirect(actor);
         if(!direct){if(lead)end(*lead,nullptr);return false;}
         if(!lead) {
             for(auto& slot:leadSlots)if(!slot.form){lead=&slot;break;}
             if(!lead)return false;
-            *lead={form,actor->GetHandle(),owner};
+            *lead={form,actor->GetHandle()};
             ledForms[static_cast<std::size_t>(lead-leadSlots.data())].store(form,std::memory_order_release);
             directAcquire(direct);
         }
@@ -187,13 +181,13 @@ namespace redux::movement {
         if(speed>0.0f&&now>=lead->nextBump&&*reinterpret_cast<std::uintptr_t*>(mode)==movementModeVtable&&animationDriven(mode)&&actor->currentProcess) {
             bumpDirection(actor->currentProcess,0.0f);bump(actor,RE::PlayerCharacter::GetSingleton(),false,true);
             lead->nextBump=now+kIdleBump;
-            spdlog::info("NPC {:08X} animation-driven while led ({}): bumped out of his idle",form,toString(owner));
+            spdlog::info("NPC {:08X} animation-driven while led: bumped out of his idle",form);
         }
         return true;
     }
-    std::uint32_t release(std::uint32_t form,RE::Actor* actor,Owner owner) noexcept {
+    std::uint32_t release(std::uint32_t form,RE::Actor* actor) noexcept {
         auto* lead=find(form);
-        return lead&&lead->owner==owner?end(*lead,actor):0;
+        return lead?end(*lead,actor):0;
     }
     void releaseAll() noexcept {
         for(auto& lead:leadSlots) {
@@ -203,10 +197,7 @@ namespace redux::movement {
             end(lead,actor&&actor->GetFormID()==lead.form&&!actor->IsDeleted()?actor:nullptr);
         }
     }
-    bool leads(std::uint32_t form,Owner owner) noexcept {
-        const auto* lead=find(form);
-        return lead&&lead->owner==owner;
-    }
+    bool leads(std::uint32_t form) noexcept {return find(form)!=nullptr;}
     int movementState(RE::Actor* actor) noexcept {
         // The movement-mode interface's state index at +0x70 (controller
         // +0x198), read by both its motion-driven (0x140FA61C0) and its

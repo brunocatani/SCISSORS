@@ -1,6 +1,7 @@
 #include "ShotStumbles.h"
 #include "ActiveRagdoll.h"
 #include "ActorMovement.h"
+#include "Decals.h"
 #include <RE/Fallout.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -14,37 +15,70 @@ namespace redux::stumbles {
         // Push per point of damage on the body, in metres per second, for a
         // ragdoll of kReferenceMass; a heavier body takes less. Game scale,
         // not a bullet's momentum: a 10mm pistol to the chest (49.5 damage
-        // on the bench) gives 1.2 m/s, a stumble of about half a metre.
+        // on the bench) gives 1.2 m/s, a stagger of about 40 cm.
         constexpr float kSpeedPerDamage=0.024f,kReferenceMass=80.0f;
         // Share of a hit that reaches his balance, by the struck limb: an arm
         // swings on its shoulder, a head on its neck, a leg is knocked from
         // under him.
         constexpr float kArmShare=0.3f,kHeadShare=0.6f,kLegShare=0.8f;
-        // The standing body: centre of mass this high over the feet, which
-        // support it this far; it stops within v / w0.
-        constexpr float kGravity=9.81f,kComHeight=1.0f,kSupportRadius=0.12f;
-        // A push he stands against fades within this time; quick hits add up.
-        constexpr float kStandSeconds=0.25f;
-        // Stepping brakes the push this hard (m/s^2) until it is this slow.
-        constexpr float kStepBrake=1.5f,kStopSpeed=0.15f;
-        // The lead walks him the distance the push carried his body: at the
-        // push's speed, or faster while he is behind (walking starts late,
-        // and an idle first needs its bump: 0.4-0.9 s for held NPCs), up to
-        // a run; done within kArrive of it.
-        constexpr float kCatchUpRate=3.0f,kMaxLeadSpeed=3.0f,kArrive=0.05f;
-        // Hits never knock him down (no fall after a number of shots);
-        // a burst pushes him at most this fast, a
-        // stumble of at most v^2 / 2a, about 1.3 m.
-        constexpr float kMaxPushSpeed=2.0f;
-        // Backstop: a stumble still walking this long after its last push
-        // ends (logged). Braking from kMaxPushSpeed takes 1.2 s, an idle's
-        // bump up to 0.9 s more.
-        constexpr float kMaxStepSeconds=3.0f;
-        constexpr float kLogPerSecond=6.0f,kLogBurst=12.0f;
-        constexpr float kTraceSeconds=0.2f,kDegrees=57.2958f;
+        // A smaller push only jolts the struck limb; a burst pushes him at
+        // most this fast (no fall, however many hits).
+        constexpr float kMinPushGame=0.12f*kUnitsPerMetre,kMaxPushGame=2.0f*kUnitsPerMetre;
+        // The body brakes this hard while his feet catch it: a push of v
+        // carries it v^2 / 2a (1.2 m/s: 38 cm in 0.6 s; 2 m/s: 1.05 m).
+        constexpr float kBrakeGame=1.9f*kUnitsPerMetre;
+        // Support: the line between the ankles, moved forward to the middle
+        // of the feet, this wide. A step starts when the body's stopping
+        // place lies this far outside it.
+        constexpr float kFootForwardGame=4.0f,kSupportRadiusGame=7.0f,kStepMarginGame=2.0f;
+        // Stepping: the swing foot lands where the body will be, this share
+        // of the way on to where it stops, beside the stance foot, never
+        // across it, within reach; feet rest at least kMinWidthGame apart.
+        constexpr float kLeadShare=0.6f,kMinWidthGame=7.0f,kMaxStepGame=45.0f;
+        // A step takes 0.2-0.3 s (quicker when pushed harder, longer when
+        // longer) and lifts the foot 2.5-8 units; the next starts after
+        // kDoubleSupport on both feet.
+        constexpr float kStepSeconds=0.30f,kStepSecondsPerSpeed=0.0007f,kMinStepSeconds=0.20f,kStepSecondsPerUnit=0.0015f;
+        constexpr float kLiftGame=2.5f,kLiftPerUnit=0.1f,kMaxLiftGame=8.0f,kDoubleSupport=0.05f;
+        // Catch steps shorter than kMinStepGame are not taken; feet within
+        // kTieGame of each other's travel are as far. Once the body is
+        // slower than kSettleSpeedGame, a foot farther than kSettleErrorGame
+        // from its standing place beside the body steps there.
+        constexpr float kMinStepGame=3.0f,kTieGame=4.0f,kSettleSpeedGame=12.0f,kSettleErrorGame=5.0f;
+        // Done: slower than this, both feet down a moment, no recent push.
+        constexpr float kStillGame=5.0f,kStillLanding=0.15f,kStillPush=0.3f,kBackstopSeconds=4.0f;
+        // The root follows the body (correction gain per second); a body
+        // this far ahead of the root has met an obstacle that stops it.
+        constexpr float kRootGain=10.0f,kMaxRootGame=250.0f,kBlockedGame=8.0f;
+        // Pose: blend in fast (the feet start where they stand), out slowly.
+        constexpr float kWeightInSeconds=0.08f,kWeightOutSeconds=0.35f;
+        // The pelvis sinks while stepping (knees bend), more when faster.
+        constexpr float kStandDropGame=1.5f,kStepDropGame=3.0f,kSpeedDropGame=4.0f,kDropSeconds=0.1f;
+        // The torso leans the way the body falls from its support (an
+        // inverted pendulum of kComHeightGame), and snaps along the push.
+        constexpr float kComHeightGame=70.0f,kMaxPendulumLean=0.3f,kMaxLean=0.4f,kLeanSeconds=0.07f;
+        constexpr float kWhipPerSpeed=0.22f/100.0f,kMaxWhip=0.35f,kWhipSeconds=0.22f;
+        constexpr float kLogPerSecond=6.0f,kLogBurst=12.0f,kDegrees=57.2958f;
+        constexpr std::size_t kRight=0,kLeft=1;
+        constexpr const char* kSideNames[]{"right","left"};
 
+        RE::NiPoint3 flat(const RE::NiPoint3& v){return {v.x,v.y,0.0f};}
         float length(const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
-        float omega(){return std::sqrt(kGravity/kComHeight);}
+        float dot(const RE::NiPoint3& a,const RE::NiPoint3& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        RE::NiPoint3 unit(const RE::NiPoint3& v){const float l=length(v);return l>1.0e-5f?v*(1.0f/l):RE::NiPoint3{};}
+        // FO4 heading: forward = (sin h, cos h), right = (cos h, -sin h).
+        RE::NiPoint3 forwardOf(float heading){return {std::sin(heading),std::cos(heading),0.0f};}
+        RE::NiPoint3 rightOf(float heading){return {std::cos(heading),-std::sin(heading),0.0f};}
+        float sideOf(std::size_t foot){return foot==kRight?1.0f:-1.0f;}
+        float smoother(float t){t=std::clamp(t,0.0f,1.0f);return t*t*t*(t*(t*6.0f-15.0f)+10.0f);}
+        float approach(float value,float target,float delta,float seconds){return value+(target-value)*(1.0f-std::exp(-delta/seconds));}
+        // Distance from p to the support (the line between two points), in the ground plane.
+        float outside(const RE::NiPoint3& p,const RE::NiPoint3& a,const RE::NiPoint3& b) {
+            const auto ab=flat(b-a),ap=flat(p-a);
+            const float span=dot(ab,ab);
+            const float t=span>1.0e-6f?std::clamp(dot(ap,ab)/span,0.0f,1.0f):0.0f;
+            return length(flat(ap-ab*t));
+        }
         float share(const char* limb) {
             const std::string_view name=limb?limb:"";
             if(name.starts_with("LArm_"sv)||name.starts_with("RArm_"sv))return kArmShare;
@@ -52,8 +86,6 @@ namespace redux::stumbles {
             if(name.starts_with("LLeg_"sv)||name.starts_with("RLeg_"sv))return kLegShare;
             return 1.0f;
         }
-        // FO4 heading: forward = (sin h, cos h).
-        float headingOf(const RE::NiPoint3& v){return std::atan2(v.x,v.y);}
         // Update ran first in this callback and keeps only live actors with
         // the same 3D, so an owned pointer with the same form is a live actor.
         RE::Actor* owned(const void* pointer,std::uint32_t form) {
@@ -61,47 +93,207 @@ namespace redux::stumbles {
             auto* actor=static_cast<RE::Actor*>(const_cast<void*>(pointer));
             return actor->GetFormID()==form?actor:nullptr;
         }
-        RE::Actor* loaded(const RE::ObjectRefHandle& handle,std::uint32_t form) {
-            const auto object=handle.get();
-            auto* actor=object?object->As<RE::Actor>():nullptr;
-            return actor&&actor->GetFormID()==form&&!actor->IsDeleted()?actor:nullptr;
+        // The foot bone nodes of the actor's 3D (right, left): their world
+        // translation is the ankle, written from the ragdoll's foot bodies.
+        std::array<RE::NiAVObject*,2> ankleNodes(RE::NiAVObject* root) {
+            constexpr const char* kNames[]{"RLeg_Foot","LLeg_Foot"};
+            std::array<RE::NiAVObject*,2> found{};if(!root)return found;
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
+            for(std::size_t cursor=0;cursor<count&&(!found[0]||!found[1]);++cursor) {
+                auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str())for(std::size_t s=0;s<2;++s)if(!found[s]&&_stricmp(name,kNames[s])==0)found[s]=node;
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
+                }
+            }
+            return found;
         }
+        RE::NiPoint3 worldOf(const RE::NiAVObject* node){return {node->world.translate.x,node->world.translate.y,node->world.translate.z};}
     }
 
     Runtime::Body* Runtime::find(const void* actor,std::uint32_t form) noexcept {
         for(auto& body:_bodies)if(body.actor==actor&&body.form==form)return &body;
         return nullptr;
     }
+
+    bool Runtime::begin(Body& body,RE::Actor* actor) noexcept {
+        auto* root=actor->Get3D();
+        const auto ankles=ankleNodes(root);
+        if(!root||!ankles[kRight]||!ankles[kLeft])return false;
+        const auto position=actor->GetPosition();const float heading=actor->data.angle.z;
+        body.root=reinterpret_cast<std::uintptr_t>(root);body.ankles=ankles;
+        body.scale=root->world.scale>0.1f&&std::isfinite(root->world.scale)?root->world.scale:1.0f;
+        body.centre=flat(position);body.start=body.centre;
+        float height=0.0f;
+        for(std::size_t s=0;s<2;++s){body.feet[s]={};body.feet[s].at=worldOf(ankles[s]);height+=body.feet[s].at.z-position.z;}
+        body.ankleHeight=std::clamp(height*0.5f,2.0f,14.0f);
+        body.halfWidth=std::clamp(dot(flat(body.feet[kRight].at-body.feet[kLeft].at),rightOf(heading))*0.5f,kMinWidthGame*0.5f+1.0f,12.0f);
+        for(auto& foot:body.feet)foot.at.z=position.z+body.ankleHeight;
+        body.lastSwing=static_cast<int>(actor->GetFormID()&1u); // uneven: which foot moves first varies by actor
+        spdlog::info("Shot stagger began: actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg",body.form,
+            length(flat(body.feet[kRight].at-body.feet[kLeft].at)),body.ankleHeight,heading*kDegrees);
+        return true;
+    }
+
     void Runtime::end(Body& body,RE::Actor* actor,const char* why) noexcept {
-        if(body.stepping) {
-            movement::release(body.form,actor,movement::Owner::Stumble);
-            const float moved=actor?length(RE::NiPoint3{actor->GetPosition().x-body.start.x,actor->GetPosition().y-body.start.y,0.0f}):0.0f;
-            spdlog::info("Shot stumble ended: actor={:08X} stepped {:.0f}cm of {:.0f}cm in {:.0f}ms, peak {:.2f}m/s, {} pushes ({})",body.form,
-                moved*100.0f/kUnitsPerMetre,length(body.owed)*100.0f,body.elapsed*1000.0f,body.peak,body.pushes,why);
-        }
+        (void)active_ragdoll::steer(body.actor,nullptr);(void)active_ragdoll::pose(body.actor,nullptr);
+        const float moved=actor?length(flat(actor->GetPosition()-body.start)):0.0f;
+        spdlog::info("Shot stagger ended: actor={:08X} moved {:.0f}cm in {:.0f}ms, {} steps, peak {:.2f}m/s, {} pushes, foot slip {:.1f}cm ({})",body.form,
+            moved*100.0f/kUnitsPerMetre,body.elapsed*1000.0f,body.steps,body.peak/kUnitsPerMetre,body.pushes,body.slip*100.0f/kUnitsPerMetre,why);
         body={};
     }
 
     void Runtime::push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass) noexcept {
-        RE::NiPoint3 along{direction.x,direction.y,0.0f};const float size=length(along);
-        if(!actor||!(size>1.0e-3f)||!(damage>0.0f))return;
-        along*=1.0f/size;
-        auto* body=find(actor,actor->GetFormID());
-        if(!body)for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
-        if(!body)return;
+        const auto along=unit(flat(direction));
+        if(!actor||!(length(along)>0.5f)||!(damage>0.0f))return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
-        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass;
-        body->velocity+=along*added;++body->pushes;body->sincePush=0.0f;
+        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre;
+        auto* body=find(actor,actor->GetFormID());
+        if(!body) {
+            if(added<kMinPushGame||active_ragdoll::seated(actor)||movement::leads(actor->GetFormID()))return;
+            if(!active_ragdoll::steering()||!active_ragdoll::poseReady(actor))return;
+            for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
+            if(!body)return;
+            if(!begin(*body,actor)){spdlog::info("Shot stagger of {:08X} refused: his foot nodes were not found",actor->GetFormID());*body={};return;}
+        }
+        body->velocity+=along*added;body->pushed=along;++body->pushes;body->sincePush=0.0f;body->ending=false;
+        body->whip=(std::min)(kMaxWhip,body->whip+added*kWhipPerSpeed);
         float speed=length(body->velocity);
-        const bool capped=speed>kMaxPushSpeed;
-        if(capped){body->velocity*=kMaxPushSpeed/speed;speed=kMaxPushSpeed;}
+        const bool capped=speed>kMaxPushGame;
+        if(capped){body->velocity*=kMaxPushGame/speed;speed=kMaxPushGame;}
         body->peak=(std::max)(body->peak,speed);
         if(_logBudget>=1.0f) {
             _logBudget-=1.0f;
-            spdlog::info("Shot stumble push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm (support {:.0f}cm){}",
-                body->form,limb?limb:"",damage,part,mass,added,speed,capped?" (capped)":"",speed/omega()*100.0f,kSupportRadius*100.0f,body->stepping?", stepping":"");
+            spdlog::info("Shot stagger push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm",
+                body->form,limb?limb:"",damage,part,mass,added/kUnitsPerMetre,speed/kUnitsPerMetre,capped?" (capped)":"",speed*speed/(2.0f*kBrakeGame)*100.0f/kUnitsPerMetre);
         }
+    }
+
+    void Runtime::step(Body& body,const RE::NiPoint3& root,float heading,float delta) noexcept {
+        // A body ahead of the root has met what stopped the character
+        // controller (a wall, another actor): it loses the speed into it.
+        const auto ahead=flat(body.centre-root);const float gap=length(ahead);
+        if(gap>kBlockedGame) {
+            const auto normal=ahead*(1.0f/gap);const float into=dot(body.velocity,normal);
+            if(into>0.0f)body.velocity-=normal*into;
+            body.centre=flat(root)+normal*kBlockedGame;
+        }
+        float speed=length(body.velocity);
+        if(speed>0.0f){body.velocity*=(std::max)(0.0f,speed-kBrakeGame*delta)/speed;speed=length(body.velocity);}
+        body.centre+=body.velocity*delta;
+        const auto forward=forwardOf(heading),right=rightOf(heading);
+        const auto along=unit(body.velocity);
+        // Where the swing foot lands, taking `time` to get there.
+        const auto target=[&](std::size_t foot,float time) {
+            const auto& stance=body.feet[1-foot].at;
+            const float travel=speed>0.0f?(std::min)(time,speed/kBrakeGame):0.0f;
+            const float landing=(std::max)(0.0f,speed-kBrakeGame*time);
+            auto at=body.centre+along*(speed*travel-0.5f*kBrakeGame*travel*travel+kLeadShare*landing*landing/(2.0f*kBrakeGame));
+            at+=forward*kFootForwardGame+right*(sideOf(foot)*body.halfWidth);
+            const float across=dot(flat(at-stance),right)*sideOf(foot);
+            if(across<kMinWidthGame)at+=right*(sideOf(foot)*(kMinWidthGame-across));
+            auto reach=flat(at-stance);const float far=length(reach);
+            if(far>kMaxStepGame)at=flat(stance)+reach*(kMaxStepGame/far);
+            at.z=root.z+body.ankleHeight;
+            return at;
+        };
+        const auto duration=[&](float distance){return std::clamp(kStepSeconds-kStepSecondsPerSpeed*speed,kMinStepSeconds,kStepSeconds)+kStepSecondsPerUnit*distance;};
+        bool swinging=false;
+        for(std::size_t s=0;s<2;++s) {
+            auto& foot=body.feet[s];
+            if(!foot.swinging)continue;
+            foot.time+=delta;
+            const float t=(std::min)(foot.time/foot.duration,1.0f);
+            // A later push moves the landing while the foot is still early in its swing.
+            if(t<0.6f){const auto again=target(s,foot.duration-foot.time);foot.to+=(again-foot.to)*(std::min)(1.0f,delta*10.0f);}
+            const auto across=foot.from+(foot.to-foot.from)*smoother(t);
+            foot.at={across.x,across.y,root.z+body.ankleHeight+foot.lift*std::sin(3.14159265f*t)};
+            if(t>=1.0f){foot.at=foot.to;foot.swinging=false;body.sinceLanding=0.0f;++body.steps;}
+            else swinging=true;
+        }
+        if(!swinging)body.sinceLanding+=delta;
+        // Ending: a swing in the air still lands, nothing new starts.
+        if(body.ending||swinging||body.sinceLanding<kDoubleSupport)return;
+        // Falling: the place the body stops lies outside his feet.
+        const auto rest=body.centre+along*(speed*speed/(2.0f*kBrakeGame));
+        const bool falling=outside(rest-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at)>kSupportRadiusGame+kStepMarginGame;
+        const auto start=[&](std::size_t foot,const RE::NiPoint3& to,const char* why) {
+            auto& f=body.feet[foot];
+            const float distance=length(flat(to-f.at));
+            f.from=f.at;f.to=to;f.time=0.0f;f.duration=duration(distance);f.lift=std::clamp(kLiftGame+kLiftPerUnit*distance,kLiftGame,kMaxLiftGame);f.swinging=true;
+            body.lastSwing=static_cast<int>(foot);
+            if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger step: actor={:08X} {} foot {:.0f}cm in {:.0f}ms at {:.2f}m/s ({})",body.form,kSideNames[foot],
+                distance*100.0f/kUnitsPerMetre,f.duration*1000.0f,speed/kUnitsPerMetre,why);}
+        };
+        if(falling) {
+            // The foot farther from where it must land moves; when both are
+            // about as far, the one the push leans toward, else the other one
+            // than last time. A step that would barely move is not taken.
+            std::array<RE::NiPoint3,2> to{};std::array<float,2> travel{};
+            for(std::size_t s=0;s<2;++s) {
+                to[s]=target(s,duration(length(flat(target(s,kStepSeconds)-body.feet[s].at))));
+                travel[s]=length(flat(to[s]-body.feet[s].at));
+            }
+            std::size_t best=travel[kRight]>travel[kLeft]?kRight:kLeft;
+            if(std::fabs(travel[kRight]-travel[kLeft])<kTieGame) {
+                const float lateral=dot(along,right);
+                best=std::fabs(lateral)>0.3f?(lateral>0.0f?kRight:kLeft):(body.lastSwing==static_cast<int>(kRight)?kLeft:kRight);
+            }
+            if(travel[best]>=kMinStepGame) {
+                start(best,to[best],"catching his balance");
+                body.settled=false;body.settleSteps=0;
+                return;
+            }
+        }
+        // Slowing down: each foot comes to its standing place beside the
+        // body, the one farther from it first, at most one step each.
+        if(speed<kSettleSpeedGame&&!body.settled) {
+            std::array<RE::NiPoint3,2> place{};std::array<float,2> error{};
+            for(std::size_t s=0;s<2;++s) {
+                place[s]=body.centre+forward*kFootForwardGame+right*(sideOf(s)*body.halfWidth);place[s].z=root.z+body.ankleHeight;
+                error[s]=length(flat(place[s]-body.feet[s].at));
+            }
+            const std::size_t foot=error[kRight]>error[kLeft]?kRight:kLeft;
+            if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling");return;}
+            body.settled=true;
+        }
+        if(speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled){body.ending=true;body.reason="caught himself";}
+    }
+
+    void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float delta) noexcept {
+        body.weight=std::clamp(body.weight+(body.ending?-delta/kWeightOutSeconds:delta/kWeightInSeconds),0.0f,1.0f);
+        const float speed=length(body.velocity);
+        const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
+        body.drop=approach(body.drop,stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f):kStandDropGame,delta,kDropSeconds);
+        // Lean: from the support to the body, plus the push's snap.
+        const auto forward=forwardOf(heading);
+        RE::NiPoint3 support{};
+        if(body.feet[kRight].swinging)support=body.feet[kLeft].at;
+        else if(body.feet[kLeft].swinging)support=body.feet[kRight].at;
+        else support=(body.feet[kRight].at+body.feet[kLeft].at)*0.5f;
+        const auto off=flat(body.centre-(support-forward*kFootForwardGame));
+        const float pendulum=(std::min)(std::atan(length(off)/kComHeightGame),kMaxPendulumLean);
+        body.whip*=std::exp(-delta/kWhipSeconds);
+        auto lean=unit(off)*pendulum+body.pushed*body.whip;
+        if(const float size=length(lean);size>kMaxLean)lean*=kMaxLean/size;
+        body.leanX=approach(body.leanX,lean.x,delta,kLeanSeconds);body.leanY=approach(body.leanY,lean.y,delta,kLeanSeconds);
+        // Model space of his skeleton at the root after this frame's move.
+        const auto predicted=root+rootVelocity*delta;
+        const float c=std::cos(heading),s=std::sin(heading),inverse=1.0f/body.scale;
+        const auto toModel=[&](const RE::NiPoint3& p) {
+            const float dx=p.x-predicted.x,dy=p.y-predicted.y;
+            return RE::NiPoint3{(dx*c-dy*s)*inverse,(dx*s+dy*c)*inverse,(p.z-predicted.z)*inverse};
+        };
+        const float w=body.weight*body.weight*(3.0f-2.0f*body.weight);
+        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{0.0f,0.0f}};
+        (void)active_ragdoll::pose(actor,&plan);
+        (void)active_ragdoll::steer(actor,&rootVelocity);
+        // Evidence: how far a planted foot's ragdoll drifts from where it landed.
+        if(w>0.99f)for(std::size_t i=0;i<2;++i)if(!body.feet[i].swinging&&body.ankles[i])
+            body.slip=(std::max)(body.slip,length(flat(worldOf(body.ankles[i])-body.feet[i].at)));
     }
 
     void Runtime::update(const ni::Frame& frame,bool enabled) noexcept {
@@ -109,59 +301,23 @@ namespace redux::stumbles {
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _logBudget=(std::min)(kLogBurst,_logBudget+delta*kLogPerSecond);
-        const float stepSpeed=kSupportRadius*omega();
         for(auto& body:_bodies) {
             if(!body.actor)continue;
             auto* actor=owned(body.actor,body.form);
-            if(!actor){end(body,loaded(body.handle,body.form),"no longer an active ragdoll");continue;}
-            const float speed=length(body.velocity);
-            if(!body.stepping) {
-                if(speed>stepSpeed&&!active_ragdoll::seated(actor)) {
-                    body.stepping=true;body.elapsed=0.0f;body.facing=actor->data.angle.z;
-                    const auto root=actor->GetPosition();body.start={root.x,root.y,0.0f};
-                    body.sampled=body.start;body.sampleIn=0.0f;
-                } else {
-                    // He stands against it.
-                    body.velocity*=std::exp(-delta/kStandSeconds);
-                    if(length(body.velocity)<0.01f)body={};
-                    continue;
-                }
-            }
+            if(!actor||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=body.root){end(body,nullptr,"no longer an active ragdoll");continue;}
+            if(movement::leads(body.form)){end(body,actor,"a hand holds him");continue;}
+            const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
             body.elapsed+=delta;body.sincePush+=delta;
-            // The push carries his body on while the steps brake it.
-            body.owed+=body.velocity*delta;
-            if(speed>0.0f)body.velocity*=(std::max)(0.0f,speed-kStepBrake*delta)/speed;
-            // How far he still has to walk along it.
-            const auto root=actor->GetPosition();
-            const RE::NiPoint3 moved{(root.x-body.start.x)/kUnitsPerMetre,(root.y-body.start.y)/kUnitsPerMetre,0.0f};
-            const float owed=length(body.owed);
-            const auto along=owed>1.0e-4f?body.owed*(1.0f/owed):RE::NiPoint3{};
-            const float behind=owed-(moved.x*along.x+moved.y*along.y);
-            if(speed<kStopSpeed&&behind<kArrive){end(body,actor,"caught himself");continue;}
-            if(body.sincePush>kMaxStepSeconds){end(body,actor,"backstop: still walking at the time limit");continue;}
-            const float walk=std::clamp((std::max)(speed,behind*kCatchUpRate),0.0f,kMaxLeadSpeed);
-            const float heading=owed>1.0e-4f?headingOf(body.owed):headingOf(body.velocity);
-            const float asked=behind>0.0f||speed>=kStopSpeed?walk*kUnitsPerMetre:0.0f;
-            if(!movement::lead(actor,movement::Owner::Stumble,heading,asked,&body.facing)) {
-                spdlog::info("Shot stumble of {:08X} not led: a hand holds him or he has no NPC movement controller",body.form);
-                body={};continue;
-            }
-            // Evidence for what moves him: the lead's request against his
-            // ground speed and direction, his controller's movement state
-            // (8 = led) and hostility, a few times a second.
-            if((body.sampleIn-=delta)<=0.0f&&_logBudget>=1.0f) {
-                _logBudget-=1.0f;
-                const float span=kTraceSeconds-body.sampleIn;
-                const RE::NiPoint3 step{root.x-body.sampled.x,root.y-body.sampled.y,0.0f};
-                const float ground=span>0.0f?length(step)/span:0.0f;
-                spdlog::info("Shot stumble trace: actor={:08X} t={:.0f}ms asked={:.0f}u/s heading={:.0f}deg ground={:.0f}u/s moving={:.0f}deg facing={:.0f}deg behind={:.0f}cm state={} hostile={}",
-                    body.form,body.elapsed*1000.0f,asked,heading*kDegrees,ground,length(step)>0.5f?headingOf(step)*kDegrees:0.0f,actor->data.angle.z*kDegrees,
-                    behind*100.0f,movement::movementState(actor),actor->GetHostileToActor(RE::PlayerCharacter::GetSingleton()));
-                body.sampled={root.x,root.y,0.0f};body.sampleIn=kTraceSeconds;
-            }
+            step(body,root,heading,delta);
+            if(!body.ending&&body.sincePush>kBackstopSeconds){body.ending=true;body.velocity={};body.reason="backstop: still stepping at the time limit";}
+            const auto toCentre=flat(body.centre-root)*kRootGain;
+            auto velocity=body.ending?toCentre:body.velocity+toCentre;
+            if(const float size=length(velocity);size>kMaxRootGame)velocity*=kMaxRootGame/size;
+            publish(body,actor,root,heading,velocity,delta);
+            if(body.ending&&body.weight<=0.0f)end(body,actor,body.reason);
         }
     }
     void Runtime::clear() noexcept {
-        for(auto& body:_bodies)if(body.actor)end(body,loaded(body.handle,body.form),"stumbles off");
+        for(auto& body:_bodies)if(body.actor)end(body,nullptr,"stumbles off");
     }
 }

@@ -120,7 +120,7 @@ namespace redux::held_actors {
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
         // He faces the way he walks.
-        if(!movement::lead(actor,movement::Owner::Hand,speed>0.0f?std::atan2(error.x,error.y):heading,speed,nullptr)){release(held,actor);return;}
+        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):heading,speed,nullptr)){release(held,actor);return;}
         if(!held.steering) {
             held.steering=true;
             spdlog::info("Held NPC {:08X} steered by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
@@ -130,7 +130,7 @@ namespace redux::held_actors {
         if(!held.steering)return;
         held.steering=false;
         spdlog::info("Held NPC {:08X} back to his own movement; animation-driven requests held off while led: {}",held.form,
-            movement::release(held.form,actor,movement::Owner::Hand));
+            movement::release(held.form,actor));
     }
     void Runtime::knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept {
         if(!actor||!actor->currentProcess)return;

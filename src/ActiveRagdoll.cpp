@@ -1,5 +1,6 @@
 #include "ActiveRagdoll.h"
 #include "Decals.h"
+#include "PoseMath.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -49,6 +50,40 @@ namespace redux::active_ragdoll {
         // misses that step and the character controller keeps its old velocity:
         // owned actors take the early dispatch at both sites.
         constexpr std::uintptr_t kMovementRoute=0xDCE360,kRouteEarlyCall=0xDCD9D3,kRouteLateCall=0xE0E8F0;
+        // The early route ends in the actor's move, CALL [RAX+0x568] at
+        // 140DCDF94 (Actor vfunc 0x140E0D9D0: actor, dt, displacement,
+        // rotation; every branch of the route reaches it). The displacement
+        // is in the actor's own frame (+y forward): the move rotates it by his
+        // heading and moves his character controller; rotation element 2 adds
+        // to his heading. Replacing the displacement moved a hostile NPC in
+        // combat at exactly the asked speed, through the controller's
+        // collision (bench, 2 Nov 2026; Docs ActiveRagdollSystemDesign.md, R1).
+        constexpr std::uintptr_t kMoveCall=0xDCDF94;
+        constexpr std::size_t kActorMoveSlot=0x568/sizeof(std::uintptr_t);
+        // A steered actor does not attack (a stagger is no time to aim).
+        // Actor actions reach the action processor 140E75200 through
+        // 140F9BEF0 (98 callers, the stagger start among them: MOV RDX,RCX;
+        // MOV RCX,[processor]; JMP 140E75200) and ActorMediator's re-dispatch
+        // (CALL at 140E75316). Its other direct callers are flight and hover
+        // actions (rows 77-80 and the flight state's own row), which no human
+        // takes. The processor returns false without cleanup when the actor's
+        // graph is not ready (140E75224); an attack action of a steered actor
+        // is refused the same way, before it starts. Action data (constructor
+        // 1401715E0): +0x08 source reference, +0x18 BGSAction. Attack actions
+        // are default objects: DEFAULT_OBJECT_DATA (143712E80, 0x20-byte rows)
+        // names each row, and the manager (accessor 14006BED0) holds row r's
+        // form at +0x20 + 8r (row 63, Action Stagger Start, is the +0x218 the
+        // hit stagger reads). The engine's own staggered flag (Actor+0x134 bit
+        // 10) is no substitute: no attack decision reads it (its readers are
+        // stagger refusal, hit processing, disarm, combat magic, interrupt
+        // cast and player code; bench research, 2 Nov 2026).
+        constexpr std::uintptr_t kPerformActionJump=0xF9BEFA,kRedispatchCall=0xE75316,kActionProcessor=0xE75200,kDefaultObjects=0x6BED0,kDefaultObjectTable=0x3712E80;
+        constexpr std::uintptr_t kActionSource=0x08,kActionForm=0x18,kDefaultObjectForms=0x20,kDefaultObjectRowBytes=0x20;
+        struct AttackRow {std::uint32_t row;const char* name;};
+        // Starts of attacks only: releases and interrupts still end one already under way.
+        constexpr AttackRow kAttackRows[]{{33,"Action LeftAttack"},{37,"Action RightAttack"},{41,"Action DualAttack"},{58,"Action Left Power Attack"},
+            {59,"Action Right Power Attack"},{60,"Action Dual Power Attack"},{61,"Action Left Sync Attack"},{62,"Action Right Sync Attack"},{112,"Action Melee"},
+            {113,"Action Fire Single"},{114,"Action Fire Charge"},{115,"Action Fire Charge Hold"},{116,"Action Fire Auto"},{118,"Action Throw"},{148,"Action Flip-Throw"}};
         // Every native caller of the graph manager's add (knock and push
         // 140ED7E20, death, get-up and the other ragdoll entries) wants the
         // ragdoll for the engine. On an owned manager Redux hands it back
@@ -282,6 +317,22 @@ namespace redux::active_ragdoll {
         // velocity and position gains, so an impulse carries the limb instead
         // of being matched back to the animation within a few steps.
         constexpr float kLooseGainScale=0.05f;
+        // Reactions, per owner (published by Update, read by the move and
+        // drive hooks). Root authority: whether he is steered and his world
+        // velocity (x, y float bits). Pose authority: the plan's floats under
+        // a sequence counter (odd while Update writes), whether a plan is
+        // active, and the animation skeleton the drive found the leg bones of.
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> steered{};
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> steerVelocity{};
+        constexpr std::size_t kPlanFloats=12; // weight, drop, lean x/y, ankles 2x3, foot pitch 2
+        std::array<std::array<std::atomic<std::uint32_t>,kPlanFloats>,Runtime::kActorCapacity> planValues{};
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> planSequence{};
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> planActive{};
+        std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> poseSkeleton{};
+        std::atomic<std::uint64_t> steeredMoves{},poseSteps{},poseRejected{},refusedAttacks{};
+        bool steeringReady{},attackRowsReady{};
+        // The attack action forms, bound once game data is ready (0: none).
+        std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
         std::uint32_t tick() noexcept {return static_cast<std::uint32_t>(GetTickCount64());}
         std::uint64_t packLoose(float strength,std::uint32_t at) {std::uint32_t bits{};std::memcpy(&bits,&strength,4);return std::uint64_t{bits}|(std::uint64_t{at}<<32);}
         // Strength left now: held at first, then eased back to none (smoothstep).
@@ -293,7 +344,7 @@ namespace redux::active_ragdoll {
             const float t=static_cast<float>(elapsed)/static_cast<float>(kLooseRecoverMs);
             return strength*(1.0f-t*t*(3.0f-2.0f*t));
         }
-        void clearLoose(std::size_t owner) noexcept;
+        void clearInputs(std::size_t owner) noexcept;
         // What the drive changed in one palette track to loosen bones: the
         // entries in use before (base), after (count), and each loose bone with
         // the entry it used.
@@ -383,6 +434,9 @@ namespace redux::active_ragdoll {
             if(!state.rigid.changed&&!state.powered.changed)return;
             loosened[slot]=state;loosenedSteps.fetch_add(1,std::memory_order_relaxed);
         }
+        // Pose authority (defined with the skeleton readers below).
+        void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
+        void applyPose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -393,7 +447,7 @@ namespace redux::active_ragdoll {
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
                 auto* master=tracks(output);
-                restore(slot,key,master);
+                restore(slot,key,master);restorePose(slot,key,master);
                 const auto applied=limping?applyLimp(output):apply(output,snap);
                 switch(applied) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
@@ -401,6 +455,7 @@ namespace redux::active_ragdoll {
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
                 if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master);
+                if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 break;
             }
             driveToPose(driver,deltaSeconds,context,output);
@@ -415,10 +470,8 @@ namespace redux::active_ragdoll {
         // mapped-back simulation, twist about local x) and the body-to-node
         // write applies it, keeping the simulated swing. The bones below the
         // hands (fingers, weapon) have no bodies and keep their animation pose.
-        struct Quat {float x,y,z,w;};
-        Quat multiply(const Quat& a,const Quat& b) {
-            return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
-        }
+        using pose_math::Quat;using pose_math::multiply;
+        static_assert(sizeof(Quat)==16);
         constexpr std::uintptr_t kDriverCharacter=0x68,kCharacterSetup=0x78,kSetupSkeleton=0x20; // hkbCharacter -> setup -> hkaSkeleton
         constexpr std::uintptr_t kSkeletonParents=0x18,kSkeletonBones=0x28,kSkeletonBoneCount=0x30,kBoneStride=0x10;
         constexpr const char* kHandBones[]{"RArm_Hand","LArm_Hand"};
@@ -504,8 +557,243 @@ namespace redux::active_ragdoll {
             }
             for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
-        // Clears everything impacts published for an owner (loosening and the watched bone).
-        void clearLoose(std::size_t owner) noexcept {
+        // Pose authority. The drive targets the animation pose in track 2
+        // (local hkQsTransforms of the animation skeleton); the reaction's
+        // procedural legs, pelvis and torso are written there before the
+        // native driveToPose, so the ragdoll is driven to them and postPhysics
+        // maps the simulated result back. The bones are found by name per
+        // skeleton (per drive thread, as handMap does). hkaSkeleton's
+        // reference pose (+0x38, count +0x40) is the bind pose the skin was
+        // made in, feet flat: a planted foot keeps that orientation (bench
+        // dump, 2 Nov 2026: count equals the bone count, COM 68.9 over Root).
+        constexpr std::uintptr_t kSkeletonReferencePose=0x38,kSkeletonReferenceCount=0x40;
+        constexpr std::size_t kPoseTranslation=0x00,kPoseScale=0x20;
+        constexpr const char* kLegBoneNames[3][2]{{"RLeg_Thigh","LLeg_Thigh"},{"RLeg_Calf","LLeg_Calf"},{"RLeg_Foot","LLeg_Foot"}};
+        struct LegMap {
+            std::uintptr_t skeleton{},parents{};std::int32_t count{};
+            std::int16_t com{-1},spine{-1};
+            std::array<std::int16_t,2> thigh{-1,-1},calf{-1,-1},foot{-1,-1};
+            std::array<pose_math::Quat,2> restFoot{};
+        };
+        std::int16_t parentOf(std::uintptr_t parents,std::int32_t bone){return read<std::int16_t>(parents+static_cast<std::uintptr_t>(bone)*2);}
+        pose_math::Transform localAt(const std::byte* pose,std::int32_t bone) {
+            float v[8]{};std::memcpy(v,pose+static_cast<std::size_t>(bone)*kPoseBoneBytes,sizeof(v));
+            return {{v[0],v[1],v[2]},{v[4],v[5],v[6],v[7]}};
+        }
+        // The bone's model transform from local transforms (parents precede
+        // their children, so the walk ends; scale is 1 on these bones).
+        bool modelAt(const std::byte* pose,std::uintptr_t parents,std::int32_t count,std::int32_t bone,pose_math::Transform& out) {
+            std::array<std::int32_t,24> chain{};std::size_t depth=0;
+            for(std::int32_t b=bone;b>=0;) {
+                if(b>=count||depth==chain.size())return false;
+                chain[depth++]=b;
+                const auto parent=parentOf(parents,b);
+                if(parent>=b)return false;
+                b=parent;
+            }
+            out={};
+            for(auto i=depth;i-->0;)out=pose_math::compose(out,localAt(pose,chain[i]));
+            return true;
+        }
+        bool descends(std::uintptr_t parents,std::int32_t bone,std::int32_t ancestor) {
+            for(std::int32_t b=bone,depth=0;b>=0&&depth<64;++depth){if(b==ancestor)return true;const auto parent=parentOf(parents,b);if(parent>=b)return false;b=parent;}
+            return false;
+        }
+        const LegMap* legMap(std::uintptr_t driver,std::int32_t poseBones) {
+            thread_local LegMap map{};thread_local std::uintptr_t failed{};
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto skeleton=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!skeleton||skeleton==failed)return nullptr;
+            const auto count=read<std::int32_t>(skeleton+kSkeletonBoneCount);
+            if(count!=poseBones||count<=0||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
+            if(map.skeleton==skeleton&&map.count==count)return &map;
+            const auto bones=read<std::uintptr_t>(skeleton+kSkeletonBones),parents=read<std::uintptr_t>(skeleton+kSkeletonParents);
+            const auto reference=read<std::uintptr_t>(skeleton+kSkeletonReferencePose);
+            LegMap found{skeleton,parents,count};
+            const auto fail=[&]{failed=skeleton;return nullptr;};
+            if(!bones||!parents||!reference||read<std::int32_t>(skeleton+kSkeletonReferenceCount)!=count)return fail();
+            for(std::int32_t i=0;i<count;++i) {
+                const auto* name=boneName(bones,i);if(!name)continue;
+                if(std::strcmp(name,"COM")==0)found.com=static_cast<std::int16_t>(i);
+                else if(std::strcmp(name,"Spine1")==0)found.spine=static_cast<std::int16_t>(i);
+                for(std::size_t s=0;s<2;++s) {
+                    if(std::strcmp(name,kLegBoneNames[0][s])==0)found.thigh[s]=static_cast<std::int16_t>(i);
+                    if(std::strcmp(name,kLegBoneNames[1][s])==0)found.calf[s]=static_cast<std::int16_t>(i);
+                    if(std::strcmp(name,kLegBoneNames[2][s])==0)found.foot[s]=static_cast<std::int16_t>(i);
+                }
+            }
+            // Each leg a chain under the COM, the spine under it too.
+            if(found.com<0||found.spine<0||!descends(parents,found.spine,found.com))return fail();
+            const auto* rest=reinterpret_cast<const std::byte*>(reference);
+            for(std::size_t s=0;s<2;++s) {
+                if(found.thigh[s]<0||found.calf[s]<0||found.foot[s]<0||parentOf(parents,found.calf[s])!=found.thigh[s]||
+                    parentOf(parents,found.foot[s])!=found.calf[s]||!descends(parents,found.thigh[s],found.com))return fail();
+                pose_math::Transform foot{};
+                if(!modelAt(rest,parents,count,found.foot[s],foot))return fail();
+                found.restFoot[s]=pose_math::normalized(foot.q);
+            }
+            map=found;return &map;
+        }
+        bool readPlan(std::size_t owner,PosePlan& out) noexcept {
+            if(!planActive[owner].load(std::memory_order_acquire))return false;
+            for(int attempt=0;attempt<3;++attempt) {
+                const auto sequence=planSequence[owner].load(std::memory_order_acquire);
+                if(sequence&1u)continue;
+                std::array<float,kPlanFloats> v{};
+                for(std::size_t i=0;i<kPlanFloats;++i)v[i]=bitsFloat(planValues[owner][i].load(std::memory_order_relaxed));
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if(planSequence[owner].load(std::memory_order_relaxed)!=sequence)continue;
+                out.weight=v[0];out.pelvisDrop=v[1];out.leanX=v[2];out.leanY=v[3];
+                out.ankles[0]={v[4],v[5],v[6]};out.ankles[1]={v[7],v[8],v[9]};out.footPitch={v[10],v[11]};
+                return true;
+            }
+            return false;
+        }
+        // The bones the pose wrote, with what they held before and what was
+        // written: a track the graph has not regenerated since still holds
+        // the edit and is put back before every drive, so substeps never
+        // compound it (as for loosening).
+        constexpr std::size_t kPoseEditBones=8; // COM, Spine1, thighs, calves, feet
+        struct PoseEdit {
+            std::uintptr_t driver{};TrackMaster* master{};std::uint32_t count{};
+            std::array<std::int16_t,kPoseEditBones> bones{};
+            std::array<std::array<std::byte,kPoseBoneBytes>,kPoseEditBones> original{},written{};
+        };
+        std::array<PoseEdit,kDriverSlots> poseEdits{};
+        std::byte* poseTrack(TrackMaster* master,std::int32_t& bones) noexcept {
+            if(!master||master->numTracks<=static_cast<std::int32_t>(kPoseTrack))return nullptr;
+            const auto& header=reinterpret_cast<TrackHeader*>(master+1)[kPoseTrack];
+            if(!usable(*master,header,kPoseBoneBytes)||header.elementSize!=static_cast<std::int16_t>(kPoseBoneBytes))return nullptr;
+            bones=header.numData;return data(master,header);
+        }
+        void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+            auto& edit=poseEdits[slot];
+            if(!edit.master)return;
+            const auto done=edit;edit={};
+            std::int32_t bones=0;auto* pose=done.driver==driver&&done.master==master?poseTrack(master,bones):nullptr;
+            for(std::uint32_t i=0;pose&&i<done.count;++i) {
+                auto* at=pose+static_cast<std::size_t>(done.bones[i])*kPoseBoneBytes;
+                if(done.bones[i]<bones&&std::memcmp(at,done.written[i].data(),kPoseBoneBytes)==0)std::memcpy(at,done.original[i].data(),kPoseBoneBytes);
+            }
+        }
+        void writeRotation(std::byte* pose,std::int32_t bone,const pose_math::Quat& q) {
+            const float v[4]{q.x,q.y,q.z,q.w};std::memcpy(pose+static_cast<std::size_t>(bone)*kPoseBoneBytes+kPoseRotation,v,sizeof(v));
+        }
+        void writeTranslation(std::byte* pose,std::int32_t bone,const pose_math::Vec& t) {
+            const float v[3]{t.x,t.y,t.z};std::memcpy(pose+static_cast<std::size_t>(bone)*kPoseBoneBytes+kPoseTranslation,v,sizeof(v));
+        }
+        bool finite(const pose_math::Quat& q){return std::isfinite(q.x)&&std::isfinite(q.y)&&std::isfinite(q.z)&&std::isfinite(q.w);}
+        bool unitScale(const std::byte* pose,std::int32_t bone) {
+            float s[3]{};std::memcpy(s,pose+static_cast<std::size_t>(bone)*kPoseBoneBytes+kPoseScale,sizeof(s));
+            return std::fabs(s[0]-1.0f)<0.02f&&std::fabs(s[1]-1.0f)<0.02f&&std::fabs(s[2]-1.0f)<0.02f;
+        }
+        // The plan's pose on the owner's first graph, blended by its weight.
+        // The pelvis sinks further whenever a foot target is out of the legs'
+        // reach, so a long step plants instead of hovering.
+        void applyPose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+            if(!master||slot%Runtime::kGraphCapacity)return;
+            using namespace pose_math;
+            const auto owner=slot/Runtime::kGraphCapacity;
+            std::int32_t bones=0;auto* pose=poseTrack(master,bones);
+            const auto* map=pose?legMap(driver,bones):nullptr;
+            poseSkeleton[owner].store(map?map->skeleton:0,std::memory_order_relaxed);
+            PosePlan plan{};
+            if(!map||!readPlan(owner,plan))return;
+            const float w=std::clamp(plan.weight,0.0f,1.0f);
+            if(!(w>0.0f))return;
+            const std::array<std::int16_t,kPoseEditBones> edited{map->com,map->spine,map->thigh[0],map->thigh[1],map->calf[0],map->calf[1],map->foot[0],map->foot[1]};
+            for(const auto bone:edited)if(!unitScale(pose,bone)){poseRejected.fetch_add(1,std::memory_order_relaxed);return;}
+            PoseEdit edit{driver,master,static_cast<std::uint32_t>(edited.size()),edited};
+            for(std::size_t i=0;i<edited.size();++i)std::memcpy(edit.original[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
+            const auto undo=[&]{for(std::size_t i=0;i<edited.size();++i)std::memcpy(pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,edit.original[i].data(),kPoseBoneBytes);
+                poseRejected.fetch_add(1,std::memory_order_relaxed);};
+            const auto parents=map->parents;const auto count=map->count;
+            Transform comParent{},com{};
+            if(!modelAt(pose,parents,count,parentOf(parents,map->com),comParent)||!modelAt(pose,parents,count,map->com,com)){undo();return;}
+            const std::array<Vec,2> ankles{Vec{plan.ankles[0].x,plan.ankles[0].y,plan.ankles[0].z},Vec{plan.ankles[1].x,plan.ankles[1].y,plan.ankles[1].z}};
+            // Reach: how far the hips must come down for both targets.
+            float reachDrop=0.0f;
+            for(std::size_t s=0;s<2;++s) {
+                Transform hip{},knee{},ankle{};
+                if(!modelAt(pose,parents,count,map->thigh[s],hip)||!modelAt(pose,parents,count,map->calf[s],knee)||!modelAt(pose,parents,count,map->foot[s],ankle)){undo();return;}
+                const Vec target=lerp(ankle.t,ankles[s],w);
+                const float legLength=(length(knee.t-hip.t)+length(ankle.t-knee.t))*kMaxExtension*0.98f;
+                const float across=std::hypot(target.x-hip.t.x,target.y-hip.t.y);
+                if(across<legLength)reachDrop=(std::max)(reachDrop,(hip.t.z-target.z)-std::sqrt(legLength*legLength-across*across));
+            }
+            const float drop=(std::max)(plan.pelvisDrop*w,reachDrop);
+            writeTranslation(pose,map->com,rotate(conjugate(comParent.q),(com.t-Vec{0.0f,0.0f,drop})-comParent.t));
+            // The torso leans about the spine's root.
+            const Vec lean{plan.leanX,plan.leanY,0.0f};
+            if(length(lean)>1.0e-4f) {
+                Transform spineParent{},spine{};
+                if(!modelAt(pose,parents,count,parentOf(parents,map->spine),spineParent)||!modelAt(pose,parents,count,map->spine,spine)){undo();return;}
+                const Quat tilt=axisAngle(normalized(cross({0.0f,0.0f,1.0f},lean),{1.0f,0.0f,0.0f}),length(lean)*w);
+                writeRotation(pose,map->spine,localRotation(spineParent.q,multiply(tilt,spine.q)));
+            }
+            for(std::size_t s=0;s<2;++s) {
+                Transform pelvis{},hip{},knee{},ankle{};
+                if(!modelAt(pose,parents,count,parentOf(parents,map->thigh[s]),pelvis)||!modelAt(pose,parents,count,map->thigh[s],hip)||
+                    !modelAt(pose,parents,count,map->calf[s],knee)||!modelAt(pose,parents,count,map->foot[s],ankle)){undo();return;}
+                // Knees forward, a little outward (right is +x).
+                const Vec pole=normalized(Vec{s==0?0.2f:-0.2f,1.0f,0.0f},{0.0f,1.0f,0.0f});
+                const auto leg=solveLeg(hip,knee,ankle,lerp(ankle.t,ankles[s],w),pole,w);
+                const Quat foot=slerp(ankle.q,multiply(axisAngle({1.0f,0.0f,0.0f},plan.footPitch[s]),map->restFoot[s]),w);
+                const Quat thighLocal=localRotation(pelvis.q,leg.thigh),calfLocal=localRotation(leg.thigh,leg.calf),footLocal=localRotation(leg.calf,foot);
+                if(!finite(thighLocal)||!finite(calfLocal)||!finite(footLocal)){undo();return;}
+                writeRotation(pose,map->thigh[s],thighLocal);writeRotation(pose,map->calf[s],calfLocal);writeRotation(pose,map->foot[s],footLocal);
+            }
+            for(std::size_t i=0;i<edited.size();++i)std::memcpy(edit.written[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
+            poseEdits[slot]=edit;poseSteps.fetch_add(1,std::memory_order_relaxed);
+        }
+        // Root authority: the actor's own move, for every actor. A steered
+        // owner's step is replaced by his steering velocity in his own frame,
+        // and his heading is kept; then the move runs as the engine called it
+        // (through his vtable, as the hooked call did).
+        void steeredMove(RE::Actor* actor,float delta,float* displacement,float* rotation) noexcept {
+            const auto key=reinterpret_cast<std::uintptr_t>(actor);
+            for(std::size_t i=0;key&&displacement&&i<ownedActors.size();++i) {
+                if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+                if(!steered[i].load(std::memory_order_acquire))break;
+                const auto packed=steerVelocity[i].load(std::memory_order_relaxed);
+                const float x=bitsFloat(static_cast<std::uint32_t>(packed)),y=bitsFloat(static_cast<std::uint32_t>(packed>>32));
+                const float heading=actor->data.angle.z,c=std::cos(heading),s=std::sin(heading);
+                displacement[0]=(x*c-y*s)*delta;displacement[1]=(x*s+y*c)*delta;
+                if(rotation)rotation[2]=0.0f;
+                steeredMoves.fetch_add(1,std::memory_order_relaxed);
+                break;
+            }
+            using Move=void(*)(RE::Actor*,float,float*,float*);
+            const auto* vtable=*reinterpret_cast<const std::uintptr_t* const*>(actor);
+            reinterpret_cast<Move>(vtable[kActorMoveSlot])(actor,delta,displacement,rotation);
+        }
+        // Every actor action, any thread: a steered owner's attack starts are
+        // refused (compares pointers only, then reads the action data the
+        // engine passed); everything else goes to the engine's processor.
+        using ProcessAction=bool(*)(void*,void*);
+        ProcessAction processAction{};
+        bool performAction(void* processor,void* data) noexcept {
+            const auto address=reinterpret_cast<std::uintptr_t>(data);
+            const auto source=address?read<std::uintptr_t>(address+kActionSource):0;
+            for(std::size_t i=0;source&&i<ownedActors.size();++i) {
+                if(ownedActors[i].load(std::memory_order_acquire)!=source)continue;
+                if(!steered[i].load(std::memory_order_acquire))break;
+                const auto action=read<std::uintptr_t>(address+kActionForm);
+                for(const auto& attack:attackActions)if(action&&attack.load(std::memory_order_relaxed)==action){refusedAttacks.fetch_add(1,std::memory_order_relaxed);return false;}
+                break;
+            }
+            return processAction(processor,data);
+        }
+        std::size_t ownerIndex(const void* actor) noexcept {
+            const auto key=reinterpret_cast<std::uintptr_t>(actor);
+            for(std::size_t i=0;key&&i<ownedActors.size();++i)if(ownedActors[i].load(std::memory_order_acquire)==key)return i;
+            return Runtime::kActorCapacity;
+        }
+        // Clears everything impacts and reactions published for an owner
+        // (loosening, the watched bone, root and pose authority).
+        void clearInputs(std::size_t owner) noexcept {
+            steered[owner].store(false,std::memory_order_release);planActive[owner].store(false,std::memory_order_release);
+            poseSkeleton[owner].store(0,std::memory_order_relaxed);
             looseCount[owner].store(0,std::memory_order_release);follow[owner].store(0.0f,std::memory_order_relaxed);
             for(std::uint32_t b=0;b<kMaxRagdollBones;++b)loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
             watchBone[owner].store(0,std::memory_order_release);
@@ -572,7 +860,7 @@ namespace redux::active_ragdoll {
         bool publishOwner(std::size_t i,std::uintptr_t actor,std::uintptr_t manager,std::uintptr_t world) {
             std::uintptr_t empty=0;
             if(i>=ownedManagers.size())return false;
-            clearLoose(i);
+            clearInputs(i);
             limp[i].store(false,std::memory_order_relaxed);engineWorld[i].store(false,std::memory_order_relaxed);
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             if(!ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel))return false;
@@ -594,7 +882,7 @@ namespace redux::active_ragdoll {
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
-                limp[i].store(false,std::memory_order_relaxed);clearLoose(i);
+                limp[i].store(false,std::memory_order_relaxed);clearInputs(i);
                 for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
@@ -769,6 +1057,51 @@ namespace redux::active_ragdoll {
         if(owner>=Runtime::kActorCapacity)return {};
         return {bitsFloat(watchNow[owner].load(std::memory_order_relaxed)),bitsFloat(watchPeak[owner].load(std::memory_order_relaxed))};
     }
+    bool steer(const void* actor,const RE::NiPoint3* velocity) noexcept {
+        const auto owner=ownerIndex(actor);
+        if(owner>=Runtime::kActorCapacity||!steeringReady)return false;
+        if(!velocity){steered[owner].store(false,std::memory_order_release);return true;}
+        if(!std::isfinite(velocity->x)||!std::isfinite(velocity->y))return false;
+        steerVelocity[owner].store(std::uint64_t{floatBits(velocity->x)}|(std::uint64_t{floatBits(velocity->y)}<<32),std::memory_order_relaxed);
+        steered[owner].store(true,std::memory_order_release);
+        return true;
+    }
+    bool pose(const void* actor,const PosePlan* plan) noexcept {
+        const auto owner=ownerIndex(actor);
+        if(owner>=Runtime::kActorCapacity)return false;
+        if(!plan){planActive[owner].store(false,std::memory_order_release);return true;}
+        const std::array<float,kPlanFloats> v{plan->weight,plan->pelvisDrop,plan->leanX,plan->leanY,plan->ankles[0].x,plan->ankles[0].y,plan->ankles[0].z,
+            plan->ankles[1].x,plan->ankles[1].y,plan->ankles[1].z,plan->footPitch[0],plan->footPitch[1]};
+        for(const float value:v)if(!std::isfinite(value))return false;
+        // Sequence lock: odd while writing; the drive retries or skips a torn read.
+        const auto sequence=planSequence[owner].load(std::memory_order_relaxed);
+        planSequence[owner].store(sequence+1,std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        for(std::size_t i=0;i<kPlanFloats;++i)planValues[owner][i].store(floatBits(v[i]),std::memory_order_relaxed);
+        planSequence[owner].store(sequence+2,std::memory_order_release);
+        planActive[owner].store(true,std::memory_order_release);
+        return true;
+    }
+    bool poseReady(const void* actor) noexcept {
+        const auto owner=ownerIndex(actor);
+        return owner<Runtime::kActorCapacity&&poseSkeleton[owner].load(std::memory_order_relaxed)!=0;
+    }
+    bool steering() noexcept {return steeringReady;}
+    void bindActions() noexcept {
+        if(!attackRowsReady)return;
+        using DefaultObjects=std::uintptr_t(*)();
+        const auto base=REL::Module::get().base();
+        const auto manager=reinterpret_cast<DefaultObjects>(base+kDefaultObjects)();
+        std::size_t bound=0;
+        for(std::size_t i=0;manager&&i<std::size(kAttackRows);++i) {
+            auto* form=reinterpret_cast<RE::TESForm*>(read<std::uintptr_t>(manager+kDefaultObjectForms+kAttackRows[i].row*sizeof(std::uintptr_t)));
+            const bool action=form&&form->GetFormType()==RE::ENUM_FORM_ID::kAACT;
+            attackActions[i].store(action?reinterpret_cast<std::uintptr_t>(form):0,std::memory_order_relaxed);
+            bound+=action;
+        }
+        if(bound==std::size(kAttackRows))spdlog::info("Active ragdoll attack hold ready: {} attack actions bound",bound);
+        else spdlog::warn("Active ragdoll attack hold: {} of {} attack actions bound; staggered NPCs may attack with the rest",bound,std::size(kAttackRows));
+    }
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();
@@ -792,6 +1125,25 @@ namespace redux::active_ragdoll {
         skeletonReady=read<std::uintptr_t>(base+kRagdollInterfaceVtable+kSkeletonGetterSlot)==base+kSkeletonGetter&&
             std::memcmp(reinterpret_cast<void*>(base+kSkeletonGetter),"\x48\x8b\x41\x18\x48\x8b\x40\x40\xc3",9)==0;
         if(!skeletonReady)spdlog::warn("Active ragdoll skeleton getter preflight failed; shots push limbs without loosening them");
+        // Optional: shot stumbles steer the root only through the verified
+        // move call (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
+        steeringReady=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
+        if(!steeringReady)spdlog::warn("Active ragdoll move-call preflight failed; shot stumbles unavailable");
+        // Optional: steered actors attack on unless both routes into the
+        // action processor, the default-object accessor and every attack
+        // row's name check out.
+        const bool thunk=std::memcmp(reinterpret_cast<void*>(base+kPerformActionJump-10),"\x48\x8b\xd1\x48\x8b\x0d",6)==0&&read<std::uint8_t>(base+kPerformActionJump)==0xE9&&
+            base+kPerformActionJump+5+read<std::int32_t>(base+kPerformActionJump+1)==base+kActionProcessor&&
+            std::memcmp(reinterpret_cast<void*>(base+kRedispatchCall-6),"\x48\x8b\xd0\x48\x8b\xcf",6)==0&&read<std::uint8_t>(base+kRedispatchCall)==0xE8&&
+            base+kRedispatchCall+5+read<std::int32_t>(base+kRedispatchCall+1)==base+kActionProcessor;
+        const bool accessor=std::memcmp(reinterpret_cast<void*>(base+kDefaultObjects),"\x40\x53\x48\x83\xec\x20\x48\x89\x7c\x24\x38\x8b\x3d",13)==0;
+        bool rows=true;
+        for(const auto& attack:kAttackRows) {
+            const auto* name=reinterpret_cast<const char*>(read<std::uintptr_t>(base+kDefaultObjectTable+attack.row*kDefaultObjectRowBytes));
+            rows&=name&&std::strcmp(name,attack.name)==0;
+        }
+        attackRowsReady=steeringReady&&thunk&&accessor&&rows;
+        if(steeringReady&&!attackRowsReady)spdlog::warn("Active ragdoll attack-hold preflight failed (action thunk={} default objects={} attack rows={}); staggered NPCs may attack",thunk,accessor,rows);
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
@@ -804,6 +1156,13 @@ namespace redux::active_ragdoll {
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
         postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
         nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&twistedNodeFromBody)));
+        // An indirect call: the replacement calls the actor's own vfunc itself.
+        if(steeringReady)(void)F4SE::GetTrampoline().write_call<6>(base+kMoveCall,reinterpret_cast<std::uintptr_t>(&steeredMove));
+        if(attackRowsReady) {
+            processAction=reinterpret_cast<ProcessAction>(base+kActionProcessor);
+            (void)F4SE::GetTrampoline().write_branch<5>(base+kPerformActionJump,reinterpret_cast<std::uintptr_t>(&performAction));
+            (void)F4SE::GetTrampoline().write_call<5>(base+kRedispatchCall,reinterpret_cast<std::uintptr_t>(&performAction));
+        }
         installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add, set-world and driver-reset sites verified");return true;
     }
 
@@ -1014,6 +1373,9 @@ namespace redux::active_ragdoll {
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
             const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
             if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
+            const auto moves=steeredMoves.exchange(0,std::memory_order_relaxed),posed=poseSteps.exchange(0,std::memory_order_relaxed),
+                rejected=poseRejected.exchange(0,std::memory_order_relaxed),attacks=refusedAttacks.exchange(0,std::memory_order_relaxed);
+            if(moves||posed||rejected||attacks)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={}",moves,posed,rejected,attacks);
             _logInterval=1.0f;
         }
     }

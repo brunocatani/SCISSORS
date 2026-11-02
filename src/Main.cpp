@@ -62,7 +62,7 @@ namespace redux {
             blood::enable(_services.settings.blood);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
             // The wound test mode promises hits never push NPCs.
-            ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&movement::installed());
+            ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::steering());
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
             blood::update(_services,frame);
@@ -211,7 +211,7 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
-        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();movement::bindNames();runtime().connect();break;
+        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();movement::bindNames();active_ragdoll::bindActions();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
         case F4SE::MessagingInterface::kPostLoadGame:
@@ -253,7 +253,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)redux::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
         (void)redux::active_ragdoll::install();
-        // Optional: a failed preflight leaves held NPCs and shot stumbles off.
+        // Optional: a failed preflight leaves held NPCs off.
         (void)redux::movement::install();
         // Optional: a failed preflight leaves held NPCs unaffected.
         (void)redux::held_actors::install();
