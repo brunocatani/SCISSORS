@@ -130,6 +130,8 @@ namespace redux {
     // One event-driven worker, no polling/timer and no engine access. Watches
     // file names and writes (not last-access), including optional-file removal.
     class Configuration::Watcher {
+        static constexpr int kReloadAttempts=20;
+        static constexpr DWORD kReloadRetryMs=50;
         Configuration& _owner;
         Handle _directory,_stop,_changed;
         OVERLAPPED _overlapped{};
@@ -161,7 +163,11 @@ namespace redux {
                         offset+=event->NextEntryOffset;
                     }
                     arm(); // Capture edits that happen while the files are read.
-                    if(relevant)(void)_owner.reload();
+                    // An editor or a replace can hold a file for a moment. This edit's
+                    // notification is already consumed, so a failed read retries here
+                    // or the edit would be lost until the next change.
+                    if(relevant)for(int attempt=1;!_owner.reload()&&attempt<kReloadAttempts;++attempt)
+                        if(WaitForSingleObject(_stop.value,kReloadRetryMs)==WAIT_OBJECT_0)return;
                 }
             }catch(const std::exception& error){try{spdlog::error("Redux live configuration stopped: {}",error.what());}catch(...) {}}
             catch(...){try{spdlog::error("Redux live configuration stopped after an unexpected failure");}catch(...) {}}
