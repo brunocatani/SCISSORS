@@ -6,8 +6,8 @@
 
 namespace RE { class Actor; class HitData; }
 
-// Wounds and blood spatter for every hit on an NPC, in place of the vanilla
-// blood decals (Docs/SCISSORS_Redux/docs/BloodAndWounds.md).
+// Wounds and blood spatter for every hit on an NPC, on top of the vanilla
+// blood decals.
 //
 // Thread model: actor_hits calls onHit on the thread that processes the hit,
 // after the vanilla handler placed its own decals, mist and sound. There Redux

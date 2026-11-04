@@ -55,7 +55,7 @@ namespace scissors::configuration {
         Metadata{Setting::TestbenchTelemetry, Group::Developer, "bDebugTestbenchTelemetry", false,
             "Publishes every melee contact, strike and blade entry into the test bench's shared-memory ring (Local\\RPS_Telemetry_SCISSORS_Redux) for recordings and replays. No gameplay effect. Applies live."},
         Metadata{Setting::Blood, Group::Consumer, "bBloodEffects", true,
-            "Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on. Replaces the game's blood decals. Applies live."},
+            "Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood. Applies live."},
         Metadata{Setting::InvincibleNpcs, Group::Developer, "bDebugInvincibleNpcs", false,
             "Testing wounds: hits on NPCs deal no health or limb damage, never stagger and never push them, so they cannot die or be dismembered. Wounds and blood still appear. AI keeps running (the console's tai stops it). Applies live."},
         Metadata{Setting::ActiveRagdoll, Group::Developer, "bActiveRagdoll", false,
