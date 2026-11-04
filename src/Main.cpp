@@ -18,11 +18,27 @@
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
+#include <RPS/Runtime/RequiredUpdate.h>
 #include <Windows.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <atomic>
 
 namespace redux {
+    namespace {
+        // A loaded ROCK that does not serve the API Redux was built for stops the
+        // game at the main menu (RPS/Runtime/RequiredUpdate.h); a missing ROCK does
+        // not. Redux requests the exact versions its ROCK headers declare, so every
+        // version refusal is a real mismatch.
+        bool isVersionRefusal(Status status) {
+            return status==Status::UnknownInterface||status==Status::UnsupportedMajor||status==Status::UnsupportedMinor||
+                status==Status::TableTooSmall||status==Status::InvalidSize;
+        }
+        void reportRockMismatch(const char* reason) {
+            spdlog::critical("SCISSORS Redux does not work with the loaded ROCK ({}): the game stops at the main menu until they match",reason);
+            RPS::Runtime::RequiredUpdate::report(L"SCISSORS Redux does not work with the installed ROCK: they were built for "
+                L"different ROCK versions. Install matching versions of ROCK and SCISSORS Redux.");
+        }
+    }
     class Runtime {
         rock::api::Client _client;
         const rock::api::core::Api* _core{};
@@ -172,8 +188,14 @@ namespace redux {
             if(_client.owner()||_faulted.load(std::memory_order_acquire))return;
             run([&] {
                 const auto module=GetModuleHandleW(L"ROCK.dll");
-                const auto query=module?reinterpret_cast<rock::api::QueryInterfaceV1>(GetProcAddress(module,rock::api::kQueryExportName)):nullptr;
-                if(const auto status=_client.connect(query,"SCISSORS_Redux");status!=Status::Ok){spdlog::warn("ROCK provider unavailable (status={}); waiting for the next load event",static_cast<unsigned>(status));return;}
+                if(!module){spdlog::warn("ROCK.dll is not loaded; NPC features stay off");return;}
+                const auto query=reinterpret_cast<rock::api::QueryInterfaceV1>(GetProcAddress(module,rock::api::kQueryExportName));
+                if(!query){reportRockMismatch("no ROCKAPI_QueryInterfaceV1 export");return;}
+                if(const auto status=_client.connect(query,"SCISSORS_Redux");status!=Status::Ok){
+                    spdlog::warn("ROCK provider unavailable (status={}); waiting for the next load event",static_cast<unsigned>(status));
+                    if(isVersionRefusal(status))reportRockMismatch("Core");
+                    return;
+                }
                 constexpr auto corePermissions=static_cast<std::uint32_t>(rock::api::core::Permission::Read)|static_cast<std::uint32_t>(rock::api::core::Permission::Callbacks);
                 const auto coreStatus=_client.acquire(corePermissions,_core);
                 const auto nativeStatus=coreStatus==Status::Ok?_client.acquire(ni::kSupportedPermissions,_services.native):Status::NotReady;
@@ -181,16 +203,19 @@ namespace redux {
                 if(coreStatus!=Status::Ok||nativeStatus!=Status::Ok||handsStatus!=Status::Ok) {
                     spdlog::error("ROCK Core / NativeInteraction / Hands 2.0 unavailable: core={} native={} hands={}",static_cast<unsigned>(coreStatus),
                         static_cast<unsigned>(nativeStatus),static_cast<unsigned>(handsStatus));
+                    if(isVersionRefusal(coreStatus)||isVersionRefusal(nativeStatus)||isVersionRefusal(handsStatus))reportRockMismatch("Core, NativeInteraction or Hands");
                     _client.close();_services.native=nullptr;_services.hands=nullptr;return;
                 }
                 // Held-NPC behaviour only; grabbing itself is ROCK's.
                 constexpr auto grabPermissions=static_cast<std::uint32_t>(rock::api::grab::Permission::Read)|static_cast<std::uint32_t>(rock::api::grab::Permission::Write);
                 if(const auto status=_client.acquire(grabPermissions,_services.grab);status!=Status::Ok){
                     _services.grab=nullptr;spdlog::warn("ROCK Grab 2.0 unavailable (status={}); held NPCs stay unaffected",static_cast<unsigned>(status));
+                    if(isVersionRefusal(status))reportRockMismatch("Grab");
                 }
                 // Blood spatter only; wounds and every other feature run without it.
                 if(const auto status=_client.acquire(static_cast<std::uint32_t>(rock::api::collision::Permission::Read),_services.collision);status!=Status::Ok){
                     _services.collision=nullptr;spdlog::warn("ROCK Collision 2.0 unavailable (status={}); blood spatter disabled",static_cast<unsigned>(status));
+                    if(isVersionRefusal(status))reportRockMismatch("Collision");
                 }
                 _services.owner=_client.owner();_services.configurationRevision=0;
                 if(_core->registerFrameCallback(_services.owner,&onFrame,this,&_frameCallback)!=Status::Ok){_client.close();_services.owner=0;spdlog::error("ROCK frame callback registration failed");return;}
@@ -211,7 +236,10 @@ namespace redux {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
-        case F4SE::MessagingInterface::kGameDataReady:blood::bindArt();movement::bindNames();active_ragdoll::bindActions();runtime().connect();break;
+        case F4SE::MessagingInterface::kGameDataReady:
+            // Before connect() can find a version mismatch.
+            if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS Redux: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
+            blood::bindArt();movement::bindNames();active_ragdoll::bindActions();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
         case F4SE::MessagingInterface::kPostLoadGame:
