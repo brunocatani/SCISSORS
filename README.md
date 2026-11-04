@@ -1,0 +1,207 @@
+# SCISSORS Redux
+
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=flat-square)](LICENSE)
+
+> A Fallout 4 VR F4SE plugin that adds NPC interactions to ROCK: your hands and held weapons collide with NPCs, every hit leaves a wound shaped by what struck it, blades stab and cut, and nearby NPCs can become physical bodies you can push and hold.
+
+[API reference](docs/api/Configuration.md) | [Developer guide](https://devartificial.pro/docs/rps-stack/scissors)
+
+## Table of Contents
+
+- [Background](#background)
+- [Install](#install)
+- [Configuration](#configuration)
+- [Building mods with SCISSORS Redux](#building-mods-with-scissors-redux)
+- [Building SCISSORS Redux from source](#building-scissors-redux-from-source)
+- [License](#license)
+
+## Background
+
+[ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS Redux decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS_Redux.dll`) with a small plugin file that holds its wound art. It replaces the NPC features that used to live inside ROCK, and the older SCISSORS mod.
+
+On by default:
+
+- **NPC collision** - hands and held weapons stop against NPCs within 240 game units of you, including animated limbs the game leaves without collision. Redux adds a passive copy of such a limb's shape, and removes it when the limb's own collision returns.
+- **Blood and wounds** - every hit on an NPC leaves a wound shaped by its cause (a cut along the swing, a puncture, a blunt split, a bullet wound, a burn) and throws blood that flies, falls and stains the surfaces it lands on. These go on top of the game's own blood. Machines and Gen 1-2 synths take none. While this is on, Redux overrides the game's decal lifetime and count settings so wounds stay, and restores them when it is turned off.
+- **Corpses** - take worn equipment from a dead NPC with ROCK's far grab, and hold a corpse's dynamic bodies and detached parts.
+- **Grenades** - ROCK owns the fuse and the detonation. Redux picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
+
+Off by default:
+
+- **Blade penetration** - a supported blade enters an NPC tip-first, slides along its own axis against friction, deals one deep hit and one skewer hit if the tip leaves the far side, and comes out when withdrawn. It stops 3 cm ahead of your grip.
+- **Physical melee** (experimental) - only a moving weapon or free hand that touches an NPC damages them, scaled by how fast it closes in. Supported blades cut or stab with the blade, other weapons strike with their whole body, guns only bash when the hit is hard, and a hand holding no weapon punches. A stroke is judged as contact begins, so touching, resting or pushing afterwards never strikes. A fast edge slash can sever a limb or the head through the game's own dismemberment; the torso never severs. This replaces your native swing hits. Automatic melee, thrown weapons and NPC attacks stay native.
+- **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A shot pushes the limb it struck and can make the NPC stumble back a few steps, never fall. Death, knockdown and get-up ragdolls stay the game's.
+- **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds. Holding costs Action Points, more while they are hostile and less when they are hurt, and at zero your hand lets go. Pulling a held foot too far, or letting go with a fast hand, knocks them down; a nearly dead NPC collapses when grabbed. Followers neither mind nor cost anything.
+
+## Install
+
+SCISSORS Redux has no release yet. This README describes current source.
+
+### Requirements
+
+- Fallout 4 VR `1.2.72.0` and [F4SEVR](https://f4se.silverlock.org/). Redux refuses any other game version.
+- [ROCK](https://github.com/brunocatani/ROCK) 1.0 with its requirements. Without it the NPC features stay off.
+- `SCISSORS_Redux.esp`, included with the mod, active in your load order. Without it wounds and stains stay off and the game's own blood remains.
+- Optional: [RobCo PALM](https://github.com/brunocatani/RobCo_PALM), for in-game settings pages.
+- Optional: [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework), only for Redux's diagnostic drawing.
+
+### Files
+
+A mod manager installs these into `Data`:
+
+```text
+F4SE/Plugins/SCISSORS_Redux.dll
+SCISSORS_Redux.esp
+Textures/SCISSORS_Redux/
+```
+
+### Compatibility
+
+- **The older SCISSORS mod** is replaced by Redux; disable it.
+- **ROCK 0.92 or earlier** has no provider API 2.0, so the NPC features stay off and `SCISSORS_Redux.log` says why.
+- **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and Redux never reads `ROCK.ini`. Set them in `SCISSORS_Redux.ini`.
+- **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
+
+## Configuration
+
+Redux reads two files under your Windows Documents folder:
+
+```text
+My Games/Fallout4VR/Mods_Config/SCISSORS_Redux/SCISSORS_Redux.ini
+My Games/Fallout4VR/Mods_Config/SCISSORS_Redux/SCISSORS_Redux_Developer.ini
+```
+
+Redux creates `SCISSORS_Redux.ini` from its compiled defaults only when it is missing. The developer file is optional and holds only overrides. Both reload while the game runs, and changes apply on the next frame. Section labels are decorative: each key belongs to one file.
+
+RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these through Redux, which rewrites only the changed key and removes a developer override set back to its default.
+
+`SCISSORS_Redux.ini`:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `npcDynamicCollisions` | `true` | NPC collision. Blade penetration and physical melee need it. |
+| `bBladePenetrationEnabled` | `false` | Blade penetration. Turning it off releases an embedded blade. |
+| `bBloodEffects` | `true` | Blood and wounds. |
+| `bHeldNpcCostsActionPoints` | `true` | Holding a living NPC drains Action Points. |
+
+`SCISSORS_Redux_Developer.ini`:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `bPhysicalMelee` | `false` | Physical melee. |
+| `bActiveRagdoll` | `false` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
+| `bActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot pushes the limb it struck. |
+| `bActiveRagdollShotStumbles` | `true` | With shot impacts, a shot also pushes the NPC off balance. |
+| `bDebugShowColliders` | `false` | Master switch for Redux's diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
+| `bDebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
+| `bDebugDrawNpcSupplementColliders` | `false` | Redux's copies: magenta enabled, grey disabled. |
+| `bDebugDrawNpcColliderLabels` | `false` | NPC, bone and body labels with dimensions in game units. |
+| `bDebugInvincibleNpcs` | `false` | Testing wounds: hits deal no damage and never stagger or push. |
+| `bDebugPassiveNpcs` | `false` | No NPC notices you or fights. Sets the game's AI detection and combat AI off. |
+| `bDebugProfile` | `false` | Logs each system's time per frame, once per second. |
+| `bDebugTestbenchTelemetry` | `false` | Publishes melee contacts, strikes and blade entries to a shared-memory ring for recordings. |
+| `fFaceWoundLift` | `0.1` | How far a face wound stands off the skin, in game units (0 to 4). |
+| `fFaceWoundSeam` | `8.0` | How close to the neck seam, in game units (0 to 20), a body wound must be to run onto the head. |
+
+[SCISSORS_Redux_example.ini](data/config/SCISSORS_Redux_example.ini) and [SCISSORS_Redux_Developer_example.ini](data/config/SCISSORS_Redux_Developer_example.ini) document every option. They are references only, never files to install.
+
+The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS_Redux.log`. When reporting a problem, include the weapon, the kind of NPC, the action that failed and the log from that game session.
+
+## Building mods with SCISSORS Redux
+
+Redux publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings. The header is [include/SCISSORS_Redux/Configuration.h](include/SCISSORS_Redux/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
+
+```cpp
+#include <SCISSORS_Redux/Configuration.h>
+namespace cfg = scissors::configuration;
+
+const cfg::Api* redux{};
+if (auto* module = GetModuleHandleW(L"SCISSORS_Redux.dll")) {
+    if (auto query = reinterpret_cast<cfg::Query>(GetProcAddress(module, cfg::kQueryExport)))
+        redux = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
+}
+```
+
+- The query returns null for anything but a matching major 2 request; major 1 is refused. If Redux is not loaded or returns null, skip its settings.
+- `snapshot` runs on any thread and does no file I/O. `setValue` writes the file synchronously, so never call it from a physics or render callback.
+- `kSettings` lists every setting with its group, INI key, default and description. Read it rather than copying the list.
+- Change settings through this interface. Never write Redux's INIs yourself.
+
+The [Configuration page](docs/api/Configuration.md) has the full reference.
+
+## Building SCISSORS Redux from source
+
+### Prerequisites
+
+- Windows x64 with Visual Studio 2022 (v143 toolset and a Windows SDK), with Desktop development with C++.
+- CMake 4.2 or newer, which RPS Framework's build requires.
+- [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable pointing to it.
+- Checkouts of [CommonLibF4VR](https://github.com/ArthurHub/CommonLibF4VR), [ROCK](https://github.com/brunocatani/ROCK) (branch `1.0`), [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework) and [RPS Framework](https://github.com/brunocatani/RPS_Framework).
+
+Redux uses C++23. vcpkg installs the other libraries from `vcpkg.json`.
+
+### Build
+
+First build RPS Framework from its own checkout. Its `custom-fast` preset stages the package Redux links:
+
+```powershell
+cmake --preset custom-fast
+cmake --build --preset custom-fast
+```
+
+Then set these cache variables, in an ignored `CMakeUserPresets.json` or with `-D` on the configure line:
+
+| Variable | Value |
+| --- | --- |
+| `COPY_PLUGIN_BASE_PATH` | The mod folder the build deploys into (an MO2 mod folder or the game's `Data` folder). Always set this: the preset deploys after every build. |
+| `COMMON_LIB_F4VR_PATH` | Your CommonLibF4VR checkout. |
+| `ROCK_INCLUDE_DIR` | ROCK's `include` directory. |
+| `RPSUI_INCLUDE_DIR` | RPS UI Framework's `include` directory. |
+| `RPSFramework_DIR` | `build-fast/stage/lib/cmake/RPSFramework` in your RPS Framework checkout. |
+
+From this repository's root:
+
+```powershell
+cmake --preset custom-fast -DCOPY_PLUGIN_BASE_PATH="<your mod folder>"
+cmake --build build-fast --config Release --target SCISSORS_Redux
+```
+
+The build copies `SCISSORS_Redux.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS_Redux.esp` and `Textures/SCISSORS_Redux` to its root. It copies but never deletes, so remove renamed textures by hand.
+
+### Tests
+
+Tests share `build-fast` but are built only on request:
+
+```powershell
+cmake --build build-fast --config Release --target build_tests
+ctest --test-dir build-fast -C Release --output-on-failure
+```
+
+They cover settings and INI handling, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
+
+### Blood art
+
+`data/plugin` is the Spriggit source of `SCISSORS_Redux.esp`; rebuild the plugin from it with Spriggit. [tools/build_blood_art.py](tools/build_blood_art.py) generates the texture sets and needs Pillow, NumPy and DirectXTex `texconv`.
+
+### Source layout
+
+| Path | Contents |
+| --- | --- |
+| [include/SCISSORS_Redux](include/SCISSORS_Redux/) | Public Configuration header |
+| [docs/api](docs/api/) | Configuration interface page |
+| [data/config](data/config/) | Example INIs, references only |
+| [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS_Redux.esp` | Plugin source, blood art and the built plugin |
+| `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
+| `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and Redux's own collision bodies |
+| `src/PhysicalMelee.cpp`, `src/NativeMeleeBridge.cpp` | Physical melee and its native hit hooks |
+| `src/BladePenetration.cpp`, `src/BladePolicy.h` | Blade profiles and penetration |
+| `src/ActiveRagdoll.cpp`, `src/RagdollImpacts.cpp`, `src/ShotStumbles.cpp` | Active ragdoll and shot reactions |
+| `src/HeldActors.cpp`, `src/ActorMovement.cpp` | Held NPC behaviour and leading NPCs |
+| `src/Blood.cpp`, `src/Decals.cpp`, `src/ActorHits.cpp` | Wounds, blood and the hit hook |
+| `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
+| `src/Configuration.cpp` | INI ownership and the Configuration interface |
+| [tests](tests/) | Tests |
+
+## License
+
+[GNU GPL v3 only (GPL-3.0-only)](LICENSE).
