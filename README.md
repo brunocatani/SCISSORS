@@ -58,7 +58,7 @@ Textures/SCISSORS_Redux/
 ### Compatibility
 
 - **The older SCISSORS mod** is replaced by Redux; disable it.
-- **ROCK 0.92 or earlier** has no provider API 2.0, so the NPC features stay off and `SCISSORS_Redux.log` says why.
+- **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API Redux was built for) stops the game: at the main menu an error box says ROCK and SCISSORS Redux do not match, and the game closes when the box is closed. Install matching versions.
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and Redux never reads `ROCK.ini`. Set them in `SCISSORS_Redux.ini`.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
@@ -149,20 +149,17 @@ cmake --preset custom-fast
 cmake --build --preset custom-fast
 ```
 
-Then set these cache variables, in an ignored `CMakeUserPresets.json` or with `-D` on the configure line:
+Then copy [CMakeUserPresets.json.template](CMakeUserPresets.json.template) to `CMakeUserPresets.json`, which Git ignores, and set:
 
-| Variable | Value |
-| --- | --- |
-| `COPY_PLUGIN_BASE_PATH` | The mod folder the build deploys into (an MO2 mod folder or the game's `Data` folder). Always set this: the preset deploys after every build. |
-| `COMMON_LIB_F4VR_PATH` | Your CommonLibF4VR checkout. |
-| `ROCK_INCLUDE_DIR` | ROCK's `include` directory. |
-| `RPSUI_INCLUDE_DIR` | RPS UI Framework's `include` directory. |
-| `RPSFramework_DIR` | `build-fast/stage/lib/cmake/RPSFramework` in your RPS Framework checkout. |
+- `COPY_PLUGIN_BASE_PATH` to the mod folder the build deploys into (an MO2 mod folder or the game's `Data` folder);
+- `COMMON_LIB_F4VR_PATH` to your CommonLibF4VR checkout;
+- `ROCK_INCLUDE_DIR` and `RPSUI_INCLUDE_DIR` to the `include` directories of ROCK and RPS UI Framework;
+- `RPSFramework_DIR` to `build-fast/stage/lib/cmake/RPSFramework` in your RPS Framework checkout.
 
 From this repository's root:
 
 ```powershell
-cmake --preset custom-fast -DCOPY_PLUGIN_BASE_PATH="<your mod folder>"
+cmake --preset custom-fast
 cmake --build build-fast --config Release --target SCISSORS_Redux
 ```
 
@@ -178,6 +175,17 @@ ctest --test-dir build-fast -C Release --output-on-failure
 ```
 
 They cover settings and INI handling, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
+
+### Release package
+
+Your `CMakeUserPresets.json` also has a `custom-release` preset:
+
+```powershell
+cmake --preset custom-release
+cmake --build build-release --config Release --target SCISSORS_Redux
+```
+
+This writes a release's two files to `build-release/package`: a `.zip` that installs as it is, holding only `F4SE/Plugins/SCISSORS_Redux.dll`, `SCISSORS_Redux.esp` and `Textures/SCISSORS_Redux/`, and this readme beside it. It publishes nothing.
 
 ### Blood art
 
@@ -201,6 +209,7 @@ They cover settings and INI handling, melee and blade penetration policy, NPC co
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
 | `src/Configuration.cpp` | INI ownership and the Configuration interface |
 | [tests](tests/) | Tests |
+| [cmake](cmake/) | Release packaging |
 
 ## License
 

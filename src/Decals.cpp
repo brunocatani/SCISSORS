@@ -152,7 +152,7 @@ namespace redux::decals {
         // walk finds the actor's decal node through its fade node, 187CB0).
         // The built decal shares the part's skin instance, so the head and neck
         // bones carry it; it keeps the expression of the moment it was made.
-        // Raw disassembly, Docs/SCISSORS_Redux/docs/HeadDecalResearch.md.
+        // Raw disassembly.
         constexpr std::uintptr_t kRenderer=0x6239340;      // renderer singleton passed to every buffer call
         constexpr std::uintptr_t kHeap=0x392E400,kHeapState=0x392E880; // main heap and its init state (2 = ready)
         constexpr std::uintptr_t kHeapInit=0x1B91DD0,kAllocate=0x1B91950;

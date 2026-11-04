@@ -18,7 +18,7 @@
 
 namespace redux::active_ragdoll {
     namespace {
-        // FO4VR 1.2.72, ghidra_fo4vr raw disassembly (29 Oct 2026); evidence in ActiveRagdoll.md.
+        // FO4VR 1.2.72, ghidra_fo4vr raw disassembly.
         // 1416A3EE0 (GraphPhysicsStepListener, before the whole physics update)
         // loads the driver from graph+0x208 and calls driveToPose once per step.
         constexpr std::uintptr_t kDriveToPose=0x177E7C0,kDriveCall=0x16A400F;

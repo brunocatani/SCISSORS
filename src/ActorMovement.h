@@ -10,8 +10,7 @@ namespace RE { class Actor; }
 // path following while held and keeps his standard locomotion animation, and
 // the native knockdown push. It walks calm NPCs only: a hostile one ignores
 // its speed and facing. Shot staggers move an NPC through the active
-// ragdoll's root authority instead, and end when a hand leads him. Engine
-// facts: Docs/SCISSORS_Redux/docs/ActiveRagdoll.md.
+// ragdoll's root authority instead, and end when a hand leads him.
 //
 // One lead per actor (HeldActors' hands). A release resets the planner agent
 // (facing included).

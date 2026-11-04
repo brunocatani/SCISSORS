@@ -5,8 +5,7 @@
 #include <cstdint>
 
 // The game's own decal placement (BGSDecalManager), driven with an explicit
-// frame instead of the vanilla random roll. Engine facts and offsets:
-// Docs/SCISSORS_Redux/docs/BloodAndWounds.md.
+// frame instead of the vanilla random roll.
 namespace redux::decals {
     // Load time. Verifies every native entry point and installs the skinned
     // decal rotation override; place() refuses to run without it.

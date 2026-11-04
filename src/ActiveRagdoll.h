@@ -14,8 +14,7 @@ namespace RE { class Actor; }
 // pulls dynamic limbs toward the animation; native postPhysics maps the
 // simulated pose back. Locomotion, AI, knock state and graph sync stay native:
 // Redux never writes them. A shot stagger only replaces an owned actor's move
-// displacement (steer) and the pose the drive targets (pose). Design and
-// evidence: Docs/SCISSORS_Redux/docs/ActiveRagdoll.md and ActiveRagdollSystemDesign.md.
+// displacement (steer) and the pose the drive targets (pose).
 namespace redux::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
