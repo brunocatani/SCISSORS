@@ -14,7 +14,7 @@ SCISSORS Redux owns the NPC interactions extracted from ROCK (see the ownership 
 - Redux binds ROCK's major-2 headers from `main_projects/ROCK/include/` (`ROCK_INCLUDE_DIR`) and reaches shared facilities only through ROCK's public interfaces. Never include ROCK-private headers, link its implementation or duplicate its services.
 - Redux creates, reads, drives and retires its own NPC bodies and constraints through RPS_Framework (`RPS::Runtime`, consumed from the framework's staged package via `RPSFramework_DIR`). Bodies and constraints are created and retired only on the thread that runs ROCK's NativeInteraction update callback, which owns both framework services; retirement goes through the framework's grace window.
 - Weapon state is kept per ROCK weapon slot (0 primary/right equip, 1 secondary/left equip). Every weapon-side call and callback carries its slot.
-- Debug drawing goes through RPS UI World Draw (`RPS_UI_SDK_INCLUDE_DIR`); Redux works without RPS UI.
+- Debug drawing goes through RPS UI's WorldDraw interface, major 2 (`RPSUI_INCLUDE_DIR`); Redux works without RPS UI.
 - Redux is the sole authority for its INIs and its Configuration API (2.0, `include/SCISSORS_Redux/Configuration.h`; major 1 is refused). PALM binds `SCISSORS_Redux_GetConfiguration` in `SCISSORS_Redux.dll`; never read ROCK or legacy SCISSORS INIs. Its NPC visualization master is independent of ROCK's.
 - The configuration worker is event-driven and has no engine access. Game callbacks consume its atomic snapshot without file I/O. Preserve unrelated INI bytes and create developer overrides only when a value differs from its compiled default.
 

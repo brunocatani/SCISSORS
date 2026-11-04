@@ -1,5 +1,5 @@
 #pragma once
-#include <RPSUIWorldDrawApi.h>
+#include <RPS_UI_Framework/WorldDraw.h>
 #include <cstdint>
 #include <vector>
 
@@ -9,9 +9,9 @@ namespace redux {
     // RPS UI; it only loses its debug drawing.
     class WorldDraw {
     public:
-        using Line = rpsui::sdk::WorldLineV1;
-        using Sphere = rpsui::sdk::WorldSphereV1;
-        using Text = rpsui::sdk::WorldTextV1;
+        using Line = rpsui::api::world_draw::Line;
+        using Sphere = rpsui::api::world_draw::Sphere;
+        using Text = rpsui::api::world_draw::Text;
         std::vector<Line> lines;
         std::vector<Sphere> spheres;
         std::vector<Text> texts;
@@ -22,7 +22,7 @@ namespace redux {
 
     private:
         bool bind();
-        const rpsui::sdk::WorldDrawApiV1* _api{};
+        const rpsui::api::world_draw::Api* _api{};
         std::uint64_t _owner{};
         std::uint32_t _retry{};
         bool _published{}, _absentLogged{}, _refusalLogged{};

@@ -54,7 +54,7 @@ namespace redux {
         const auto c=world(f,center);
         WorldDraw::Sphere value{};
         value.center[0]=c.x;value.center[1]=c.y;value.center[2]=c.z;value.radius=radius*scale*_havokToGame;
-        std::copy(color.begin(),color.end(),value.color);value.fill=rpsui::sdk::WorldFillV1::Wire;
+        std::copy(color.begin(),color.end(),value.color);value.fill=rpsui::api::world_draw::Fill::Wire;
         draw.spheres.push_back(value);
     }
 
