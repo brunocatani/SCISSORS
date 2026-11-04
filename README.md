@@ -19,19 +19,16 @@
 
 [ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS Redux decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS_Redux.dll`) with a small plugin file that holds its wound art. It replaces the NPC features that used to live inside ROCK, and the older SCISSORS mod.
 
-On by default:
+What it provides:
 
 - **NPC collision** - hands and held weapons stop against NPCs within 240 game units of you, including animated limbs the game leaves without collision. Redux adds a passive copy of such a limb's shape, and removes it when the limb's own collision returns.
 - **Blood and wounds** - every hit on an NPC leaves a wound shaped by its cause (a cut along the swing, a puncture, a blunt split, a bullet wound, a burn) and throws blood that flies, falls and stains the surfaces it lands on. These go on top of the game's own blood. Machines and Gen 1-2 synths take none. While this is on, Redux overrides the game's decal lifetime and count settings so wounds stay, and restores them when it is turned off.
 - **Corpses** - take worn equipment from a dead NPC with ROCK's far grab, and hold a corpse's dynamic bodies and detached parts.
 - **Grenades** - ROCK owns the fuse and the detonation. Redux picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
-
-Off by default:
-
 - **Blade penetration** - a supported blade enters an NPC tip-first, slides along its own axis against friction, deals one deep hit and one skewer hit if the tip leaves the far side, and comes out when withdrawn. It stops 3 cm ahead of your grip.
 - **Physical melee** (experimental) - only a moving weapon or free hand that touches an NPC damages them, scaled by how fast it closes in. Supported blades cut or stab with the blade, other weapons strike with their whole body, guns only bash when the hit is hard, and a hand holding no weapon punches. A stroke is judged as contact begins, so touching, resting or pushing afterwards never strikes. A fast edge slash can sever a limb or the head through the game's own dismemberment; the torso never severs. This replaces your native swing hits. Automatic melee, thrown weapons and NPC attacks stay native.
 - **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A shot pushes the limb it struck and can make the NPC stumble back a few steps, never fall. Death, knockdown and get-up ragdolls stay the game's.
-- **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds. Holding costs Action Points, more while they are hostile and less when they are hurt, and at zero your hand lets go. Pulling a held foot too far, or letting go with a fast hand, knocks them down; a nearly dead NPC collapses when grabbed. Followers neither mind nor cost anything.
+- **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds; followers do not mind. Pulling a held foot too far, or letting go with a fast hand, knocks them down, and a nearly dead NPC collapses when grabbed. Holding is free unless you turn on `bHeldNpcCostsActionPoints`, which drains Action Points, more while they are hostile and less when they are hurt, and lets go at zero.
 
 ## Install
 
@@ -80,16 +77,16 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `npcDynamicCollisions` | `true` | NPC collision. Blade penetration and physical melee need it. |
-| `bBladePenetrationEnabled` | `false` | Blade penetration. Turning it off releases an embedded blade. |
+| `bBladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
 | `bBloodEffects` | `true` | Blood and wounds. |
-| `bHeldNpcCostsActionPoints` | `true` | Holding a living NPC drains Action Points. |
+| `bHeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
 
 `SCISSORS_Redux_Developer.ini`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `bPhysicalMelee` | `false` | Physical melee. |
-| `bActiveRagdoll` | `false` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
+| `bPhysicalMelee` | `true` | Physical melee. |
+| `bActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
 | `bActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot pushes the limb it struck. |
 | `bActiveRagdollShotStumbles` | `true` | With shot impacts, a shot also pushes the NPC off balance. |
 | `bDebugShowColliders` | `false` | Master switch for Redux's diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |

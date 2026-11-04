@@ -42,14 +42,18 @@ int main(int argc,char** argv) {
     const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
     assert(redux::configuration().initialize(directory/"provider",false));
     assert(api->setValue(config::Setting::PhysicalMelee,1,nullptr,0)==config::Status::Ok);
-    // Blood, the held-NPC Action Points cost and ragdoll shot impacts default
-    // on, so they are set in every snapshot below unless a file turns them off.
-    constexpr std::uint32_t kDefaultsOn=config::bit(config::Setting::Blood)|config::bit(config::Setting::HeldNpcActionPoints)|
-        config::bit(config::Setting::ShotImpacts)|config::bit(config::Setting::ShotStumbles);
+    // Every default comes from the catalog, so the snapshots below follow it:
+    // these settings are set unless a file turns them off.
+    constexpr std::uint32_t kDefaultsOn=[] {
+        std::uint32_t bits{};
+        for(const auto& setting:config::kSettings)if(setting.defaultValue)bits|=config::bit(setting.id);
+        return bits;
+    }();
+    constexpr std::uint32_t kMeleeOff=kDefaultsOn&~config::bit(config::Setting::PhysicalMelee);
     config::Snapshot view;
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==(65|kDefaultsOn));
+    assert(api->snapshot(&view)==config::Status::Ok&&view.values==kDefaultsOn);
     assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==(1|kDefaultsOn));
+    assert(api->snapshot(&view)==config::Status::Ok&&view.values==kMeleeOff);
 
     {
         redux::Configuration owner;assert(owner.initialize(directory,false));
@@ -59,8 +63,8 @@ int main(int argc,char** argv) {
         assert(read(consumer)==initial);
         // File ownership, labels and case cannot import another mod's settings.
         const std::string authored="\xef\xbb\xbf; user comment\r\n[Custom label]\r\nNPCDynamicCollisions = off ; keep\r\nunknown = retain\r\nbDebugShowColliders=true\r\n";
-        write(consumer,authored);write(developer,"npcDynamicCollisions=true\nbBladePenetrationEnabled=true\n");
-        assert(owner.reload()&&snapshot(owner).values==(0|kDefaultsOn)&&read(consumer)==authored);
+        write(consumer,authored);write(developer,"npcDynamicCollisions=true\nbBladePenetrationEnabled=false\n");
+        assert(owner.reload()&&snapshot(owner).values==(kDefaultsOn&~config::bit(config::Setting::Collision))&&read(consumer)==authored);
         assert(owner.setValue(config::Setting::Collision,1,error)==config::Status::Ok);
         assert(read(consumer)=="\xef\xbb\xbf; user comment\r\n[Custom label]\r\nNPCDynamicCollisions = true ; keep\r\nunknown = retain\r\nbDebugShowColliders=true\r\n");
         write(developer,"; preserved\n[One]\nbDebugDrawNpcColliderLabels=false\n[Two]\nBDEBUGDRAWNPCCOLLIDERLABELS=true\nunknown=keep\n");
@@ -69,9 +73,9 @@ int main(int argc,char** argv) {
         assert(read(developer)=="; preserved\n[One]\n[Two]\nunknown=keep\n");
         write(developer,"bDebugDrawNpcColliderLabels=true\n");assert(owner.reload());
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
-        assert(owner.setValue(config::Setting::PhysicalMelee,1,error)==config::Status::Ok);
-        assert(snapshot(owner).values==(65|kDefaultsOn));
-        assert(owner.setValue(config::Setting::PhysicalMelee,0,error)==config::Status::Ok&&!fs::exists(developer));
+        assert(owner.setValue(config::Setting::PhysicalMelee,0,error)==config::Status::Ok);
+        assert(snapshot(owner).values==kMeleeOff);
+        assert(owner.setValue(config::Setting::PhysicalMelee,1,error)==config::Status::Ok&&!fs::exists(developer));
         const auto old=snapshot(owner);
         write(developer,"bDebugShowColliders=broken\n");assert(!owner.reload());
         assert(snapshot(owner).values==old.values&&snapshot(owner).revision==old.revision);
