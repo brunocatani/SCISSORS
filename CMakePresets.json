@@ -9,16 +9,27 @@
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "$penv{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_TARGET_TRIPLET": "x64-windows-static",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>",
-        "BUILD_REDUX_TESTS": true
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>"
       }
     },
     {
-      "name": "custom-fast",
+      "name": "fast",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build-fast",
       "cacheVariables": {
-        "POST_BUILD_COPY_PLUGIN": true
+        "BUILD_REDUX_TESTS": true,
+        "POST_BUILD_COPY_PLUGIN": false,
+        "REDUX_PACKAGE_RELEASE": false
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "BUILD_REDUX_TESTS": false,
+        "POST_BUILD_COPY_PLUGIN": false,
+        "REDUX_PACKAGE_RELEASE": true
       }
     }
   ]

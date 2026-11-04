@@ -1,0 +1,27 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "custom-fast",
+      "inherits": "fast",
+      "cacheVariables": {
+        "POST_BUILD_COPY_PLUGIN": true,
+        "COPY_PLUGIN_BASE_PATH": "C:/path/to/mods/SCISSORS_Redux",
+        "COMMON_LIB_F4VR_PATH": "C:/path/to/CommonLibF4VR",
+        "ROCK_INCLUDE_DIR": "C:/path/to/ROCK/include",
+        "RPSUI_INCLUDE_DIR": "C:/path/to/RPS_UI_Framework/include",
+        "RPSFramework_DIR": "C:/path/to/RPS_Framework/build-fast/stage/lib/cmake/RPSFramework"
+      }
+    },
+    {
+      "name": "custom-release",
+      "inherits": "release",
+      "cacheVariables": {
+        "COMMON_LIB_F4VR_PATH": "C:/path/to/CommonLibF4VR",
+        "ROCK_INCLUDE_DIR": "C:/path/to/ROCK/include",
+        "RPSUI_INCLUDE_DIR": "C:/path/to/RPS_UI_Framework/include",
+        "RPSFramework_DIR": "C:/path/to/RPS_Framework/build-fast/stage/lib/cmake/RPSFramework"
+      }
+    }
+  ]
+}

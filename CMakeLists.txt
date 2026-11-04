@@ -15,7 +15,7 @@ set(RPSFramework_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../my_frameworks_and_sdks/R
 set(RPSUI_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../ui_mods/RPS_UI_Framework/include" CACHE PATH "RPS UI Framework public include directory")
 option(BUILD_REDUX_TESTS "Build targeted native-interaction tests" OFF)
 option(POST_BUILD_COPY_PLUGIN "Deploy development DLL, symbols, plugin and textures" OFF)
-set(COPY_PLUGIN_BASE_PATH "D:/FO4/mods/SCISSORS_Redux" CACHE PATH "Redux-only deployment")
+set(COPY_PLUGIN_BASE_PATH "" CACHE PATH "Mod folder the development build deploys into")
 
 add_subdirectory("${COMMON_LIB_F4VR_PATH}" "CommonLibF4")
 find_package(RPSFramework CONFIG REQUIRED)
@@ -29,6 +29,9 @@ target_link_options(SCISSORS_Redux PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
 target_compile_definitions(SCISSORS_Redux PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_precompile_headers(SCISSORS_Redux PRIVATE src/PCH.h)
 if(POST_BUILD_COPY_PLUGIN)
+  if(COPY_PLUGIN_BASE_PATH STREQUAL "")
+    message(FATAL_ERROR "COPY_PLUGIN_BASE_PATH is required when POST_BUILD_COPY_PLUGIN is enabled")
+  endif()
   add_custom_command(TARGET SCISSORS_Redux POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
@@ -36,6 +39,22 @@ if(POST_BUILD_COPY_PLUGIN)
     # Wound decal texture sets (built from data/plugin with Spriggit) and their textures.
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/SCISSORS_Redux.esp" "${COPY_PLUGIN_BASE_PATH}/"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Textures" "${COPY_PLUGIN_BASE_PATH}/Textures"
+    VERBATIM)
+endif()
+# Release packages are an explicit path (the release preset); the fast preset never
+# builds an archive. cmake/package.cmake decides what the zip may hold.
+option(REDUX_PACKAGE_RELEASE "Package Release builds into a .zip archive after the plugin is built" OFF)
+if(REDUX_PACKAGE_RELEASE)
+  add_custom_command(TARGET SCISSORS_Redux POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+      "-DPROJECT_FRIENDLY_NAME=SCISSORS Redux"
+      "-DPROJECT_VERSION=${PROJECT_VERSION}"
+      "-DROOT_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-DPACKAGE_DIR=${CMAKE_CURRENT_BINARY_DIR}/package"
+      "-DTARGET_FILE=$<TARGET_FILE:SCISSORS_Redux>"
+      "-DCONFIG=$<CONFIG>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package.cmake"
+    COMMENT "Packaging SCISSORS_Redux release archive"
     VERBATIM)
 endif()
 if(BUILD_REDUX_TESTS)
