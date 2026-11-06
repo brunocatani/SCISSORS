@@ -330,6 +330,12 @@ namespace redux::active_ragdoll {
         std::array<std::atomic<bool>,Runtime::kActorCapacity> planActive{};
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> poseSkeleton{};
         std::atomic<std::uint64_t> steeredMoves{},poseSteps{},poseRejected{},refusedAttacks{},passedAttacks{};
+        // Bone tracking evidence (trace()). Per owner, relaxed: how often his
+        // graph ran, the longest pause between drives, and his attack starts
+        // passed and refused.
+        std::atomic<bool> tracing{};
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceDrives{},traceMaps{},traceAttacks{},traceRefused{};
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceLastDrive{},traceMaxGap{};
         bool steeringReady{},attackRowsReady{};
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
@@ -443,6 +449,12 @@ namespace redux::active_ragdoll {
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
+                if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed)) {
+                    const auto index=slot/Runtime::kGraphCapacity;const auto current=profile::now();
+                    const auto last=traceLastDrive[index].exchange(current,std::memory_order_relaxed);
+                    if(last&&current-last>traceMaxGap[index].load(std::memory_order_relaxed))traceMaxGap[index].store(current-last,std::memory_order_relaxed);
+                    traceDrives[index].fetch_add(1,std::memory_order_relaxed);
+                }
                 auto steps=snapSteps[slot].load(std::memory_order_relaxed);
                 const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
@@ -477,7 +489,7 @@ namespace redux::active_ragdoll {
         constexpr const char* kHandBones[]{"RArm_Hand","LArm_Hand"};
         // Per postPhysics thread: the hand indices and the bones below them for
         // the last skeleton seen (skeletons are shared per rig).
-        struct HandMap {std::uintptr_t skeleton{};std::int32_t count{};std::array<std::int16_t,2> hands{-1,-1};std::array<bool,kMaxPoseBones> below{};};
+        struct HandMap {std::uintptr_t skeleton{},parents{},bones{};std::int32_t count{};std::array<std::int16_t,2> hands{-1,-1};std::array<bool,kMaxPoseBones> below{};};
         const char* boneName(std::uintptr_t bones,std::int32_t index) {
             const auto name=read<std::uintptr_t>(bones+static_cast<std::uintptr_t>(index)*kBoneStride)&~std::uintptr_t{1}; // hkStringPtr owner bit
             return reinterpret_cast<const char*>(name);
@@ -502,8 +514,26 @@ namespace redux::active_ragdoll {
                     parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(parent)*2);
                 }
             }
-            map.skeleton=skeleton;map.count=count;return &map;
+            map.skeleton=skeleton;map.parents=parents;map.bones=bones;map.count=count;return &map;
         }
+        // Bone tracking evidence, on with the bench's telemetry key (trace()).
+        // Every kTraceEvery-th postPhysics of an owner's first graph compares
+        // the pose the drive aimed at (track 2 before postPhysics) with the
+        // pose mapped back from the bodies, in model space, per bone that
+        // postPhysics rewrote; Update reports and resets the totals. Writer:
+        // that driver's postPhysics (any thread, one at a time). Reader: the
+        // Update thread. Each takes the owner's busy flag without waiting and
+        // skips its turn when the other holds it.
+        constexpr std::uint32_t kTraceEvery=3;
+        constexpr float kTraceReportSeconds=2.0f,kCentimetresPerGame=100.0f/69.99f;
+        struct BoneTrace {float sumMove{},peakMove{},sumTurn{},peakTurn{};std::uint32_t samples{};float x{},y{},z{};};
+        struct OwnerTrace {
+            std::atomic_flag busy=ATOMIC_FLAG_INIT;
+            std::uint32_t samples{};std::uintptr_t names{};std::int32_t count{};
+            std::array<BoneTrace,kMaxPoseBones> bones{};
+        };
+        std::array<OwnerTrace,Runtime::kActorCapacity> ownerTraces{};
+        void recordTracking(std::size_t owner,const HandMap& map,const std::byte* target,const std::byte* simulated) noexcept;
         // Per owner slot and hand (right, left): the hand's scene node, and the
         // twist (x and w of a quaternion about local x) postPhysics measured.
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity*2> handNodes{};
@@ -523,8 +553,8 @@ namespace redux::active_ragdoll {
         constexpr std::uint64_t kNoTwist=std::uint64_t{0x3F800000}<<32; // x 0, w 1
         void mapBack(void* driver,void* context,float weight,void* output) noexcept {
             const profile::Scope scope{profile::Section::PostPhysics};
-            const auto key=reinterpret_cast<std::uintptr_t>(driver);std::size_t owner=Runtime::kActorCapacity;
-            for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key){owner=slot/Runtime::kGraphCapacity;break;}
+            const auto key=reinterpret_cast<std::uintptr_t>(driver);std::size_t owner=Runtime::kActorCapacity;bool firstGraph=false;
+            for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key){owner=slot/Runtime::kGraphCapacity;firstGraph=slot%Runtime::kGraphCapacity==0;break;}
             const bool owned=owner<Runtime::kActorCapacity;
             auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
             const HandMap* map=nullptr;std::byte* pose=nullptr;
@@ -539,7 +569,11 @@ namespace redux::active_ragdoll {
             const auto watchedBone=watchBone[owner].load(std::memory_order_acquire)-1;
             const bool watching=watchedBone>=0&&watchedBone<map->count;
             Quat animated{};if(watching)std::memcpy(&animated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
+            const bool tracked=firstGraph&&tracing.load(std::memory_order_relaxed)&&traceMaps[owner].fetch_add(1,std::memory_order_relaxed)%kTraceEvery==0;
+            thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> target{};
+            if(tracked)std::memcpy(target.data(),pose,static_cast<std::size_t>(map->count)*kPoseBoneBytes);
             postPhysics(driver,context,weight,output);
+            if(tracked)recordTracking(owner,*map,target.data(),pose);
             if(watching) {
                 Quat simulated{};std::memcpy(&simulated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
                 const float turn=angleDegrees(animated,simulated);
@@ -594,6 +628,26 @@ namespace redux::active_ragdoll {
             out={};
             for(auto i=depth;i-->0;)out=pose_math::compose(out,localAt(pose,chain[i]));
             return true;
+        }
+        void recordTracking(std::size_t owner,const HandMap& map,const std::byte* target,const std::byte* simulated) noexcept {
+            auto& trace=ownerTraces[owner];
+            if(trace.busy.test_and_set(std::memory_order_acquire))return;
+            thread_local std::array<pose_math::Transform,kMaxPoseBones> aimed{},reached{};
+            bool sane=true;
+            for(std::int32_t i=0;sane&&i<map.count;++i) {
+                const auto parent=parentOf(map.parents,i);
+                if(parent>=i){sane=false;break;}
+                aimed[i]=parent<0?localAt(target,i):pose_math::compose(aimed[parent],localAt(target,i));
+                reached[i]=parent<0?localAt(simulated,i):pose_math::compose(reached[parent],localAt(simulated,i));
+                if(map.below[i]||std::memcmp(target+static_cast<std::size_t>(i)*kPoseBoneBytes,simulated+static_cast<std::size_t>(i)*kPoseBoneBytes,kPoseScale)==0)continue;
+                const float move=pose_math::length(reached[i].t-aimed[i].t)*kCentimetresPerGame,turn=angleDegrees(aimed[i].q,reached[i].q);
+                if(!std::isfinite(move)||!std::isfinite(turn))continue;
+                auto& bone=trace.bones[static_cast<std::size_t>(i)];
+                bone.sumMove+=move;bone.sumTurn+=turn;bone.peakMove=(std::max)(bone.peakMove,move);bone.peakTurn=(std::max)(bone.peakTurn,turn);++bone.samples;
+                bone.x=reached[i].t.x;bone.y=reached[i].t.y;bone.z=reached[i].t.z;
+            }
+            ++trace.samples;trace.names=map.bones;trace.count=map.count;
+            trace.busy.clear(std::memory_order_release);
         }
         bool descends(std::uintptr_t parents,std::int32_t bone,std::int32_t ancestor) {
             for(std::int32_t b=bone,depth=0;b>=0&&depth<64;++depth){if(b==ancestor)return true;const auto parent=parentOf(parents,b);if(parent>=b)return false;b=parent;}
@@ -783,8 +837,8 @@ namespace redux::active_ragdoll {
                 bool attack=false;
                 for(const auto& start:attackActions)attack|=action&&start.load(std::memory_order_relaxed)==action;
                 if(!attack)break;
-                if(steered[i].load(std::memory_order_acquire)){refusedAttacks.fetch_add(1,std::memory_order_relaxed);return false;}
-                passedAttacks.fetch_add(1,std::memory_order_relaxed);
+                if(steered[i].load(std::memory_order_acquire)){refusedAttacks.fetch_add(1,std::memory_order_relaxed);traceRefused[i].fetch_add(1,std::memory_order_relaxed);return false;}
+                passedAttacks.fetch_add(1,std::memory_order_relaxed);traceAttacks[i].fetch_add(1,std::memory_order_relaxed);
                 break;
             }
             return processAction(processor,data);
@@ -868,6 +922,12 @@ namespace redux::active_ragdoll {
             clearInputs(i);
             limp[i].store(false,std::memory_order_relaxed);engineWorld[i].store(false,std::memory_order_relaxed);
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
+            traceDrives[i].store(0,std::memory_order_relaxed);traceMaps[i].store(0,std::memory_order_relaxed);traceAttacks[i].store(0,std::memory_order_relaxed);
+            traceRefused[i].store(0,std::memory_order_relaxed);traceLastDrive[i].store(0,std::memory_order_relaxed);traceMaxGap[i].store(0,std::memory_order_relaxed);
+            if(!ownerTraces[i].busy.test_and_set(std::memory_order_acquire)) {
+                ownerTraces[i].samples=0;ownerTraces[i].bones.fill({});
+                ownerTraces[i].busy.clear(std::memory_order_release);
+            }
             if(!ownedManagers[i].compare_exchange_strong(empty,manager,std::memory_order_acq_rel))return false;
             ownedActors[i].store(actor,std::memory_order_release);return true;
         }
@@ -1092,6 +1152,7 @@ namespace redux::active_ragdoll {
         return owner<Runtime::kActorCapacity&&poseSkeleton[owner].load(std::memory_order_relaxed)!=0;
     }
     bool steering() noexcept {return steeringReady;}
+    void trace(bool on) noexcept {tracing.store(on,std::memory_order_relaxed);}
     void bindActions() noexcept {
         if(!attackRowsReady)return;
         using DefaultObjects=std::uintptr_t(*)();
@@ -1247,6 +1308,7 @@ namespace redux::active_ragdoll {
         }
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
+        slot->heading=actor->data.angle.z;
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
         spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={}",
@@ -1357,6 +1419,8 @@ namespace redux::active_ragdoll {
             slot.position=position;
             if(jumpX*jumpX+jumpY*jumpY+jumpZ*jumpZ>kWarpGame*kWarpGame){release(slot,true,"placed");continue;}
             publishFollow(static_cast<std::size_t>(&slot-_owned.data()),delta>0.0f?std::sqrt(jumpX*jumpX+jumpY*jumpY)/delta:0.0f);
+            slot.travelled+=std::sqrt(jumpX*jumpX+jumpY*jumpY);
+            slot.turned+=std::fabs(std::remainder(actor->data.angle.z-slot.heading,6.2831853f));slot.heading=actor->data.angle.z;
             const float retain=slot.limpWhenDown?kNearRetainGame:kRetainGame;
             if(distanceSquared(position,frame.hmdPosition)>retain*retain)release(slot,true,"out of range");
         }
@@ -1384,6 +1448,68 @@ namespace redux::active_ragdoll {
             if(moves||posed||rejected||attacks||passed)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={} attacksPassed={}",
                 moves,posed,rejected,attacks,passed);
             _logInterval=1.0f;
+        }
+        if(tracing.load(std::memory_order_relaxed))reportTracking(frame,delta);
+    }
+    void Runtime::reportTracking(const ni::Frame& frame,float delta) {
+        if((_trackingReport-=delta)>0)return;
+        const float seconds=kTraceReportSeconds-_trackingReport;_trackingReport=kTraceReportSeconds;
+        LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
+        for(auto& slot:_owned) {
+            if(!slot.form)continue;
+            const auto index=static_cast<std::size_t>(&slot-_owned.data());
+            auto actor=slot.handle.get();auto* root=actor&&actor->GetFormID()==slot.form?actor->Get3D():nullptr;
+            auto& trace=ownerTraces[index];
+            if(!root||trace.busy.test_and_set(std::memory_order_acquire))continue;
+            struct Row {std::int32_t bone{};float meanMove{},peakMove{},meanTurn{},peakTurn{};};
+            std::array<Row,kMaxPoseBones> rows{};std::size_t rowCount=0;float allMove=0.0f,allTurn=0.0f;
+            for(std::int32_t i=0;i<trace.count&&i<static_cast<std::int32_t>(kMaxPoseBones);++i) {
+                const auto& bone=trace.bones[static_cast<std::size_t>(i)];
+                if(!bone.samples)continue;
+                rows[rowCount++]={i,bone.sumMove/static_cast<float>(bone.samples),bone.peakMove,bone.sumTurn/static_cast<float>(bone.samples),bone.peakTurn};
+                allMove+=rows[rowCount-1].meanMove;allTurn+=rows[rowCount-1].meanTurn;
+            }
+            // How far each traced bone's scene node sits from the pose the
+            // bodies last reached, in the root's frame.
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
+            float nodeWorst=0.0f,nodeSum=0.0f;std::size_t nodeCount=0;const char* nodeName="";
+            for(std::size_t cursor=0;cursor<pending;++cursor) {
+                auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str())for(std::size_t r=0;r<rowCount;++r) {
+                    const auto* bone=boneName(trace.names,rows[r].bone);
+                    if(!bone||_stricmp(name,bone)!=0)continue;
+                    const auto& reached=trace.bones[static_cast<std::size_t>(rows[r].bone)];
+                    const auto local=math::worldPointToLocal(root->world,node->world.translate);
+                    const float dx=local.x-reached.x,dy=local.y-reached.y,dz=local.z-reached.z;
+                    const float off=std::sqrt(dx*dx+dy*dy+dz*dz)*kCentimetresPerGame;
+                    nodeSum+=off;++nodeCount;
+                    if(off>nodeWorst){nodeWorst=off;nodeName=bone;}
+                    break;
+                }
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
+                }
+            }
+            std::sort(rows.begin(),rows.begin()+static_cast<std::ptrdiff_t>(rowCount),[](const Row& a,const Row& b){return a.meanMove>b.meanMove;});
+            std::string worst;
+            for(std::size_t r=0;r<rowCount&&r<4;++r) {
+                const auto* name=boneName(trace.names,rows[r].bone);
+                worst+=fmt::format(" {} {:.1f}/{:.1f}cm {:.0f}/{:.0f}deg",name?name:"?",rows[r].meanMove,rows[r].peakMove,rows[r].meanTurn,rows[r].peakTurn);
+            }
+            const auto samples=trace.samples;
+            trace.samples=0;trace.bones.fill({});
+            trace.busy.clear(std::memory_order_release);
+            const auto gap=static_cast<double>(traceMaxGap[index].exchange(0,std::memory_order_relaxed))*1000.0/static_cast<double>(frequency.QuadPart);
+            const auto position=actor->GetPosition();
+            spdlog::info("Ragdoll tracking: actor={:08X} dist={:.0f} speed={:.0f} turn={:.0f}deg/s drives={:.0f}/s maps={:.0f}/s gap={:.0f}ms attacks={} refused={} steered={} samples={} bones={} mean={:.1f}cm/{:.1f}deg node={:.1f}cm(worst {} {:.1f}) worst:{}",
+                slot.form,std::sqrt(distanceSquared(position,frame.hmdPosition)),slot.travelled/seconds,slot.turned/seconds*57.29578f,
+                static_cast<float>(traceDrives[index].exchange(0,std::memory_order_relaxed))/seconds,static_cast<float>(traceMaps[index].exchange(0,std::memory_order_relaxed))/seconds,gap,
+                traceAttacks[index].exchange(0,std::memory_order_relaxed),traceRefused[index].exchange(0,std::memory_order_relaxed),steered[index].load(std::memory_order_relaxed),
+                samples,rowCount,rowCount?allMove/static_cast<float>(rowCount):0.0f,rowCount?allTurn/static_cast<float>(rowCount):0.0f,
+                nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeName,nodeWorst,worst);
+            slot.travelled=0.0f;slot.turned=0.0f;
         }
     }
 }

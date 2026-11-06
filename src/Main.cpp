@@ -86,9 +86,11 @@ namespace redux {
             // Only atomically published Redux settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
-            profile::report(_services.settings.profile);
+            // The bench's telemetry key also samples the profiler and the ragdoll's bone tracking.
+            profile::report(_services.settings.profile||_services.settings.telemetry);
             const profile::Scope scope{profile::Section::Frame};
             telemetry::sync(_services.settings.telemetry);
+            active_ragdoll::trace(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());

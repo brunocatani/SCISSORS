@@ -97,6 +97,11 @@ namespace redux::active_ragdoll {
     // melee, every fire action and throws; releases still end an attack
     // under way). Without them, steered actors attack as usual.
     void bindActions() noexcept;
+    // Frame thread, from the bench's telemetry setting: while on, each owner's
+    // bone tracking (the pose the drive aimed at against the pose the bodies
+    // reached, per bone), how often his graph runs and how far his bone nodes
+    // sit from that pose are logged every two seconds.
+    void trace(bool on) noexcept;
 
     class Runtime {
     public:
@@ -119,13 +124,14 @@ namespace redux::active_ragdoll {
             std::uint32_t graphCount{};
             bool assignedWorld{},limpWhenDown{};
             RE::NiPoint3 position{}; // last update's, to tell placement from movement
+            float travelled{},turned{},heading{}; // tracking report: since the last one
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
         // Refused actors and far special idles: a reach of 50 m sees many.
         std::array<Cooldown,32> _cooldowns{};
         std::uintptr_t _world{};
-        float _discovery{},_logInterval{},_scanReport{};
+        float _discovery{},_logInterval{},_scanReport{},_trackingReport{};
         // Why discovery passed over actors since the last report (game thread).
         struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
         // FarIdle: a special idle or seated actor beyond the near reach, passed
@@ -135,5 +141,6 @@ namespace redux::active_ragdoll {
         void release(Owned&,bool removeNative,const char* reason);
         void discover(const ni::Frame&);
         void block(std::uint32_t form,float seconds);
+        void reportTracking(const ni::Frame&,float delta);
     };
 }
