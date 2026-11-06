@@ -20,11 +20,14 @@ namespace redux::actor_hits {
         using Handler=void(*)(RE::Actor*,float,RE::HitData*);
         Handler handler{};
         bool ready{};
+        // A damage mod's token number for a hit armor fully held, sent so the engine still plays its impact (Flying_BRICKS
+        // uses 0.001): the strike left no wound.
+        constexpr float kWoundlessDamage=0.01f;
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
             handler(target,damage,data);
             QueryPerformanceCounter(&end);
-            blood::onHit(target,data,end.QuadPart-start.QuadPart);
+            if(damage>=kWoundlessDamage)blood::onHit(target,data,end.QuadPart-start.QuadPart);
             if(target&&data)ragdoll_impacts::onHit(target,damage,*data);
         }
     }

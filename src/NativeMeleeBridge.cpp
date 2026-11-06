@@ -53,7 +53,31 @@ namespace redux::native_melee {
         // default unarmed form), and the HitData builder (1042950) reads the
         // weapon only from that instance. apply() checks the index is free.
         constexpr std::uint32_t kUnarmedEquipIndex=2;
-        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{},built{},otherTarget{};float weapon{},limb{};};
+        struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{},built{},otherTarget{},lethal{};float weapon{},limb{};};
+        // BGSBodyPartDefs::LIMB_ENUM of the parts a head is made of: head, eye, second head part, brain.
+        constexpr bool isHeadLimb(std::uint32_t limbIndex) {return limbIndex==1||limbIndex==2||limbIndex==5||limbIndex==16;}
+        // Armor this stiff holds an edge: the strike still lands, but nothing comes off through it. Tuning value,
+        // about where hard armor pieces start. An outfit's body slot does not count: its rating covers the whole body.
+        constexpr int kSeverStoppingRating=10;
+        // Worn armor on a limb. Biped entries are game slot numbers minus 30; a power armor frame's skin has no rating.
+        bool armored(RE::Actor* target,std::uint32_t limbIndex) {
+            const auto biped=target->GetBiped();if(!biped)return false;
+            const auto rated=[&](std::size_t slot) {
+                const auto& worn=biped->object[slot];
+                const auto* armor=worn.parent.object?worn.parent.object->As<RE::TESObjectARMO>():nullptr;
+                if(!armor)return false;
+                const auto* instance=static_cast<const RE::TESObjectARMO::InstanceData*>(worn.parent.instanceData.get());
+                return (instance?instance->rating:armor->armorData.rating)>=kSeverStoppingRating;
+            };
+            switch(limbIndex) {
+            case 1:case 2:case 5:case 16:return rated(0);
+            case 6:case 7:return rated(7)||rated(12);
+            case 8:case 9:case 17:return rated(8)||rated(13);
+            case 10:case 11:case 12:case 23:return rated(9)||rated(14);
+            case 13:case 14:case 15:case 24:return rated(10)||rated(15);
+            default:return false;
+            }
+        }
         thread_local Context* current{};
         struct Recent {Submitted strike{};std::uint64_t time{};};
         std::mutex recentLock;
@@ -120,6 +144,15 @@ namespace redux::native_melee {
             // multiplier (attackData+0x18 onto +0x90 and +0x98 just before this
             // call); every later stage reads these fields.
             data->healthDamage*=strike.damageScale;data->physicalDamage*=strike.damageScale;
+            // The engine's dismemberment takes the head and leaves the body alive: its hit carries no damage. So
+            // the strike that takes the head is the one that kills. Far past his health, because the later stages
+            // still run on this number, including whatever armor and head scaling apply.
+            if(context->lethal) {
+                const auto* values=RE::ActorValue::GetSingleton();
+                const float health=values&&values->health?strike.target->GetActorValue(*values->health):0.0f;
+                const float killing=health*10.0f+1000.0f;
+                data->healthDamage=(std::max)(data->healthDamage,killing);data->physicalDamage=(std::max)(data->physicalDamage,killing);
+            }
             data->damageLimb=static_cast<RE::BGSBodyPartDefs::LIMB_ENUM>(context->part->data.type);
             // Same limb formula/difficulty stage used at 141045942..141045979.
             // The surrounding native builder still handles block/resistance,
@@ -248,7 +281,11 @@ namespace redux::native_melee {
         const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
         auto* part=data&&index<26?data->partArray[index]:nullptr;
         if(!part||part->data.type>=26){spdlog::warn("PHYSICAL_MELEE rejected: unmapped limb target={:08X} node={}",strike.target->GetFormID(),strike.node->name.c_str());return false;}
+        // The torso is the whole body to the engine; only limbs and heads sever.
+        const auto struck=part->data.type;
+        const bool severs=strike.sever&&struck!=0&&!armored(strike.target,struck);
         Context context{&strike,part,false};
+        context.lethal=severs&&isHeadLimb(struck);
         // Before the hit: its processing may run inside hit() or later.
         remember(strike);
         struct Scope {Context* old;Scope(Context* value):old(current){current=value;}~Scope(){current=old;}} scope(&context);
@@ -257,12 +294,10 @@ namespace redux::native_melee {
         hit(player,strike.target,equipIndex,nullptr);
         if(damage)*damage={context.weapon,context.limb};
         if(!context.applied)(void)refuse(!context.built?"engine-built-no-hit":context.otherTarget?"engine-hit-other-target":"impact-not-applied");
-        // The torso is the whole body to the engine; only limbs and heads sever.
-        const auto struck=part->data.type;
-        if(strike.sever&&context.applied&&struck!=0) {
+        if(severs&&context.applied) {
             sever(strike.target,struck);
-            spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={}",strike.target->GetFormID(),struck);
-        }
+            spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={} lethal={}",strike.target->GetFormID(),struck,context.lethal);
+        }else if(strike.sever&&struck!=0)spdlog::info("PHYSICAL_MELEE sever stopped by armor: target={:08X} limb={}",strike.target->GetFormID(),struck);
         return context.applied;
     }
     void report() {
