@@ -191,6 +191,7 @@ namespace redux::held_actors {
                     // The first hand on him steers; a new limb sets a new rest.
                     if(!held->hands&&held->body!=state.primaryBodyId){release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;}
                     held->hands|=1u<<i;
+                    active_ragdoll::giveWay(actor,state.primaryBodyId);
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {
                         RE::NiPoint3 foot{};const auto root=actor->GetPosition();
                         if(bodyPosition(api,state.primaryBodyId,foot)&&(foot.x-root.x)*(foot.x-root.x)+(foot.y-root.y)*(foot.y-root.y)>kFootYankGame*kFootYankGame) {

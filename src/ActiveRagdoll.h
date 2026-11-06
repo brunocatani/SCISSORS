@@ -53,6 +53,10 @@ namespace redux::active_ragdoll {
     // an earlier loosening is stronger wins. count is the skeleton's.
     inline constexpr std::uint32_t kLooseRecoverMs=450;
     void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept;
+    // The limb on this body gives way to the hand holding it, its neighbours
+    // less: called every update of the hold, it lapses kLooseRecoverMs after it
+    // stops. At full strength the drive beats the hold and the hand slides off.
+    void giveWay(const void* actor,std::uint32_t body) noexcept;
     // Impacts evidence, Update thread: postPhysics measures how far the
     // simulation turns the owner's animation bone of this name away from the
     // animation (angle between its animated and mapped-back local rotation).
@@ -135,7 +139,7 @@ namespace redux::active_ragdoll {
         // Refused actors and far special idles: a reach of 50 m sees many.
         std::array<Cooldown,32> _cooldowns{};
         std::uintptr_t _world{};
-        float _discovery{},_logInterval{},_scanReport{},_trackingReport{},_probeReport{};
+        float _discovery{},_logInterval{},_scanReport{},_trackingReport{},_probeReport{},_jointReport{};
         // Why discovery passed over actors since the last report (game thread).
         struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
         // FarIdle: a special idle or seated actor beyond the near reach, passed

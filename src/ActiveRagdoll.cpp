@@ -1319,6 +1319,87 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
     }
 
+    bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept;
+    namespace {
+        // Evidence while tracing: the joints between an owner's bodies, from the
+        // world's constraint table (hknpEaseConstraintsAction's constructor 1419083C0
+        // walks it the same way). hkpRagdollConstraintData (constructor 1419B1D50):
+        // pivots +0x60 and +0xA0 in each body's space, joint axes as columns from
+        // +0x30 and +0x70, twist limit +0x130 (axes +0x133, range +0x138), cone limit
+        // +0x150 (axes +0x153, maximum +0x15C), plane limit +0x170 (range +0x178).
+        constexpr std::uintptr_t kWorldConstraintEntries=0x128,kWorldConstraintCapacity=0x130,kConstraintEntryBytes=0x38,kRagdollConstraintIds=0x30;
+        constexpr std::uintptr_t kRagdollJointVtable=0x2E18298,kHingeJointVtable=0x2E16DF8;
+        RE::NiPoint3 onBody(const RE::NiTransform& world,const RE::NiPoint3& v) {
+            const auto& e=world.rotate.entry;
+            return {v.x*e[0][0]+v.y*e[1][0]+v.z*e[2][0],v.x*e[0][1]+v.y*e[1][1]+v.z*e[2][1],v.x*e[0][2]+v.y*e[1][2]+v.z*e[2][2]};
+        }
+        RE::NiPoint3 readVector(std::uintptr_t at){return {read<float>(at),read<float>(at+4),read<float>(at+8)};}
+        float dot(const RE::NiPoint3& a,const RE::NiPoint3& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        void reportJoints(Services& api,const ni::Frame& frame,const void* actor,std::uintptr_t driver,std::uint32_t form) {
+            static std::array<std::uintptr_t,Runtime::kActorCapacity*4> described{}; // Update thread
+            RagdollSkeleton skeleton{};
+            if(!ragdollSkeleton(actor,skeleton)||!frame.world)return;
+            const auto face=read<std::uintptr_t>(driver+kDriverInterface);const auto ragdoll=face?read<std::uintptr_t>(face+kInterfaceRagdoll):0;
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto mapper=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!ragdoll||!mapper||!animation)return;
+            const auto ids=read<std::uintptr_t>(ragdoll+kRagdollConstraintIds);const auto count=read<std::int32_t>(ragdoll+kRagdollConstraintIds+kArraySize);
+            const auto entries=read<std::uintptr_t>(frame.world+kWorldConstraintEntries);const auto capacity=read<std::uint32_t>(frame.world+kWorldConstraintCapacity)&0x3FFFFFFF;
+            if(!ids||!entries||count<=0||count>64)return;
+            const auto names=read<std::uintptr_t>(animation+kSkeletonBones),table=read<std::uintptr_t>(mapper+kMapperSimple);const auto mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
+            const auto nameOf=[&](std::uint32_t body)->const char* {
+                for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
+                    if(skeleton.bodies[bone]!=body)continue;
+                    for(std::int32_t i=0;table&&i<mappings;++i) {
+                        const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
+                        if(read<std::int16_t>(entry)==static_cast<std::int16_t>(bone))if(const auto* name=boneName(names,read<std::int16_t>(entry+2)))return name;
+                    }
+                }
+                return "?";
+            };
+            bool describe=true;
+            for(auto& seen:described)if(seen==driver)describe=false;
+            if(describe)for(auto& seen:described)if(!seen){seen=driver;break;}
+            const auto base=REL::Module::get().base();
+            std::string text,limits;
+            for(std::int32_t c=0;c<count;++c) {
+                const auto id=read<std::uint32_t>(ids+static_cast<std::uintptr_t>(c)*4);
+                if(id>=capacity)continue;
+                const auto entry=entries+static_cast<std::uintptr_t>(id)*kConstraintEntryBytes;
+                const auto bodyA=read<std::uint32_t>(entry),bodyB=read<std::uint32_t>(entry+4);const auto data=read<std::uintptr_t>(entry+8);
+                havok::BodySample a{},b{};
+                if(!data||!api.read(bodyA,a)||!api.read(bodyB,b))continue;
+                const auto vtable=read<std::uintptr_t>(data)-base;
+                const bool cone=vtable==kRagdollJointVtable,hinge=vtable==kHingeJointVtable;
+                const auto pivotA=onBody(a.world,readVector(data+0x60)),pivotB=onBody(b.world,readVector(data+0xA0));
+                const RE::NiPoint3 worldA{a.world.translate.x+pivotA.x*frame.havokToGame,a.world.translate.y+pivotA.y*frame.havokToGame,a.world.translate.z+pivotA.z*frame.havokToGame};
+                const RE::NiPoint3 worldB{b.world.translate.x+pivotB.x*frame.havokToGame,b.world.translate.y+pivotB.y*frame.havokToGame,b.world.translate.z+pivotB.z*frame.havokToGame};
+                const RE::NiPoint3 apart{worldA.x-worldB.x,worldA.y-worldB.y,worldA.z-worldB.z};
+                const float gap=std::sqrt(dot(apart,apart))*kCentimetresPerGame;
+                const auto column=[&](const RE::NiTransform& world,std::uintptr_t start,std::uint32_t axis){return onBody(world,readVector(data+start+static_cast<std::uintptr_t>(axis)*0x10));};
+                float angle=0.0f;
+                if(cone) {
+                    const auto axisA=column(a.world,0x30,read<std::uint8_t>(data+0x153)),axisB=column(b.world,0x70,read<std::uint8_t>(data+0x154));
+                    angle=std::acos(std::clamp(dot(axisA,axisB),-1.0f,1.0f))*57.29578f;
+                } else if(hinge) {
+                    const auto axisB=column(b.world,0x70,1);
+                    angle=std::atan2(dot(column(a.world,0x30,2),axisB),dot(column(a.world,0x30,1),axisB))*57.29578f;
+                }
+                const auto* nameA=nameOf(bodyA);const auto* nameB=nameOf(bodyB);
+                text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}deg",nameA,nameB,gap,angle);
+                if(describe) {
+                    limits+=fmt::format(" {}/{}:",nameA,nameB);
+                    if(cone)limits+=fmt::format("ragdoll data={:X} ref={} twist={}[{:.0f},{:.0f}] cone={}[{:.0f}] planes={}[{:.0f},{:.0f}]",data,read<std::uint16_t>(data+8),read<std::uint8_t>(data+0x132),read<float>(data+0x138)*57.29578f,read<float>(data+0x13C)*57.29578f,
+                        read<std::uint8_t>(data+0x152),read<float>(data+0x15C)*57.29578f,read<std::uint8_t>(data+0x172),read<float>(data+0x178)*57.29578f,read<float>(data+0x17C)*57.29578f);
+                    else if(hinge)limits+=fmt::format("hinge data={:X} ref={} on={}[{:.0f},{:.0f}]",data,read<std::uint16_t>(data+8),read<std::uint8_t>(data+0xFA),read<float>(data+0xFC)*57.29578f,read<float>(data+0x100)*57.29578f);
+                    else limits+=fmt::format("other data={:X} vtable={:X}",data,vtable);
+                }
+            }
+            if(describe)spdlog::info("Ragdoll joint limits: actor={:08X}{}",form,limits);
+            spdlog::info("Ragdoll joints: actor={:08X}{}",form,text);
+        }
+    }
+
     bool owns(const void* actor) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(actor);
         for(const auto& slot:ownedActors)if(key&&slot.load(std::memory_order_acquire)==key)return true;
@@ -1379,6 +1460,24 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(looseWeight(entry.load(std::memory_order_relaxed),now)>=strength)return;
         entry.store(packLoose(strength,now),std::memory_order_relaxed);
         looseCount[owner].store(count,std::memory_order_release);
+    }
+    void giveWay(const void* actor,std::uint32_t body) noexcept {
+        // Held bone first, then each ring around it along the skeleton.
+        constexpr std::array<float,3> kGive{1.0f,0.85f,0.5f};
+        RagdollSkeleton skeleton{};
+        if(!ragdollSkeleton(actor,skeleton))return;
+        std::array<std::int8_t,kMaxRagdollBones> hops{};hops.fill(-1);
+        for(std::uint32_t bone=0;bone<skeleton.count;++bone)if(skeleton.bodies[bone]==body)hops[bone]=0;
+        for(std::int8_t ring=0;ring+1<static_cast<std::int8_t>(kGive.size());++ring)
+            for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
+                const auto parent=skeleton.parents[bone];
+                if(parent<0)continue;
+                auto& up=hops[static_cast<std::size_t>(parent)];auto& down=hops[bone];
+                if(down==ring&&up<0)up=ring+1;
+                else if(up==ring&&down<0)down=ring+1;
+            }
+        for(std::uint32_t bone=0;bone<skeleton.count;++bone)
+            if(hops[bone]>=0)loosen(skeleton.owner,skeleton.count,bone,kGive[static_cast<std::size_t>(hops[bone])]);
     }
     bool watch(std::size_t owner,const char* bone) noexcept {
         if(owner>=Runtime::kActorCapacity||!bone||!ownedActors[owner].load(std::memory_order_acquire))return false;
@@ -1821,6 +1920,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 moves,posed,rejected,attacks,passed);
             _logInterval=1.0f;
         }
+        if(tracing.load(std::memory_order_relaxed)&&(_jointReport-=delta)<=0) {
+            _jointReport=2.0f;
+            for(const auto& slot:_owned)if(slot.form)if(auto actor=slot.handle.get())reportJoints(api,frame,actor.get(),slot.drivers[0],slot.form);
+        }
         if(tracing.load(std::memory_order_relaxed))reportTracking(frame,delta);
     }
     // Under telemetry, the main bones' nodes of the nearest NPCs in the root's frame,
@@ -1836,17 +1939,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         auto* processes=RE::ProcessLists::GetSingleton();auto* player=RE::PlayerCharacter::GetSingleton();
         if(!processes||!player||!frame.hmdValid)return;
         const auto& handles=processes->highActorHandles;const auto total=(std::min)(handles.size(),256u);
-        struct Near {float distance{kProbeReachGame*kProbeReachGame};RE::NiPointer<RE::Actor> actor{};};
-        std::array<Near,2> nearest{};
+        std::array<float,2> nearest{kProbeReachGame*kProbeReachGame,kProbeReachGame*kProbeReachGame};
+        std::array<RE::NiPointer<RE::Actor>,2> probed{};
         for(decltype(handles.size()) i=0;i<total;++i) {
             auto actor=handles[i].get();
             if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
             const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition);
-            if(distance<nearest[0].distance){nearest[1]=std::move(nearest[0]);nearest[0]={distance,actor};}
-            else if(distance<nearest[1].distance)nearest[1]={distance,actor};
+            if(distance<nearest[0]){nearest[1]=nearest[0];probed[1]=probed[0];nearest[0]=distance;probed[0]=actor;}
+            else if(distance<nearest[1]){nearest[1]=distance;probed[1]=actor;}
         }
-        for(const auto& entry:nearest) {
-            const auto& actor=entry.actor;
+        for(const auto& actor:probed) {
             if(!actor)continue;
             auto* root=actor->Get3D();
             std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
@@ -1872,7 +1974,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const auto ax=axis(0),ay=axis(1);
                 row+=fmt::format(" {}:{:.1f},{:.1f},{:.1f}:{:.3f},{:.3f},{:.3f}:{:.3f},{:.3f},{:.3f}",kProbeBones[b],local.x,local.y,local.z,ax.x,ax.y,ax.z,ay.x,ay.y,ay.z);
             }
-            spdlog::info("Skeleton probe: actor={:08X} owned={} dist={:.0f}{}",actor->GetFormID(),owns(actor.get()),std::sqrt(distanceSquared(actor->GetPosition(),frame.hmdPosition)),row);
+            const auto position=actor->GetPosition();
+            spdlog::info("Skeleton probe: actor={:08X} owned={} dist={:.0f} root={:.1f},{:.1f},{:.1f},{:.3f}{}",actor->GetFormID(),owns(actor.get()),std::sqrt(distanceSquared(position,frame.hmdPosition)),position.x,position.y,position.z,actor->data.angle.z,row);
         }
     }
     void Runtime::reportTracking(const ni::Frame& frame,float delta) {
