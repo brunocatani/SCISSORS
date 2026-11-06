@@ -32,8 +32,10 @@ namespace redux::stumbles {
         // place lies this far outside it.
         constexpr float kFootForwardGame=4.0f,kSupportRadiusGame=7.0f,kStepMarginGame=2.0f;
         // Stepping: the swing foot lands where the body will be, this share
-        // of the way on to where it stops, beside the stance foot, never
-        // across it, within reach; feet rest at least kMinWidthGame apart.
+        // of the way on to where it stops, in his stance, never across the
+        // other foot, within reach; feet rest at least kMinWidthGame apart.
+        // A fighter's wide stance stays his: squeezing it to a standing width
+        // took a 56 cm step on a 0.26 m/s push that moved him 3 cm.
         constexpr float kLeadShare=0.6f,kMinWidthGame=7.0f,kMaxStepGame=45.0f;
         // A step takes 0.2-0.3 s (quicker when pushed harder, longer when
         // longer) and lifts the foot 2.5-8 units; the next starts after
@@ -129,8 +131,16 @@ namespace redux::stumbles {
         float height=0.0f;
         for(std::size_t s=0;s<2;++s){body.feet[s]={};body.feet[s].at=worldOf(ankles[s]);height+=body.feet[s].at.z-position.z;}
         body.ankleHeight=std::clamp(height*0.5f,2.0f,14.0f);
-        body.halfWidth=std::clamp(dot(flat(body.feet[kRight].at-body.feet[kLeft].at),rightOf(heading))*0.5f,kMinWidthGame*0.5f+1.0f,12.0f);
-        for(auto& foot:body.feet)foot.at.z=position.z+body.ankleHeight;
+        const auto right=rightOf(heading),forward=forwardOf(heading);
+        for(std::size_t s=0;s<2;++s) {
+            const auto offset=flat(body.feet[s].at-body.centre);
+            // Feet caught crossed mid-stride come back side by side.
+            body.stanceRight[s]=sideOf(s)*(std::max)(sideOf(s)*dot(offset,right),kMinWidthGame*0.5f);
+            body.stanceForward[s]=dot(offset,forward);
+            body.feet[s].at.z=position.z+body.ankleHeight;
+        }
+        body.stanceWidth=length(flat(body.feet[kRight].at-body.feet[kLeft].at));
+        body.stanceSlack=outside(body.centre-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at);
         body.lastSwing=static_cast<int>(actor->GetFormID()&1u); // uneven: which foot moves first varies by actor
         spdlog::info("Shot stagger began: actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg",body.form,
             length(flat(body.feet[kRight].at-body.feet[kLeft].at)),body.ankleHeight,heading*kDegrees);
@@ -154,7 +164,11 @@ namespace redux::stumbles {
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
             if(added<kMinPushGame||active_ragdoll::seated(actor)||movement::leads(actor->GetFormID()))return;
-            if(!active_ragdoll::steering()||!active_ragdoll::poseReady(actor))return;
+            if(!active_ragdoll::steering())return;
+            if(!active_ragdoll::poseReady(actor)) {
+                if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger of {:08X} refused: the drive has no full pose of his legs",actor->GetFormID());}
+                return;
+            }
             for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
             if(!body)return;
             if(!begin(*body,actor)){spdlog::info("Shot stagger of {:08X} refused: his foot nodes were not found",actor->GetFormID());*body={};return;}
@@ -186,17 +200,19 @@ namespace redux::stumbles {
         body.centre+=body.velocity*delta;
         const auto forward=forwardOf(heading),right=rightOf(heading);
         const auto along=unit(body.velocity);
+        // Each foot's place around the body, in his stance.
+        const auto inStance=[&](std::size_t foot){return right*body.stanceRight[foot]+forward*body.stanceForward[foot];};
         // Where the swing foot lands, taking `time` to get there.
         const auto target=[&](std::size_t foot,float time) {
             const auto& stance=body.feet[1-foot].at;
             const float travel=speed>0.0f?(std::min)(time,speed/kBrakeGame):0.0f;
             const float landing=(std::max)(0.0f,speed-kBrakeGame*time);
             auto at=body.centre+along*(speed*travel-0.5f*kBrakeGame*travel*travel+kLeadShare*landing*landing/(2.0f*kBrakeGame));
-            at+=forward*kFootForwardGame+right*(sideOf(foot)*body.halfWidth);
+            at+=inStance(foot);
             const float across=dot(flat(at-stance),right)*sideOf(foot);
             if(across<kMinWidthGame)at+=right*(sideOf(foot)*(kMinWidthGame-across));
-            auto reach=flat(at-stance);const float far=length(reach);
-            if(far>kMaxStepGame)at=flat(stance)+reach*(kMaxStepGame/far);
+            auto reach=flat(at-stance);const float far=length(reach),limit=(std::max)(kMaxStepGame,body.stanceWidth);
+            if(far>limit)at=flat(stance)+reach*(limit/far);
             at.z=root.z+body.ankleHeight;
             return at;
         };
@@ -219,7 +235,7 @@ namespace redux::stumbles {
         if(body.ending||swinging||body.sinceLanding<kDoubleSupport)return;
         // Falling: the place the body stops lies outside his feet.
         const auto rest=body.centre+along*(speed*speed/(2.0f*kBrakeGame));
-        const bool falling=outside(rest-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at)>kSupportRadiusGame+kStepMarginGame;
+        const bool falling=outside(rest-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at)>kSupportRadiusGame+kStepMarginGame+body.stanceSlack;
         const auto start=[&](std::size_t foot,const RE::NiPoint3& to,const char* why) {
             auto& f=body.feet[foot];
             const float distance=length(flat(to-f.at));
@@ -248,12 +264,12 @@ namespace redux::stumbles {
                 return;
             }
         }
-        // Slowing down: each foot comes to its standing place beside the
-        // body, the one farther from it first, at most one step each.
+        // Slowing down: each foot comes back to its place in his stance around
+        // the body, the one farther from it first, at most one step each.
         if(speed<kSettleSpeedGame&&!body.settled) {
             std::array<RE::NiPoint3,2> place{};std::array<float,2> error{};
             for(std::size_t s=0;s<2;++s) {
-                place[s]=body.centre+forward*kFootForwardGame+right*(sideOf(s)*body.halfWidth);place[s].z=root.z+body.ankleHeight;
+                place[s]=body.centre+inStance(s);place[s].z=root.z+body.ankleHeight;
                 error[s]=length(flat(place[s]-body.feet[s].at));
             }
             const std::size_t foot=error[kRight]>error[kLeft]?kRight:kLeft;

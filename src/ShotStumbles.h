@@ -13,10 +13,11 @@ namespace RE { class Actor; class NiAVObject; }
 // legs most, arms least) and the mass of his ragdoll. The body travels on
 // while braking (it stops within v^2 / 2a); his feet catch it. A step starts
 // when the place the body will stop lies outside his feet, and lands where
-// the body will be, part of the way to where it stops, beside the other
-// foot; a last step brings the feet back under him. Quick hits lengthen the
-// stagger, never knock him down. The struck limb's own swing is
-// RagdollImpacts'.
+// the body will be, part of the way to where it stops, in the stance he had
+// when the stagger began; a last step brings the feet back to that stance
+// around him. A push too small to carry him off his feet takes no step at
+// all, only the lean. Quick hits lengthen the stagger, never knock him down.
+// The struck limb's own swing is RagdollImpacts'.
 //
 // The stagger moves him through the active ragdoll's two authorities: his
 // root goes at the body's velocity through his own character controller
@@ -52,7 +53,12 @@ namespace redux::stumbles {
             RE::NiPoint3 centre{},velocity{};        // body over the ground (world) and its velocity, game units
             RE::NiPoint3 start{},pushed{};           // root when it began; direction of the last push
             std::array<Foot,2> feet{};               // right, left
-            float ankleHeight{},halfWidth{},scale{1.0f};
+            float ankleHeight{},scale{1.0f};
+            // His stance when it began: each foot's place around the body (along
+            // his right and forward), how far the feet stood apart, and how far
+            // the body already stood off the line between them, balanced.
+            std::array<float,2> stanceRight{},stanceForward{};
+            float stanceWidth{},stanceSlack{};
             const char* reason{};                    // why it is ending
             float weight{},whip{},leanX{},leanY{},drop{};
             float elapsed{},sincePush{},sinceLanding{},peak{},slip{};
