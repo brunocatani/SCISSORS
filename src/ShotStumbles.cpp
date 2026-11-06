@@ -37,6 +37,10 @@ namespace redux::stumbles {
         // A fighter's wide stance stays his: squeezing it to a standing width
         // took a 56 cm step on a 0.26 m/s push that moved him 3 cm.
         constexpr float kLeadShare=0.6f,kMinWidthGame=7.0f,kMaxStepGame=45.0f;
+        // Faster than this when struck, his feet are mid-stride, not a stance: he
+        // settles into a plain one of this width. A stride taken as his stance had
+        // him come to rest with his feet a metre apart.
+        constexpr float kStrideSpeedGame=40.0f,kPlainWidthGame=16.0f;
         // A step takes 0.2-0.3 s (quicker when pushed harder, longer when
         // longer) and lifts the foot 2.5-8 units; the next starts after
         // kDoubleSupport on both feet.
@@ -132,18 +136,24 @@ namespace redux::stumbles {
         for(std::size_t s=0;s<2;++s){body.feet[s]={};body.feet[s].at=worldOf(ankles[s]);height+=body.feet[s].at.z-position.z;}
         body.ankleHeight=std::clamp(height*0.5f,2.0f,14.0f);
         const auto right=rightOf(heading),forward=forwardOf(heading);
+        // He keeps the speed he had: from zero a running NPC stopped dead and
+        // slid along the push on planted feet.
+        body.velocity=flat(active_ragdoll::rootVelocity(actor));
+        const float moving=length(body.velocity);
+        if(moving>kMaxPushGame)body.velocity*=kMaxPushGame/moving;
+        const bool stride=moving>kStrideSpeedGame;
         for(std::size_t s=0;s<2;++s) {
             const auto offset=flat(body.feet[s].at-body.centre);
             // Feet caught crossed mid-stride come back side by side.
-            body.stanceRight[s]=sideOf(s)*(std::max)(sideOf(s)*dot(offset,right),kMinWidthGame*0.5f);
-            body.stanceForward[s]=dot(offset,forward);
+            body.stanceRight[s]=stride?sideOf(s)*kPlainWidthGame*0.5f:sideOf(s)*(std::max)(sideOf(s)*dot(offset,right),kMinWidthGame*0.5f);
+            body.stanceForward[s]=stride?0.0f:dot(offset,forward);
             body.feet[s].at.z=position.z+body.ankleHeight;
         }
-        body.stanceWidth=length(flat(body.feet[kRight].at-body.feet[kLeft].at));
-        body.stanceSlack=outside(body.centre-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at);
+        body.stanceWidth=stride?kPlainWidthGame:length(flat(body.feet[kRight].at-body.feet[kLeft].at));
+        body.stanceSlack=stride?0.0f:outside(body.centre-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at);
         body.lastSwing=static_cast<int>(actor->GetFormID()&1u); // uneven: which foot moves first varies by actor
-        spdlog::info("Shot stagger began: actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg",body.form,
-            length(flat(body.feet[kRight].at-body.feet[kLeft].at)),body.ankleHeight,heading*kDegrees);
+        spdlog::info("Shot stagger began: actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg, moving {:.2f}m/s",body.form,
+            length(flat(body.feet[kRight].at-body.feet[kLeft].at)),body.ankleHeight,heading*kDegrees,moving/kUnitsPerMetre);
         return true;
     }
 

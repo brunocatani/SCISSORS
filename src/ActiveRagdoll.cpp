@@ -4,6 +4,7 @@
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
+#include <RPS/Runtime/BodyGravity.h>
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/BSAnimationGraph.h>
 #include <RE/Bethesda/ProcessLists.h>
@@ -25,6 +26,26 @@ namespace redux::active_ragdoll {
         // 1416A40B0 (graph update) maps the simulated ragdoll pose back onto the
         // animation pose through postPhysics; the driver is graph+0x208 again.
         constexpr std::uintptr_t kPostPhysics=0x177FCE0,kPostPhysicsCall=0x16A429A;
+        // Actor's ModifyAnimationUpdateData (140E15470, the Actor vtable's +0x4E0;
+        // the player's override calls it directly) fills the graph update's data:
+        // +0x18 the fewest bones to generate (0 leaves it to the animation bone LOD,
+        // bUseAnimationBoneLOD, which gave NPCs out of view or far away 0, 1 or 93
+        // of 144 bones while the drive kept running on an empty pose; 0xFFFF is
+        // all, the player's value) and +0x1A forces the update (Actor+0x43C bits
+        // 17 and 29, set by the kill function for a dying actor).
+        constexpr std::uintptr_t kActorVtable=0x2D7C680,kActorUpdateDataSlot=0x4E0,kActorUpdateData=0xE15470;
+        constexpr std::size_t kUpdateMinBones=0x18,kUpdateForce=0x1A;
+        // hkaSkeletonMapper::mapPose (1418F7350: mapper, pose A model, original
+        // pose B local, pose B model in and out, constraint source). The driver
+        // always passes source 2, which pulls the mapped bones back to the lengths
+        // of the original pose: the ragdoll's reference pose going from animation
+        // to ragdoll (mapHighResPoseLocalToLowResPoseLocal, 1417801B0), the
+        // animation pose coming back (141928D10, two sites). Owned drivers map with
+        // no constraint (0), PLANCK's dontRestrictBoneLengths settings, so the
+        // bodies aim at the animation's own bones and the pose reports where they are.
+        constexpr std::uintptr_t kMapPose=0x18F7350;
+        constexpr std::uintptr_t kMapPoseCalls[]{0x17802B2,0x1928DC1,0x1928E54};
+        constexpr std::uint32_t kMapNoConstraints=0;
         // bhkNPCollisionObject's world update (141E09890) writes a dynamic
         // body's transform onto its scene node (141E06B00: node world +0x70,
         // rows are the local axes, translation +0xA0). Ragdoll bone nodes take
@@ -335,6 +356,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // active, and the animation skeleton the drive found the leg bones of.
         std::array<std::atomic<bool>,Runtime::kActorCapacity> steered{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> steerVelocity{};
+        // Per owner, from Update: his root's horizontal world velocity, smoothed
+        // over a few updates (x, y float bits), so a stagger starts from it.
+        constexpr float kRootVelocitySmoothing=0.25f;
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> rootVelocities{};
         constexpr std::size_t kPlanFloats=12; // weight, drop, lean x/y, ankles 2x3, foot pitch 2
         std::array<std::array<std::atomic<std::uint32_t>,kPlanFloats>,Runtime::kActorCapacity> planValues{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> planSequence{};
@@ -461,11 +486,21 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Pose authority (defined with the skeleton readers below).
         void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
         void applyPose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
+        // True on this thread while an owned driver's native driveToPose or
+        // postPhysics runs: both call mapPose synchronously.
+        thread_local bool freeBoneLengths{};
+        using MapPose=void(*)(void*,const void*,const void*,void*,std::uint32_t);
+        MapPose mapPose{};
+        void mapPoseHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
+            mapPose(mapper,poseA,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
+            bool owned=false;
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
+                owned=true;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed)) {
                     const auto index=slot/Runtime::kGraphCapacity;const auto current=profile::now();
@@ -489,7 +524,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 break;
             }
+            freeBoneLengths=owned;
             driveToPose(driver,deltaSeconds,context,output);
+            freeBoneLengths=false;
         }
 
         // The human ragdoll holds each hand on a limited hinge off the forearm,
@@ -599,7 +636,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     if(span>traceSpanPeak[owner].load(std::memory_order_relaxed))traceSpanPeak[owner].store(span,std::memory_order_relaxed);
                 }
             }
-            if(!pose){postPhysics(driver,context,weight,output);return;}
+            freeBoneLengths=owned;
+            if(!pose){postPhysics(driver,context,weight,output);freeBoneLengths=false;return;}
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
             for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
             Quat before[2]{};for(std::size_t h=0;h<2;++h)std::memcpy(&before[h],pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
@@ -610,6 +648,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> target{};
             if(tracked)std::memcpy(target.data(),pose,static_cast<std::size_t>(present)*kPoseBoneBytes);
             postPhysics(driver,context,weight,output);
+            freeBoneLengths=false;
             if(tracked)recordTracking(owner,*map,present,target.data(),pose);
             if(watching) {
                 Quat simulated{};std::memcpy(&simulated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
@@ -886,6 +925,70 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             for(std::size_t i=0;key&&i<ownedActors.size();++i)if(ownedActors[i].load(std::memory_order_acquire)==key)return i;
             return Runtime::kActorCapacity;
         }
+        using ActorUpdateData=void(*)(void*,std::byte*);
+        ActorUpdateData actorUpdateData{};
+        // Any thread that updates an actor's graphs; compares the address only.
+        void ownedUpdateData(void* actor,std::byte* update) noexcept {
+            actorUpdateData(actor,update);
+            if(ownerIndex(actor)>=Runtime::kActorCapacity)return;
+            constexpr std::uint16_t kAllBones=0xFFFF;
+            std::memcpy(update+kUpdateMinBones,&kAllBones,sizeof(kAllBones));
+            update[kUpdateForce]=std::byte{1};
+        }
+        // Driven bodies carry no weight (PLANCK's disableGravityForActiveRagdolls):
+        // at the controllers' gains gravity alone holds a limb some 4 cm under its
+        // target, g dt^2 / (velocity gain * position gain). The factor lives in the
+        // body's motion and survives removal, and the engine's own ragdoll reuses
+        // those motions, so whoever retires an owner puts it back before anything
+        // else: a corpse left at zero would float. Per owner and ragdoll bone: the
+        // body Update made weightless (0: none, body 0 is the world's) and the
+        // factor it had (float bits).
+        constexpr std::uint32_t kLiftTries=90;
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> weightlessBodies{},weightlessFactors{};
+        // The world and module those bodies live in; null world once it is gone.
+        std::atomic<const RPS::Runtime::RuntimeModule*> gravityModule{};
+        std::atomic<void*> gravityWorld{};
+        // Update thread. The native refuses a body that is not dynamic and
+        // active, so the bodies are caught after their first drive: false until
+        // every body of the ragdoll is done.
+        bool liftWeight(const havok::Runtime& physicsWorld,const void* actor,std::size_t owner) noexcept {
+            RagdollSkeleton skeleton{};
+            if(!physicsWorld.ready()||!ragdollSkeleton(actor,skeleton))return false;
+            const havok::physics::BodyGravityApi gravity{physicsWorld.module(),physicsWorld.world()};
+            bool all=true;
+            for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
+                const auto id=skeleton.bodies[bone];auto& listed=weightlessBodies[owner*kMaxRagdollBones+bone];
+                if(id==kNoRagdollBody||!id||listed.load(std::memory_order_relaxed)==id)continue;
+                const auto result=gravity.setBodyFactor(havok::physics::BodyId{id},0.0f);
+                if(!result.applied()){all=false;continue;}
+                weightlessFactors[owner*kMaxRagdollBones+bone].store(floatBits(result.before.gravityFactor!=0.0f?result.before.gravityFactor:1.0f),std::memory_order_relaxed);
+                listed.store(id,std::memory_order_release);
+            }
+            return all;
+        }
+        // Whoever holds the owner's claim. A body out of reach right now (this
+        // thread is inside a physics step) stays listed for release(), which
+        // gives up with a warning (final).
+        void restoreWeight(std::size_t owner,bool final) noexcept {
+            const auto* module=gravityModule.load(std::memory_order_acquire);auto* world=gravityWorld.load(std::memory_order_acquire);
+            for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone) {
+                auto& listed=weightlessBodies[owner*kMaxRagdollBones+bone];
+                auto id=listed.load(std::memory_order_acquire);
+                if(!id)continue;
+                if(module&&world) {
+                    const havok::physics::BodyGravityApi gravity{*module,world};
+                    const auto result=gravity.setBodyFactor(havok::physics::BodyId{id},bitsFloat(weightlessFactors[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed)));
+                    if(!result.applied()) {
+                        if(!final)continue;
+                        spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: {}",id,havok::physics::toString(result.status));
+                    }
+                }
+                (void)listed.compare_exchange_strong(id,0,std::memory_order_acq_rel);
+            }
+        }
+        void forgetWeight(std::size_t owner) noexcept {
+            for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone)weightlessBodies[owner*kMaxRagdollBones+bone].store(0,std::memory_order_release);
+        }
         // Clears everything impacts and reactions published for an owner
         // (loosening, the watched bone, root and pose authority).
         void clearInputs(std::size_t owner) noexcept {
@@ -959,6 +1062,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(i>=ownedManagers.size())return false;
             clearInputs(i);
             limp[i].store(false,std::memory_order_relaxed);engineWorld[i].store(false,std::memory_order_relaxed);
+            rootVelocities[i].store(0,std::memory_order_relaxed);
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             traceDrives[i].store(0,std::memory_order_relaxed);traceMaps[i].store(0,std::memory_order_relaxed);traceAttacks[i].store(0,std::memory_order_relaxed);
             traceRefused[i].store(0,std::memory_order_relaxed);traceLastDrive[i].store(0,std::memory_order_relaxed);traceMaxGap[i].store(0,std::memory_order_relaxed);
@@ -981,10 +1085,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // True for the one caller that retired the owner; a native caller
         // records its call site for Update's release report.
-        bool claimOwner(std::uintptr_t manager,std::uint32_t site=0) {
+        bool claimOwner(std::uintptr_t manager,std::uint32_t site=0,std::size_t* claimed=nullptr) {
             for(std::size_t i=0;manager&&i<ownedManagers.size();++i) {
                 auto expected=manager;
                 if(!ownedManagers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))continue;
+                if(claimed)*claimed=i;
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
                 limp[i].store(false,std::memory_order_relaxed);clearInputs(i);
@@ -1007,7 +1112,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Retire the owner and remove Redux's ragdoll while the graph still
         // has its world (the native call has not changed anything yet).
         void handBack(void* manager,std::uint32_t site) {
-            if(claimOwner(reinterpret_cast<std::uintptr_t>(manager),site)) {
+            std::size_t owner=0;
+            if(claimOwner(reinterpret_cast<std::uintptr_t>(manager),site,&owner)) {
+                restoreWeight(owner,false);
                 bool removed=false;(void)removeRagdoll(manager,&removed);
                 handedBack.fetch_add(1,std::memory_order_relaxed);
             }
@@ -1077,6 +1184,72 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 result.graphs[i]=graph;result.drivers[i]=driver;
             }
             result.count=count;return result;
+        }
+    }
+
+    namespace {
+        // Evidence, once per skeleton while tracing: which bones the two skeleton
+        // mappers carry each way (a body driven by a bone that does not come back,
+        // or the reverse, shows here) and how far each mapping is from carrying one
+        // skeleton's reference pose onto the other's (a mapping that misses its own
+        // reference pose moves the bone even when the bodies are exactly on target).
+        // hkbCharacterSetup +0x28 ragdoll to animation and +0x30 animation to
+        // ragdoll (141780F90, 1417801B0); hkaSkeletonMapper +0x10 skeleton A, +0x18
+        // skeleton B, +0x50 simple mappings (count +0x58, 0x40 each: bone A, bone B,
+        // +0x10 a-from-b hkQsTransform), +0x68 chain count, +0x78 unmapped count.
+        constexpr std::uintptr_t kSetupRagdollToAnim=0x28,kSetupAnimToRagdoll=0x30,kMapperA=0x10,kMapperB=0x18,kMapperSimple=0x50,kMapperSimpleCount=0x58,kMapperChainCount=0x68,kMapperUnmappedCount=0x78;
+        constexpr std::size_t kMappingBytes=0x40,kMappingTransform=0x10;
+        void reportMappers(std::uintptr_t driver) {
+            static std::uintptr_t reported{}; // Update thread
+            const auto character=driver?read<std::uintptr_t>(driver+kDriverCharacter):0;const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!animation||animation==reported)return;
+            reported=animation;
+            const auto toAnimation=read<std::uintptr_t>(setup+kSetupRagdollToAnim),toRagdoll=read<std::uintptr_t>(setup+kSetupAnimToRagdoll);
+            const auto ragdoll=toRagdoll?read<std::uintptr_t>(toRagdoll+kMapperB):0;
+            if(!toAnimation||!ragdoll||read<std::uintptr_t>(toRagdoll+kMapperA)!=animation||read<std::uintptr_t>(toAnimation+kMapperA)!=ragdoll||read<std::uintptr_t>(toAnimation+kMapperB)!=animation) {
+                spdlog::warn("Ragdoll mappers: the setup's mappers do not join its skeletons");return;
+            }
+            const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),ragdollCount=read<std::int32_t>(ragdoll+kSkeletonBoneCount);
+            const auto names=read<std::uintptr_t>(animation+kSkeletonBones);
+            const auto animationRest=read<std::uintptr_t>(animation+kSkeletonReferencePose),ragdollRest=read<std::uintptr_t>(ragdoll+kSkeletonReferencePose);
+            const auto animationParents=read<std::uintptr_t>(animation+kSkeletonParents),ragdollParents=read<std::uintptr_t>(ragdoll+kSkeletonParents);
+            const auto simpleBack=read<std::int32_t>(toAnimation+kMapperSimpleCount),simpleOut=read<std::int32_t>(toRagdoll+kMapperSimpleCount);
+            spdlog::info("Ragdoll mappers: animation bones={} ragdoll bones={}; ragdoll to animation simple={} chains={} unmapped={}; animation to ragdoll simple={} chains={} unmapped={}",animationCount,ragdollCount,
+                simpleBack,read<std::int32_t>(toAnimation+kMapperChainCount),read<std::int32_t>(toAnimation+kMapperUnmappedCount),simpleOut,read<std::int32_t>(toRagdoll+kMapperChainCount),read<std::int32_t>(toRagdoll+kMapperUnmappedCount));
+            if(!names||!animationRest||!ragdollRest||!animationParents||!ragdollParents||animationCount<=0||ragdollCount<=0||animationCount>static_cast<std::int32_t>(kMaxPoseBones)||ragdollCount>static_cast<std::int32_t>(kMaxPoseBones)||
+                simpleBack<0||simpleBack>animationCount||simpleOut<0||simpleOut>animationCount){spdlog::warn("Ragdoll mappers: implausible counts");return;}
+            const auto* animationPose=reinterpret_cast<const std::byte*>(animationRest);const auto* ragdollPose=reinterpret_cast<const std::byte*>(ragdollRest);
+            // One line per direction: bone <- body (or body <- bone), reference error.
+            const auto line=[&](std::uintptr_t mapper,std::int32_t count,bool back,std::array<std::int16_t,kMaxPoseBones>& partner) {
+                std::string text;
+                const auto table=read<std::uintptr_t>(mapper+kMapperSimple);
+                for(std::int32_t i=0;i<count&&table;++i) {
+                    const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
+                    const auto a=read<std::int16_t>(entry),b=read<std::int16_t>(entry+2);
+                    const auto bone=back?b:a,body=back?a:b;
+                    if(bone<0||bone>=animationCount||body<0||body>=ragdollCount){spdlog::warn("Ragdoll mappers: implausible mapping {} ({} {})",i,a,b);return;}
+                    partner[static_cast<std::size_t>(bone)]=body;
+                    pose_math::Transform fromA{},toB{};
+                    const bool have=back?modelAt(ragdollPose,ragdollParents,ragdollCount,a,fromA)&&modelAt(animationPose,animationParents,animationCount,b,toB):
+                        modelAt(animationPose,animationParents,animationCount,a,fromA)&&modelAt(ragdollPose,ragdollParents,ragdollCount,b,toB);
+                    const auto reached=pose_math::compose(fromA,localAt(reinterpret_cast<const std::byte*>(entry+kMappingTransform),0));
+                    const auto* name=boneName(names,bone);
+                    text+=fmt::format(" {}:{}",name?name:"?",body);
+                    if(have)text+=fmt::format("({:.1f}cm/{:.0f}deg)",pose_math::length(reached.t-toB.t)*kCentimetresPerGame,angleDegrees(reached.q,toB.q));
+                }
+                spdlog::info("Ragdoll mapper {}:{}",back?"ragdoll to animation":"animation to ragdoll",text);
+            };
+            std::array<std::int16_t,kMaxPoseBones> backBody{},outBody{};backBody.fill(-1);outBody.fill(-1);
+            line(toAnimation,simpleBack,true,backBody);line(toRagdoll,simpleOut,false,outBody);
+            std::string oneWay;
+            for(std::int32_t bone=0;bone<animationCount;++bone) {
+                const auto back=backBody[static_cast<std::size_t>(bone)],out=outBody[static_cast<std::size_t>(bone)];
+                if(back==out)continue;
+                const auto* name=boneName(names,bone);
+                oneWay+=fmt::format(" {}(back {},out {})",name?name:"?",back,out);
+            }
+            spdlog::info("Ragdoll mappers: bones that differ between the directions:{}",oneWay.empty()?" none":oneWay);
         }
     }
 
@@ -1191,6 +1364,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const auto owner=ownerIndex(actor);
         return owner<Runtime::kActorCapacity&&poseSkeleton[owner].load(std::memory_order_relaxed)!=0;
     }
+    RE::NiPoint3 rootVelocity(const void* actor) noexcept {
+        const auto owner=ownerIndex(actor);
+        if(owner>=Runtime::kActorCapacity)return {};
+        const auto packed=rootVelocities[owner].load(std::memory_order_relaxed);
+        return {bitsFloat(static_cast<std::uint32_t>(packed)),bitsFloat(static_cast<std::uint32_t>(packed>>32)),0.0f};
+    }
     bool steering() noexcept {return steeringReady;}
     void trace(bool on) noexcept {tracing.store(on,std::memory_order_relaxed);}
     void bindActions() noexcept {
@@ -1235,6 +1414,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // move call (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
         steeringReady=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
         if(!steeringReady)spdlog::warn("Active ragdoll move-call preflight failed; shot stumbles unavailable");
+        // Optional: without them NPCs keep the engine's bone LOD and its bone
+        // length constraint, and the drive follows less of their animation.
+        const bool updateData=read<std::uintptr_t>(base+kActorVtable+kActorUpdateDataSlot)==base+kActorUpdateData&&
+            std::memcmp(reinterpret_cast<void*>(base+kActorUpdateData),"\x40\x57\x48\x83\xec\x40\x8b\x05",8)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+0xE155A2),"\x8b\x8b\x3c\x04\x00\x00",6)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+0xE155C3),"\x66\x44\x89\x7f\x18",5)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+0xE15628),"\xb8\xff\xff\x00\x00\x66\x89\x47\x18",9)==0;
+        if(updateData) {
+            actorUpdateData=reinterpret_cast<ActorUpdateData>(base+kActorUpdateData);
+            const auto hook=reinterpret_cast<std::uintptr_t>(&ownedUpdateData);
+            REL::safe_write(base+kActorVtable+kActorUpdateDataSlot,&hook,sizeof(hook));
+        }
+        else spdlog::warn("Active ragdoll animation update preflight failed; the bone LOD can empty an owned NPC's pose");
+        bool mapSites=true;
+        for(const auto call:kMapPoseCalls)mapSites=mapSites&&callTargets(base,call,kMapPose)&&std::memcmp(reinterpret_cast<void*>(base+call-8),"\xc7\x44\x24\x20\x02\x00\x00\x00",8)==0;
+        if(mapSites)for(const auto call:kMapPoseCalls)mapPose=reinterpret_cast<MapPose>(F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&mapPoseHook)));
+        else spdlog::warn("Active ragdoll mapper preflight failed; owned NPCs keep the engine's bone length constraint");
         // Optional: steered actors attack on unless both routes into the
         // action processor, the default-object accessor and every attack
         // row's name check out.
@@ -1281,6 +1477,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // A native call that already claimed the owner also removed the ragdoll.
         bool removed=false;
         const bool claimed=claimOwner(owned.manager);
+        // Weight first, while the bodies are still dynamic in the world. Another
+        // 3D means the bodies went with the old one.
+        {
+            auto actor=owned.handle.get();
+            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root)restoreWeight(index,true);
+            else forgetWeight(index);
+        }
         if(claimed&&removeNative) {
             // Only the same live 3D and graph manager; anything else was torn
             // down by the engine together with its ragdoll.
@@ -1299,6 +1502,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     }
     void Runtime::clear(bool worldLive,const char* why) {
         profile::ragdolls.store(0,std::memory_order_relaxed);
+        if(!worldLive)gravityWorld.store(nullptr,std::memory_order_release);
         for(auto& owned:_owned)release(owned,worldLive,why);
         _world=0;_discovery=0;
     }
@@ -1460,6 +1664,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(frame.menuBlocked||!frame.hmdValid)return;
         if(_world&&_world!=frame.world)clear(false,"cleared: physics world changed");
         _world=frame.world;
+        const bool havokHere=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world;
+        gravityModule.store(&api.havok.module(),std::memory_order_release);
+        gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
@@ -1471,7 +1678,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(slot.limpWhenDown) {
                 const auto index=static_cast<std::size_t>(&slot-_owned.data());
                 const bool down=downed(actor.get());
-                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
+                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);restoreWeight(index,false);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
                 if(limp[index].load(std::memory_order_relaxed)) {
                     if(!published(slot.manager)){release(slot,false,"native ragdoll");continue;}
                     if(!down){release(slot,true,"recovered");continue;}
@@ -1503,11 +1710,22 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const float jumpX=position.x-slot.position.x,jumpY=position.y-slot.position.y,jumpZ=position.z-slot.position.z;
             slot.position=position;
             if(jumpX*jumpX+jumpY*jumpY+jumpZ*jumpZ>kWarpGame*kWarpGame){release(slot,true,"placed");continue;}
-            publishFollow(static_cast<std::size_t>(&slot-_owned.data()),delta>0.0f?std::sqrt(jumpX*jumpX+jumpY*jumpY)/delta:0.0f);
+            const auto ownerSlot=static_cast<std::size_t>(&slot-_owned.data());
+            publishFollow(ownerSlot,delta>0.0f?std::sqrt(jumpX*jumpX+jumpY*jumpY)/delta:0.0f);
+            if(delta>0.0f) {
+                const auto last=rootVelocities[ownerSlot].load(std::memory_order_relaxed);
+                const float lastX=bitsFloat(static_cast<std::uint32_t>(last)),lastY=bitsFloat(static_cast<std::uint32_t>(last>>32));
+                rootVelocities[ownerSlot].store(packTwist(lastX+(jumpX/delta-lastX)*kRootVelocitySmoothing,lastY+(jumpY/delta-lastY)*kRootVelocitySmoothing),std::memory_order_relaxed);
+            }
             slot.travelled+=std::sqrt(jumpX*jumpX+jumpY*jumpY);
             slot.turned+=std::fabs(std::remainder(actor->data.angle.z-slot.heading,6.2831853f));slot.heading=actor->data.angle.z;
             const float retain=slot.limpWhenDown?kNearRetainGame:kRetainGame;
-            if(distanceSquared(position,frame.hmdPosition)>retain*retain)release(slot,true,"out of range");
+            if(distanceSquared(position,frame.hmdPosition)>retain*retain){release(slot,true,"out of range");continue;}
+            if(!slot.weightless&&slot.liftTries<kLiftTries&&havokHere) {
+                slot.weightless=liftWeight(api.havok,actor.get(),ownerSlot);
+                if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates",form,kLiftTries);
+            }
+            if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
         }
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
@@ -1558,8 +1776,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // bodies last reached, in the root's frame.
             std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
             float nodeWorst=0.0f,nodeSum=0.0f;std::size_t nodeCount=0;const char* nodeName="";
+            RE::NiAVObject* headNode{},*neckNode{};
             for(std::size_t cursor=0;cursor<pending;++cursor) {
                 auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str()){if(!headNode&&std::strcmp(name,"Head")==0)headNode=node;else if(!neckNode&&std::strcmp(name,"Neck")==0)neckNode=node;}
                 if(const auto* name=node->name.c_str())for(std::size_t r=0;r<rowCount;++r) {
                     const auto* bone=boneName(trace.names,rows[r].bone);
                     if(!bone||_stricmp(name,bone)!=0)continue;
@@ -1576,6 +1796,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
                         if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
                 }
+            }
+            // The neck's length now, in scene nodes: the head node is written from
+            // its body, the neck node from the pose.
+            float neckLength=0.0f;
+            if(headNode&&neckNode) {
+                const float x=headNode->world.translate.x-neckNode->world.translate.x,y=headNode->world.translate.y-neckNode->world.translate.y,z=headNode->world.translate.z-neckNode->world.translate.z;
+                neckLength=std::sqrt(x*x+y*y+z*z)*kCentimetresPerGame;
             }
             std::sort(rows.begin(),rows.begin()+static_cast<std::ptrdiff_t>(rowCount),[](const Row& a,const Row& b){return a.meanMove>b.meanMove;});
             std::string worst;
@@ -1598,14 +1825,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // Off the player's heading: left of the view is negative.
             auto* player=RE::PlayerCharacter::GetSingleton();
             const float bearing=player?std::remainder(std::atan2(position.x-frame.hmdPosition.x,position.y-frame.hmdPosition.y)-player->data.angle.z,6.2831853f)*57.29578f:0.0f;
-            spdlog::info("Ragdoll tracking: actor={:08X} dist={:.0f} bearing={:.0f} speed={:.0f} turn={:.0f}deg/s drives={:.0f}/s maps={:.0f}/s partial={:.0f}/s noMap={:.0f}/s noTrack={} noOutput={} poseBones={}/{} forced={:.0f}/s poseReady={} span={:.2f}/{:.2f}ms gap={:.0f}ms attacks={} refused={} steered={} samples={} bones={} mean={:.1f}cm/{:.1f}deg node={:.1f}cm(worst {} {:.1f}) worst:{}",
+            spdlog::info("Ragdoll tracking: actor={:08X} dist={:.0f} bearing={:.0f} speed={:.0f} turn={:.0f}deg/s drives={:.0f}/s maps={:.0f}/s partial={:.0f}/s noMap={:.0f}/s noTrack={} noOutput={} poseBones={}/{} forced={:.0f}/s poseReady={} span={:.2f}/{:.2f}ms gap={:.0f}ms attacks={} refused={} steered={} samples={} bones={} mean={:.1f}cm/{:.1f}deg node={:.1f}cm(worst {} {:.1f}) worst:{} neck={:.1f}cm",
                 slot.form,std::sqrt(distanceSquared(position,frame.hmdPosition)),bearing,slot.travelled/seconds,slot.turned/seconds*57.29578f,
                 static_cast<float>(drives)/seconds,static_cast<float>(maps)/seconds,static_cast<float>(partial)/seconds,static_cast<float>(noMap)/seconds,noTrack,noOutput,
                 tracePoseBones[index].load(std::memory_order_relaxed),traceRigBones[index].load(std::memory_order_relaxed),static_cast<float>(traceForced[index].exchange(0,std::memory_order_relaxed))/seconds,
                 poseSkeleton[index].load(std::memory_order_relaxed)!=0,spanCalls?spanSum/spanCalls:0.0,spanPeak,gap,
                 traceAttacks[index].exchange(0,std::memory_order_relaxed),traceRefused[index].exchange(0,std::memory_order_relaxed),steered[index].load(std::memory_order_relaxed),
                 samples,rowCount,rowCount?allMove/static_cast<float>(rowCount):0.0f,rowCount?allTurn/static_cast<float>(rowCount):0.0f,
-                nodeFresh&&nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeFresh?nodeName:"",nodeFresh?nodeWorst:0.0f,worst);
+                nodeFresh&&nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeFresh?nodeName:"",nodeFresh?nodeWorst:0.0f,worst,neckLength);
             slot.travelled=0.0f;slot.turned=0.0f;
         }
     }

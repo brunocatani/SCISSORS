@@ -90,6 +90,9 @@ namespace redux::active_ragdoll {
     // The drive has found the leg bones and the reference pose of this
     // owner's animation skeleton, so pose() can move his legs.
     bool poseReady(const void* actor) noexcept;
+    // The owner's root's horizontal world velocity, smoothed over a few
+    // updates, in game units per second (zero when not owned).
+    RE::NiPoint3 rootVelocity(const void* actor) noexcept;
     // Load-time result of the move-call preflight.
     bool steering() noexcept;
     // Game data ready: binds the attack actions a steered actor may not
@@ -125,6 +128,7 @@ namespace redux::active_ragdoll {
             bool assignedWorld{},limpWhenDown{};
             RE::NiPoint3 position{}; // last update's, to tell placement from movement
             float travelled{},turned{},heading{}; // tracking report: since the last one
+            std::uint32_t liftTries{};bool weightless{}; // his bodies' gravity is off (see liftWeight)
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
