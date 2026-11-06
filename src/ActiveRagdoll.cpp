@@ -276,6 +276,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             header.numData=1;header.onFraction=onFraction;
         }
         enum class Applied {Forced,Native,Rejected};
+        // A gain tuned at kGainStepsPerSecond, for this step's length.
+        float gainPerStep(float gain,float deltaSeconds) noexcept {
+            return 1.0f-std::pow(1.0f-gain,std::clamp(deltaSeconds,1.0f/240.0f,0.05f)*kGainStepsPerSecond);
+        }
         // PLANCK's driveToPose policy on FO4VR's tracks. Native full ragdoll
         // (powered only, zero force) and native get-up (computed world from
         // model) are left untouched.
@@ -296,9 +300,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             if(!rigidOn){force<RigidControl>(master,rigid,1.0f);rigidOn=true;}
             if(!poweredOn){force<PoweredControl>(master,powered,kPoweredOnFraction);rigid.onFraction=kBlendOnFraction;}
-            const float steps=std::clamp(deltaSeconds,1.0f/240.0f,0.05f)*kGainStepsPerSecond;
-            const auto perStep=[steps](float gain){return 1.0f-std::pow(1.0f-gain,steps);};
-            const float hierarchy=perStep(kHierarchyGain),velocity=perStep(kVelocityGain),position=perStep(kPositionGain);
+            const float hierarchy=gainPerStep(kHierarchyGain,deltaSeconds),velocity=gainPerStep(kVelocityGain,deltaSeconds),position=gainPerStep(kPositionGain,deltaSeconds);
             for(std::int16_t i=0;i<rigid.numData;++i) {
                 auto& control=*reinterpret_cast<RigidControl*>(data(master,rigid)+i*rigid.elementSize);
                 control.hierarchyGain=hierarchy;control.velocityGain=velocity;control.positionGain=position;
@@ -419,6 +421,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return nullptr;
             return master;
         }
+        // A foot holds its place far harder than the other bones (the reference mod's
+        // feet palette): at the common position gain a foot lagged 7 cm standing and
+        // 10-15 cm in a stagger, dragged over the ground instead of planted.
+        constexpr float kFootPositionGain=0.4f;
+        struct FootBones {std::uintptr_t skeleton{};std::uint32_t count{};std::array<std::int16_t,2> bones{-1,-1};};
+        const FootBones* footBones(std::uintptr_t driver) noexcept;
         template<class Control> void restoreTrack(TrackMaster* master,std::uint32_t track,const TrackEdit& done) noexcept {
             if(!done.changed)return;
             auto& header=reinterpret_cast<TrackHeader*>(master+1)[track];
@@ -438,10 +446,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             restoreTrack<PoweredControl>(master,kPoweredTrack,done.powered);
         }
         // Each loose bone gets its own copy of the control it used, weakened by
-        // soften, appended after the entries in use. A track whose palette is
-        // not exactly the skeleton's bones is left alone (and counted).
-        template<class Control,class Soften>
-        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,std::uint32_t count,Soften soften) noexcept {
+        // soften, and each firm bone that is not loose one changed by firm, both
+        // appended after the entries in use. A track whose palette is not exactly
+        // the skeleton's bones is left alone (and counted).
+        template<class Control,class Soften,class Firm>
+        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,const std::array<bool,kMaxRagdollBones>& firmBones,std::uint32_t count,Soften soften,Firm firm) noexcept {
             auto& header=reinterpret_cast<TrackHeader*>(master+1)[track];
             if(header.onFraction<=0.0f||header.numData<1)return {};
             if(header.capacity!=static_cast<std::int16_t>(count)||!usable(*master,header,sizeof(Control))){looseMismatches.fetch_add(1,std::memory_order_relaxed);return {};}
@@ -449,10 +458,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             TrackEdit edit{header.numData,header.numData};
             for(std::uint32_t bone=0;bone<count&&header.numData<header.capacity;++bone) {
                 const auto source=index[bone];
-                if(!(weights[bone]>0.0f)||source<0||source>=edit.base)continue;
+                const bool isLoose=weights[bone]>0.0f;
+                if((!isLoose&&!firmBones[bone])||source<0||source>=edit.base)continue;
                 auto* entry=elements+header.numData*header.elementSize;
                 std::memcpy(entry,elements+source*header.elementSize,static_cast<std::size_t>(header.elementSize));
-                soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale));
+                if(isLoose)soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale));
+                else firm(*reinterpret_cast<Control*>(entry));
                 edit.bones[edit.changed]=static_cast<std::uint8_t>(bone);edit.original[edit.changed]=source;++edit.changed;
                 index[bone]=static_cast<std::int8_t>(header.numData++);
             }
@@ -463,25 +474,31 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // hierarchy and snap gains and of their constraint motors' force at
         // full strength. Both matter: with the motors at full force (500) an
         // impulse on a 3 kg forearm stops within one step.
-        void loosenBones(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+        void loosenBones(std::size_t slot,std::uintptr_t driver,TrackMaster* master,float deltaSeconds) noexcept {
             if(!master||slot%Runtime::kGraphCapacity)return;
             const auto owner=slot/Runtime::kGraphCapacity;
-            const auto count=looseCount[owner].load(std::memory_order_acquire);
-            if(!count||count>kMaxRagdollBones)return;
+            const auto* feet=footBones(driver);
+            const auto looseBones=looseCount[owner].load(std::memory_order_acquire);
+            const auto count=feet?feet->count:looseBones;
+            if(!count||count>kMaxRagdollBones||(looseBones&&looseBones!=count))return;
             const auto now=tick();std::array<float,kMaxRagdollBones> weights{};bool any=false;
-            for(std::uint32_t bone=0;bone<count;++bone)any|=(weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
-            if(!any)return;
+            for(std::uint32_t bone=0;looseBones&&bone<count;++bone)any|=(weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
+            std::array<bool,kMaxRagdollBones> firmBones{};
+            if(feet)for(const auto bone:feet->bones)firmBones[static_cast<std::size_t>(bone)]=true;
+            if(!any&&!feet)return;
             Loosened state{driver,master};
             // The snap controller pulls a bone back hard once its error passes
             // snapMaxAngularDistance (0.1 rad): it is loosened with the rest.
             // A moving actor keeps his velocity gain (follow), so his limbs
             // move on with him while their pose gives way.
             const float keep=follow[owner].load(std::memory_order_relaxed);
-            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,count,
-                [keep](RigidControl& c,float s){c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;});
-            state.powered=loosenTrack<PoweredControl>(master,kPoweredTrack,weights,count,[](PoweredControl& c,float s){c.maxForce*=s;});
+            const float footPosition=gainPerStep(kFootPositionGain,deltaSeconds);
+            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,firmBones,count,
+                [keep](RigidControl& c,float s){c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;},
+                [footPosition](RigidControl& c){c.positionGain=footPosition;});
+            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},count,[](PoweredControl& c,float s){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
             if(!state.rigid.changed&&!state.powered.changed)return;
-            loosened[slot]=state;loosenedSteps.fetch_add(1,std::memory_order_relaxed);
+            loosened[slot]=state;if(any)loosenedSteps.fetch_add(1,std::memory_order_relaxed);
         }
         // Pose authority (defined with the skeleton readers below).
         void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
@@ -520,7 +537,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
-                if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master);
+                if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master,deltaSeconds);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 break;
             }
@@ -764,6 +781,40 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             found.last=(std::max)({found.com,found.spine,found.thigh[0],found.thigh[1],found.calf[0],found.calf[1],found.foot[0],found.foot[1]});
             map=found;return map.last<poseBones?&map:nullptr;
+        }
+        // hkbCharacterSetup +0x28 ragdoll to animation and +0x30 animation to
+        // ragdoll (141780F90, 1417801B0); hkaSkeletonMapper +0x10 skeleton A, +0x18
+        // skeleton B, +0x50 simple mappings (count +0x58, 0x40 each: bone A, bone B,
+        // +0x10 a-from-b hkQsTransform), +0x68 chain count, +0x78 unmapped count.
+        constexpr std::uintptr_t kSetupRagdollToAnim=0x28,kSetupAnimToRagdoll=0x30,kMapperA=0x10,kMapperB=0x18,kMapperSimple=0x50,kMapperSimpleCount=0x58,kMapperChainCount=0x68,kMapperUnmappedCount=0x78;
+        constexpr std::size_t kMappingBytes=0x40,kMappingTransform=0x10;
+        // The ragdoll bones of the feet, from the simple mappings by animation bone
+        // name (the ragdoll skeleton has no names). Per drive thread, per skeleton,
+        // as handMap does; null for a rig without them, which stays at the common gain.
+        const FootBones* footBones(std::uintptr_t driver) noexcept {
+            thread_local FootBones found{};thread_local std::uintptr_t failed{};
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!animation||animation==failed)return nullptr;
+            if(found.skeleton==animation)return &found;
+            failed=animation;
+            const auto mapper=read<std::uintptr_t>(setup+kSetupRagdollToAnim);
+            if(!mapper||read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
+            const auto ragdoll=read<std::uintptr_t>(mapper+kMapperA);
+            const auto count=ragdoll?read<std::int32_t>(ragdoll+kSkeletonBoneCount):0;
+            const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
+            const auto table=read<std::uintptr_t>(mapper+kMapperSimple),names=read<std::uintptr_t>(animation+kSkeletonBones);
+            if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!table||!names||mappings<=0||mappings>animationCount)return nullptr;
+            FootBones bones{animation,static_cast<std::uint32_t>(count)};
+            for(std::int32_t i=0;i<mappings;++i) {
+                const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
+                const auto body=read<std::int16_t>(entry),bone=read<std::int16_t>(entry+2);
+                if(body<0||body>=count||bone<0||bone>=animationCount)return nullptr;
+                const auto* name=boneName(names,bone);if(!name)continue;
+                for(std::size_t s=0;s<2;++s)if(std::strcmp(name,kLegBoneNames[2][s])==0)bones.bones[s]=body;
+            }
+            if(bones.bones[0]<0||bones.bones[1]<0)return nullptr;
+            failed=0;found=bones;return &found;
         }
         bool readPlan(std::size_t owner,PosePlan& out) noexcept {
             if(!planActive[owner].load(std::memory_order_acquire))return false;
@@ -1193,12 +1244,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // or the reverse, shows here) and how far each mapping is from carrying one
         // skeleton's reference pose onto the other's (a mapping that misses its own
         // reference pose moves the bone even when the bodies are exactly on target).
-        // hkbCharacterSetup +0x28 ragdoll to animation and +0x30 animation to
-        // ragdoll (141780F90, 1417801B0); hkaSkeletonMapper +0x10 skeleton A, +0x18
-        // skeleton B, +0x50 simple mappings (count +0x58, 0x40 each: bone A, bone B,
-        // +0x10 a-from-b hkQsTransform), +0x68 chain count, +0x78 unmapped count.
-        constexpr std::uintptr_t kSetupRagdollToAnim=0x28,kSetupAnimToRagdoll=0x30,kMapperA=0x10,kMapperB=0x18,kMapperSimple=0x50,kMapperSimpleCount=0x58,kMapperChainCount=0x68,kMapperUnmappedCount=0x78;
-        constexpr std::size_t kMappingBytes=0x40,kMappingTransform=0x10;
         void reportMappers(std::uintptr_t driver) {
             static std::uintptr_t reported{}; // Update thread
             const auto character=driver?read<std::uintptr_t>(driver+kDriverCharacter):0;const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
