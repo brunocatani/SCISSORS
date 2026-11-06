@@ -32,8 +32,8 @@ namespace redux::ragdoll_impacts {
         // Impulse per point of the hit's damage (Havok: kg * m/s), clamped,
         // for a body of kReferenceMass; heavier bodies take more by the square
         // root of their mass, so a torso, chained to
-        // ~45 kg of body, still visibly gives way (bench, 2 Nov 2026: at a flat
-        // 15 the chest moved 1.4 cm). The damage keeps each weapon's strength.
+        // ~45 kg of body, still visibly gives way (at a flat 15 the chest moved
+        // 1.4 cm). The damage keeps each weapon's strength.
         constexpr float kImpulsePerDamage=0.3f,kMinImpulse=2.0f,kMaxImpulse=18.0f,kReferenceMass=4.0f,kMaxScaledImpulse=40.0f;
         // A shot fired down would press limbs into the ground: its downward
         // share is halved (PLANCK's rule).

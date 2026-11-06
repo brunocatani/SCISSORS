@@ -57,7 +57,7 @@ namespace redux::active_ragdoll {
         // heading and moves his character controller; rotation element 2 adds
         // to his heading. Replacing the displacement moved a hostile NPC in
         // combat at exactly the asked speed, through the controller's
-        // collision (bench, 2 Nov 2026; Docs ActiveRagdollSystemDesign.md, R1).
+        // collision.
         constexpr std::uintptr_t kMoveCall=0xDCDF94;
         constexpr std::size_t kActorMoveSlot=0x568/sizeof(std::uintptr_t);
         // A steered actor does not attack (a stagger is no time to aim).
@@ -76,7 +76,7 @@ namespace redux::active_ragdoll {
         // hit stagger reads). The engine's own staggered flag (Actor+0x134 bit
         // 10) is no substitute: no attack decision reads it (its readers are
         // stagger refusal, hit processing, disarm, combat magic, interrupt
-        // cast and player code; bench research, 2 Nov 2026).
+        // cast and player code).
         constexpr std::uintptr_t kPerformActionJump=0xF9BEFA,kRedispatchCall=0xE75316,kActionProcessor=0xE75200,kDefaultObjects=0x6BED0,kDefaultObjectTable=0x3712E80;
         constexpr std::uintptr_t kActionSource=0x08,kActionForm=0x18,kDefaultObjectForms=0x20,kDefaultObjectRowBytes=0x20;
         struct AttackRow {std::uint32_t row;const char* name;};
@@ -119,8 +119,8 @@ namespace redux::active_ragdoll {
         // routine 0x141909890 (int16, -1 = root). driveToPose copies one palette
         // index per ragdoll bone from the rigid and powered tracks (0x14177EC30,
         // 0x14177EB90), so palette entry i controls ragdoll bone i.
-        // The ragdoll skeleton has no bone names (bench, 2 Nov 2026: name 0 is
-        // null), so bones map to bodies through the ragdoll (hknpRagdoll, an
+        // The ragdoll skeleton has no bone names (name 0 is null), so bones map
+        // to bodies through the ragdoll (hknpRagdoll, an
         // hknpPhysicsSystem, built by 0x14195E1A0): hknpBodyId array at +0x20
         // (count +0x28) and, copied from its data, the bone-to-body index map at
         // +0x48 (int32, count +0x50). The interface's body-to-bone lookup
@@ -184,7 +184,14 @@ namespace redux::active_ragdoll {
         };
         struct PoweredControl {float maxForce{500.0f},tau{0.8f},damping{1.0f},proportionalRecoveryVelocity{5.0f},constantRecoveryVelocity{0.2f};};
         static_assert(sizeof(RigidControl)==0x30&&sizeof(PoweredControl)==0x14);
-        constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f;
+        // The gains are shares of the error removed per step, so they are tuned at
+// one step rate and converted to the same correction per second at any
+// other (a low frame rate would otherwise loosen every body).
+constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGainStepsPerSecond=90.0f;
+        // How fast position error may be caught up (m/s). Havok's 1.4 is below
+        // running speed: an attacking NPC's hands lagged 14 cm on average, 76 cm
+        // at the peak of a swing.
+        constexpr float kCatchUpLinear=7.0f;
         // Rigid on fraction above 1 makes the driver blend the two controllers
         // (rigid weight = 1 - powered on fraction) instead of rigid-only.
         constexpr float kPoweredOnFraction=0.05f,kBlendOnFraction=1.1f;
@@ -251,7 +258,7 @@ namespace redux::active_ragdoll {
         // PLANCK's driveToPose policy on FO4VR's tracks. Native full ragdoll
         // (powered only, zero force) and native get-up (computed world from
         // model) are left untouched.
-        Applied apply(void* output,bool snap) noexcept {
+        Applied apply(void* output,bool snap,float deltaSeconds) noexcept {
             auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
             if(!master||master->numTracks<=static_cast<std::int32_t>(kModeTrack)||master->numTracks>=128||
                 master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return Applied::Rejected;
@@ -268,9 +275,13 @@ namespace redux::active_ragdoll {
             }
             if(!rigidOn){force<RigidControl>(master,rigid,1.0f);rigidOn=true;}
             if(!poweredOn){force<PoweredControl>(master,powered,kPoweredOnFraction);rigid.onFraction=kBlendOnFraction;}
+            const float steps=std::clamp(deltaSeconds,1.0f/240.0f,0.05f)*kGainStepsPerSecond;
+            const auto perStep=[steps](float gain){return 1.0f-std::pow(1.0f-gain,steps);};
+            const float hierarchy=perStep(kHierarchyGain),velocity=perStep(kVelocityGain),position=perStep(kPositionGain);
             for(std::int16_t i=0;i<rigid.numData;++i) {
                 auto& control=*reinterpret_cast<RigidControl*>(data(master,rigid)+i*rigid.elementSize);
-                control.hierarchyGain=kHierarchyGain;control.velocityGain=kVelocityGain;control.positionGain=kPositionGain;
+                control.hierarchyGain=hierarchy;control.velocityGain=velocity;control.positionGain=position;
+                control.positionMaxLinearVelocity=kCatchUpLinear;
                 if(snap){control.snapGain=1.0f;control.snapMaxLinearVelocity=control.snapMaxAngularVelocity=100.0f;
                     control.snapMaxLinearDistance=control.snapMaxAngularDistance=100.0f;}
             }
@@ -305,7 +316,7 @@ namespace redux::active_ragdoll {
         // a loosened bone's velocity gain that stays (0 standing, 1 from a
         // brisk walk). The velocity gain is what carries a body along with
         // its animation's own motion; at the full loosening a running NPC
-        // left the loosened limbs 40-100 cm behind (user test, 2 Nov 2026).
+        // left the loosened limbs 40-100 cm behind.
         constexpr float kFollowFromGame=20.0f,kFollowFullGame=150.0f,kFollowSmoothing=0.25f;
         std::array<std::atomic<float>,Runtime::kActorCapacity> follow{};
         void publishFollow(std::size_t owner,float speedGame) noexcept {
@@ -336,6 +347,13 @@ namespace redux::active_ragdoll {
         std::atomic<bool> tracing{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceDrives{},traceMaps{},traceAttacks{},traceRefused{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceLastDrive{},traceMaxGap{};
+        // Why a postPhysics of his first graph found no full pose (no output,
+        // pose track refused, or a bone count unlike the skeleton's), the last
+        // pose and skeleton bone counts seen, how often the drive forced his
+        // controls, and the time from his drive to his postPhysics in one step
+        // (solver and collide), summed and at its peak.
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceNoOutput{},traceNoTrack{},traceNoMap{},tracePartial{},tracePoseBones{},traceRigBones{},traceForced{};
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceSpanSum{},traceSpanPeak{};
         bool steeringReady{},attackRowsReady{};
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
@@ -419,7 +437,7 @@ namespace redux::active_ragdoll {
         // After apply(): loose bones keep kLooseGainScale of their keyframe
         // hierarchy and snap gains and of their constraint motors' force at
         // full strength. Both matter: with the motors at full force (500) an
-        // impulse on a 3 kg forearm stops within one step (bench, 2 Nov 2026).
+        // impulse on a 3 kg forearm stops within one step.
         void loosenBones(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
             if(!master||slot%Runtime::kGraphCapacity)return;
             const auto owner=slot/Runtime::kGraphCapacity;
@@ -460,9 +478,10 @@ namespace redux::active_ragdoll {
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
                 auto* master=tracks(output);
                 restore(slot,key,master);restorePose(slot,key,master);
-                const auto applied=limping?applyLimp(output):apply(output,snap);
+                const auto applied=limping?applyLimp(output):apply(output,snap,deltaSeconds);
                 switch(applied) {
-                case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);break;
+                case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);
+                    if(slot%Runtime::kGraphCapacity==0)traceForced[slot/Runtime::kGraphCapacity].fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
@@ -500,9 +519,10 @@ namespace redux::active_ragdoll {
             const auto skeleton=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
             const auto count=skeleton?read<std::int32_t>(skeleton+kSkeletonBoneCount):0;
             const auto bones=skeleton?read<std::uintptr_t>(skeleton+kSkeletonBones):0,parents=skeleton?read<std::uintptr_t>(skeleton+kSkeletonParents):0;
-            if(!bones||!parents||count!=poseBones||count<=0||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
+            if(!bones||!parents||poseBones<=0||poseBones>count||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
+            const auto present=[&]()->const HandMap*{return map.hands[0]<poseBones&&map.hands[1]<poseBones?&map:nullptr;};
             const auto still=[&](std::int16_t hand,const char* name){const auto* found=hand>=0?boneName(bones,hand):nullptr;return found&&std::strcmp(found,name)==0;};
-            if(map.skeleton==skeleton&&map.count==count&&still(map.hands[0],kHandBones[0])&&still(map.hands[1],kHandBones[1]))return &map;
+            if(map.skeleton==skeleton&&map.count==count&&still(map.hands[0],kHandBones[0])&&still(map.hands[1],kHandBones[1]))return present();
             map={};
             for(std::int32_t i=0;i<count;++i)for(std::size_t h=0;h<2;++h){const auto* name=boneName(bones,i);if(name&&std::strcmp(name,kHandBones[h])==0)map.hands[h]=static_cast<std::int16_t>(i);}
             if(map.hands[0]<0||map.hands[1]<0)return nullptr;
@@ -514,7 +534,7 @@ namespace redux::active_ragdoll {
                     parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(parent)*2);
                 }
             }
-            map.skeleton=skeleton;map.parents=parents;map.bones=bones;map.count=count;return &map;
+            map.skeleton=skeleton;map.parents=parents;map.bones=bones;map.count=count;return present();
         }
         // Bone tracking evidence, on with the bench's telemetry key (trace()).
         // Every kTraceEvery-th postPhysics of an owner's first graph compares
@@ -526,14 +546,14 @@ namespace redux::active_ragdoll {
         // skips its turn when the other holds it.
         constexpr std::uint32_t kTraceEvery=3;
         constexpr float kTraceReportSeconds=2.0f,kCentimetresPerGame=100.0f/69.99f;
-        struct BoneTrace {float sumMove{},peakMove{},sumTurn{},peakTurn{};std::uint32_t samples{};float x{},y{},z{};};
+        struct BoneTrace {float sumMove{},peakMove{},sumTurn{},peakTurn{},sumHeight{};std::uint32_t samples{};float x{},y{},z{};};
         struct OwnerTrace {
             std::atomic_flag busy=ATOMIC_FLAG_INIT;
             std::uint32_t samples{};std::uintptr_t names{};std::int32_t count{};
             std::array<BoneTrace,kMaxPoseBones> bones{};
         };
         std::array<OwnerTrace,Runtime::kActorCapacity> ownerTraces{};
-        void recordTracking(std::size_t owner,const HandMap& map,const std::byte* target,const std::byte* simulated) noexcept;
+        void recordTracking(std::size_t owner,const HandMap& map,std::int32_t present,const std::byte* target,const std::byte* simulated) noexcept;
         // Per owner slot and hand (right, left): the hand's scene node, and the
         // twist (x and w of a quaternion about local x) postPhysics measured.
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity*2> handNodes{};
@@ -557,23 +577,40 @@ namespace redux::active_ragdoll {
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot)if(ownedDrivers[slot].load(std::memory_order_acquire)==key){owner=slot/Runtime::kGraphCapacity;firstGraph=slot%Runtime::kGraphCapacity==0;break;}
             const bool owned=owner<Runtime::kActorCapacity;
             auto* master=owned&&output?*static_cast<TrackMaster**>(output):nullptr;
-            const HandMap* map=nullptr;std::byte* pose=nullptr;
+            const HandMap* map=nullptr;std::byte* pose=nullptr;std::int32_t present=0;
+            const bool traced=firstGraph&&tracing.load(std::memory_order_relaxed);
             if(master&&master->numTracks>static_cast<std::int32_t>(kPoseTrack)&&master->numTracks<128) {
                 const auto& header=reinterpret_cast<TrackHeader*>(master+1)[kPoseTrack];
-                if(usable(*master,header,kPoseBoneBytes)&&header.elementSize==kPoseBoneBytes&&(map=handMap(key,header.numData)))pose=data(master,header);
+                const bool track=usable(*master,header,kPoseBoneBytes)&&header.elementSize==kPoseBoneBytes;
+                if(track&&(map=handMap(key,header.numData))){pose=data(master,header);present=header.numData;}
+                if(traced) {
+                    tracePoseBones[owner].store(static_cast<std::uint32_t>((std::max)(header.numData,std::int16_t{0})),std::memory_order_relaxed);
+                    if(!track)traceNoTrack[owner].fetch_add(1,std::memory_order_relaxed);
+                    else if(!pose)traceNoMap[owner].fetch_add(1,std::memory_order_relaxed);
+                    else if(present<map->count)tracePartial[owner].fetch_add(1,std::memory_order_relaxed);
+                    if(map)traceRigBones[owner].store(static_cast<std::uint32_t>(map->count),std::memory_order_relaxed);
+                }
+            }
+            else if(traced)traceNoOutput[owner].fetch_add(1,std::memory_order_relaxed);
+            if(traced) {
+                const auto last=traceLastDrive[owner].load(std::memory_order_relaxed);
+                if(last) {
+                    const auto span=profile::now()-last;traceSpanSum[owner].fetch_add(span,std::memory_order_relaxed);
+                    if(span>traceSpanPeak[owner].load(std::memory_order_relaxed))traceSpanPeak[owner].store(span,std::memory_order_relaxed);
+                }
             }
             if(!pose){postPhysics(driver,context,weight,output);return;}
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
-            for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
+            for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
             Quat before[2]{};for(std::size_t h=0;h<2;++h)std::memcpy(&before[h],pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
             const auto watchedBone=watchBone[owner].load(std::memory_order_acquire)-1;
-            const bool watching=watchedBone>=0&&watchedBone<map->count;
+            const bool watching=watchedBone>=0&&watchedBone<present;
             Quat animated{};if(watching)std::memcpy(&animated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
-            const bool tracked=firstGraph&&tracing.load(std::memory_order_relaxed)&&traceMaps[owner].fetch_add(1,std::memory_order_relaxed)%kTraceEvery==0;
+            const bool tracked=traced&&traceMaps[owner].fetch_add(1,std::memory_order_relaxed)%kTraceEvery==0;
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> target{};
-            if(tracked)std::memcpy(target.data(),pose,static_cast<std::size_t>(map->count)*kPoseBoneBytes);
+            if(tracked)std::memcpy(target.data(),pose,static_cast<std::size_t>(present)*kPoseBoneBytes);
             postPhysics(driver,context,weight,output);
-            if(tracked)recordTracking(owner,*map,target.data(),pose);
+            if(tracked)recordTracking(owner,*map,present,target.data(),pose);
             if(watching) {
                 Quat simulated{};std::memcpy(&simulated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
                 const float turn=angleDegrees(animated,simulated);
@@ -589,7 +626,7 @@ namespace redux::active_ragdoll {
                 // A half turn of pure swing has no twist to restore.
                 handTwists[owner*2+h].store(length<1e-6f?kNoTwist:packTwist(delta.x/length,delta.w/length),std::memory_order_relaxed);
             }
-            for(std::int32_t i=0;i<map->count;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
+            for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
         // Pose authority. The drive targets the animation pose in track 2
         // (local hkQsTransforms of the animation skeleton); the reaction's
@@ -598,13 +635,13 @@ namespace redux::active_ragdoll {
         // maps the simulated result back. The bones are found by name per
         // skeleton (per drive thread, as handMap does). hkaSkeleton's
         // reference pose (+0x38, count +0x40) is the bind pose the skin was
-        // made in, feet flat: a planted foot keeps that orientation (bench
-        // dump, 2 Nov 2026: count equals the bone count, COM 68.9 over Root).
+        // made in, feet flat: a planted foot keeps that orientation (count
+        // equals the bone count, COM 68.9 over Root).
         constexpr std::uintptr_t kSkeletonReferencePose=0x38,kSkeletonReferenceCount=0x40;
         constexpr std::size_t kPoseTranslation=0x00,kPoseScale=0x20;
         constexpr const char* kLegBoneNames[3][2]{{"RLeg_Thigh","LLeg_Thigh"},{"RLeg_Calf","LLeg_Calf"},{"RLeg_Foot","LLeg_Foot"}};
         struct LegMap {
-            std::uintptr_t skeleton{},parents{};std::int32_t count{};
+            std::uintptr_t skeleton{},parents{};std::int32_t count{},last{};
             std::int16_t com{-1},spine{-1};
             std::array<std::int16_t,2> thigh{-1,-1},calf{-1,-1},foot{-1,-1};
             std::array<pose_math::Quat,2> restFoot{};
@@ -629,12 +666,12 @@ namespace redux::active_ragdoll {
             for(auto i=depth;i-->0;)out=pose_math::compose(out,localAt(pose,chain[i]));
             return true;
         }
-        void recordTracking(std::size_t owner,const HandMap& map,const std::byte* target,const std::byte* simulated) noexcept {
+        void recordTracking(std::size_t owner,const HandMap& map,std::int32_t present,const std::byte* target,const std::byte* simulated) noexcept {
             auto& trace=ownerTraces[owner];
             if(trace.busy.test_and_set(std::memory_order_acquire))return;
             thread_local std::array<pose_math::Transform,kMaxPoseBones> aimed{},reached{};
             bool sane=true;
-            for(std::int32_t i=0;sane&&i<map.count;++i) {
+            for(std::int32_t i=0;sane&&i<present;++i) {
                 const auto parent=parentOf(map.parents,i);
                 if(parent>=i){sane=false;break;}
                 aimed[i]=parent<0?localAt(target,i):pose_math::compose(aimed[parent],localAt(target,i));
@@ -643,10 +680,10 @@ namespace redux::active_ragdoll {
                 const float move=pose_math::length(reached[i].t-aimed[i].t)*kCentimetresPerGame,turn=angleDegrees(aimed[i].q,reached[i].q);
                 if(!std::isfinite(move)||!std::isfinite(turn))continue;
                 auto& bone=trace.bones[static_cast<std::size_t>(i)];
-                bone.sumMove+=move;bone.sumTurn+=turn;bone.peakMove=(std::max)(bone.peakMove,move);bone.peakTurn=(std::max)(bone.peakTurn,turn);++bone.samples;
+                bone.sumMove+=move;bone.sumTurn+=turn;bone.sumHeight+=(reached[i].t.z-aimed[i].t.z)*kCentimetresPerGame;bone.peakMove=(std::max)(bone.peakMove,move);bone.peakTurn=(std::max)(bone.peakTurn,turn);++bone.samples;
                 bone.x=reached[i].t.x;bone.y=reached[i].t.y;bone.z=reached[i].t.z;
             }
-            ++trace.samples;trace.names=map.bones;trace.count=map.count;
+            ++trace.samples;trace.names=map.bones;trace.count=present;
             trace.busy.clear(std::memory_order_release);
         }
         bool descends(std::uintptr_t parents,std::int32_t bone,std::int32_t ancestor) {
@@ -659,8 +696,8 @@ namespace redux::active_ragdoll {
             const auto skeleton=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
             if(!skeleton||skeleton==failed)return nullptr;
             const auto count=read<std::int32_t>(skeleton+kSkeletonBoneCount);
-            if(count!=poseBones||count<=0||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
-            if(map.skeleton==skeleton&&map.count==count)return &map;
+            if(poseBones<=0||poseBones>count||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
+            if(map.skeleton==skeleton&&map.count==count)return map.last<poseBones?&map:nullptr;
             const auto bones=read<std::uintptr_t>(skeleton+kSkeletonBones),parents=read<std::uintptr_t>(skeleton+kSkeletonParents);
             const auto reference=read<std::uintptr_t>(skeleton+kSkeletonReferencePose);
             LegMap found{skeleton,parents,count};
@@ -686,7 +723,8 @@ namespace redux::active_ragdoll {
                 if(!modelAt(rest,parents,count,found.foot[s],foot))return fail();
                 found.restFoot[s]=pose_math::normalized(foot.q);
             }
-            map=found;return &map;
+            found.last=(std::max)({found.com,found.spine,found.thigh[0],found.thigh[1],found.calf[0],found.calf[1],found.foot[0],found.foot[1]});
+            map=found;return map.last<poseBones?&map:nullptr;
         }
         bool readPlan(std::size_t owner,PosePlan& out) noexcept {
             if(!planActive[owner].load(std::memory_order_acquire))return false;
@@ -924,6 +962,8 @@ namespace redux::active_ragdoll {
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             traceDrives[i].store(0,std::memory_order_relaxed);traceMaps[i].store(0,std::memory_order_relaxed);traceAttacks[i].store(0,std::memory_order_relaxed);
             traceRefused[i].store(0,std::memory_order_relaxed);traceLastDrive[i].store(0,std::memory_order_relaxed);traceMaxGap[i].store(0,std::memory_order_relaxed);
+            traceNoOutput[i].store(0,std::memory_order_relaxed);traceNoTrack[i].store(0,std::memory_order_relaxed);tracePartial[i].store(0,std::memory_order_relaxed);traceNoMap[i].store(0,std::memory_order_relaxed);
+            traceForced[i].store(0,std::memory_order_relaxed);traceSpanSum[i].store(0,std::memory_order_relaxed);traceSpanPeak[i].store(0,std::memory_order_relaxed);
             if(!ownerTraces[i].busy.test_and_set(std::memory_order_acquire)) {
                 ownerTraces[i].samples=0;ownerTraces[i].bones.fill({});
                 ownerTraces[i].busy.clear(std::memory_order_release);
@@ -1265,7 +1305,47 @@ namespace redux::active_ragdoll {
     void Runtime::retire(const ni::Frame& frame) {
         clear(frame.world&&frame.bhkWorld&&frame.world==_world,"cleared: ROCK retired the frame");
     }
-    Runtime::Acquired Runtime::acquire(const ni::Frame& frame,RE::Actor* actor,RE::ActorHandle handle,float distance2) {
+    // A ragdoll comes back into the world with its bodies where they were when
+    // it was last removed, however far the actor has walked since, and the
+    // drive would then drag them across the gap at up to 100 m/s (legs read 10 m
+    // from their target for a second or more, through whatever lay between).
+    // Each body starts on its own bone node, at rest. Returns the largest gap
+    // closed, in game units.
+    float Runtime::placeBodies(Services& api,RE::NiAVObject* root) {
+        namespace physics=havok::physics;
+        constexpr std::uint32_t kBipedLayer=8; // active ragdoll limbs
+        struct Target {std::uint32_t body{};physics::Transform pose{};float gap{};};
+        std::array<Target,active_ragdoll::kMaxRagdollBones> targets{};std::size_t count=0;
+        const float toHavok=api.havok.gameToHavok();
+        std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;float largest=0.0f;
+        for(std::size_t cursor=0;cursor<pending&&count<targets.size();++cursor) {
+            auto* node=nodes[cursor];
+            if(auto* collision=node->collisionObject.get()) {
+                havok::BodySample sample{};
+                const auto id=api.havok.resolve(collision);
+                if(id!=havok::kInvalidBody&&api.havok.read(id,sample)&&(sample.flags&6)==2&&(sample.filter&0x7F)==kBipedLayer) {
+                    const float x=sample.world.translate.x-node->world.translate.x,y=sample.world.translate.y-node->world.translate.y,z=sample.world.translate.z-node->world.translate.z;
+                    const float gap=std::sqrt(x*x+y*y+z*z);
+                    targets[count++]={id,havok::toHavok(node->world,toHavok),gap};largest=(std::max)(largest,gap);
+                }
+            }
+            if(auto* branch=node->IsNode()) {
+                const auto& children=branch->GetRuntimeData().children;
+                for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
+                    if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
+            }
+        }
+        if(!count)return 0.0f;
+        physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
+        if(!guard.active())return 0.0f;
+        const physics::Api bodies{api.havok.module(),api.havok.world()};
+        for(std::size_t i=0;i<count;++i) {
+            (void)bodies.setTransformDeferred(guard,physics::BodyId{targets[i].body},targets[i].pose);
+            (void)bodies.setVelocityDeferred(guard,physics::BodyId{targets[i].body},{},{});
+        }
+        return largest;
+    }
+    Runtime::Acquired Runtime::acquire(Services& api,const ni::Frame& frame,RE::Actor* actor,RE::ActorHandle handle,float distance2) {
         Owned* slot=nullptr;for(auto& owned:_owned)if(!owned.form){slot=&owned;break;}
         if(!slot)return Acquired::Refused;
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
@@ -1309,13 +1389,14 @@ namespace redux::active_ragdoll {
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
         slot->heading=actor->data.angle.z;
+        const float placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor->Get3D()):-1.0f;
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={}",
-            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0));
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={} bodiesPlaced={:.0f}cm",
+            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0),placed*kCentimetresPerGame);
         return Acquired::Added;
     }
-    void Runtime::discover(const ni::Frame& frame) {
+    void Runtime::discover(Services& api,const ni::Frame& frame) {
         struct Candidate {RE::ActorHandle handle{};RE::Actor* actor{};float distance{};};
         std::array<Candidate,kActorCapacity> candidates{};std::size_t count=0;
         constexpr std::size_t limit=kActorCapacity;
@@ -1358,7 +1439,7 @@ namespace redux::active_ragdoll {
         for(std::size_t i=0;i<count;++i) {
             bool owned=false;for(const auto& slot:_owned)owned|=slot.form==candidates[i].actor->GetFormID()&&slot.handle==candidates[i].handle;
             if(owned)continue;
-            const auto result=acquire(frame,candidates[i].actor,candidates[i].handle,distanceSquared(candidates[i].actor->GetPosition(),frame.hmdPosition));
+            const auto result=acquire(api,frame,candidates[i].actor,candidates[i].handle,distanceSquared(candidates[i].actor->GetPosition(),frame.hmdPosition));
             if(result==Acquired::FarIdle){++_scan.farIdle;continue;}
             break;
         }
@@ -1425,7 +1506,7 @@ namespace redux::active_ragdoll {
             if(distanceSquared(position,frame.hmdPosition)>retain*retain)release(slot,true,"out of range");
         }
         _discovery-=delta;
-        if(_discovery<=0){discover(frame);_discovery=kDiscoverySeconds;}
+        if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
         if((_scanReport-=delta)<=0) {
             if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units",
                 _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f);
@@ -1461,12 +1542,12 @@ namespace redux::active_ragdoll {
             auto actor=slot.handle.get();auto* root=actor&&actor->GetFormID()==slot.form?actor->Get3D():nullptr;
             auto& trace=ownerTraces[index];
             if(!root||trace.busy.test_and_set(std::memory_order_acquire))continue;
-            struct Row {std::int32_t bone{};float meanMove{},peakMove{},meanTurn{},peakTurn{};};
+            struct Row {std::int32_t bone{};float meanMove{},peakMove{},meanTurn{},peakTurn{},meanHeight{};};
             std::array<Row,kMaxPoseBones> rows{};std::size_t rowCount=0;float allMove=0.0f,allTurn=0.0f;
             for(std::int32_t i=0;i<trace.count&&i<static_cast<std::int32_t>(kMaxPoseBones);++i) {
                 const auto& bone=trace.bones[static_cast<std::size_t>(i)];
                 if(!bone.samples)continue;
-                rows[rowCount++]={i,bone.sumMove/static_cast<float>(bone.samples),bone.peakMove,bone.sumTurn/static_cast<float>(bone.samples),bone.peakTurn};
+                rows[rowCount++]={i,bone.sumMove/static_cast<float>(bone.samples),bone.peakMove,bone.sumTurn/static_cast<float>(bone.samples),bone.peakTurn,bone.sumHeight/static_cast<float>(bone.samples)};
                 allMove+=rows[rowCount-1].meanMove;allTurn+=rows[rowCount-1].meanTurn;
             }
             // How far each traced bone's scene node sits from the pose the
@@ -1496,19 +1577,31 @@ namespace redux::active_ragdoll {
             std::string worst;
             for(std::size_t r=0;r<rowCount&&r<4;++r) {
                 const auto* name=boneName(trace.names,rows[r].bone);
-                worst+=fmt::format(" {} {:.1f}/{:.1f}cm {:.0f}/{:.0f}deg",name?name:"?",rows[r].meanMove,rows[r].peakMove,rows[r].meanTurn,rows[r].peakTurn);
+                worst+=fmt::format(" {} {:.1f}/{:.1f}cm {:.0f}/{:.0f}deg z{:+.1f}",name?name:"?",rows[r].meanMove,rows[r].peakMove,rows[r].meanTurn,rows[r].peakTurn,rows[r].meanHeight);
             }
             const auto samples=trace.samples;
             trace.samples=0;trace.bones.fill({});
             trace.busy.clear(std::memory_order_release);
-            const auto gap=static_cast<double>(traceMaxGap[index].exchange(0,std::memory_order_relaxed))*1000.0/static_cast<double>(frequency.QuadPart);
+            const auto toMs=1000.0/static_cast<double>(frequency.QuadPart);
+            const auto gap=static_cast<double>(traceMaxGap[index].exchange(0,std::memory_order_relaxed))*toMs;
             const auto position=actor->GetPosition();
-            spdlog::info("Ragdoll tracking: actor={:08X} dist={:.0f} speed={:.0f} turn={:.0f}deg/s drives={:.0f}/s maps={:.0f}/s gap={:.0f}ms attacks={} refused={} steered={} samples={} bones={} mean={:.1f}cm/{:.1f}deg node={:.1f}cm(worst {} {:.1f}) worst:{}",
-                slot.form,std::sqrt(distanceSquared(position,frame.hmdPosition)),slot.travelled/seconds,slot.turned/seconds*57.29578f,
-                static_cast<float>(traceDrives[index].exchange(0,std::memory_order_relaxed))/seconds,static_cast<float>(traceMaps[index].exchange(0,std::memory_order_relaxed))/seconds,gap,
+            const auto drives=traceDrives[index].exchange(0,std::memory_order_relaxed),maps=traceMaps[index].exchange(0,std::memory_order_relaxed);
+            const auto partial=tracePartial[index].exchange(0,std::memory_order_relaxed),noMap=traceNoMap[index].exchange(0,std::memory_order_relaxed),noTrack=traceNoTrack[index].exchange(0,std::memory_order_relaxed),noOutput=traceNoOutput[index].exchange(0,std::memory_order_relaxed);
+            const auto spanCalls=maps+noMap+noTrack+noOutput;
+            const auto spanSum=static_cast<double>(traceSpanSum[index].exchange(0,std::memory_order_relaxed))*toMs,spanPeak=static_cast<double>(traceSpanPeak[index].exchange(0,std::memory_order_relaxed))*toMs;
+            // A window with few samples holds an old pose: no node comparison.
+            const bool nodeFresh=static_cast<float>(samples)>=seconds*20.0f;
+            // Off the player's heading: left of the view is negative.
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            const float bearing=player?std::remainder(std::atan2(position.x-frame.hmdPosition.x,position.y-frame.hmdPosition.y)-player->data.angle.z,6.2831853f)*57.29578f:0.0f;
+            spdlog::info("Ragdoll tracking: actor={:08X} dist={:.0f} bearing={:.0f} speed={:.0f} turn={:.0f}deg/s drives={:.0f}/s maps={:.0f}/s partial={:.0f}/s noMap={:.0f}/s noTrack={} noOutput={} poseBones={}/{} forced={:.0f}/s poseReady={} span={:.2f}/{:.2f}ms gap={:.0f}ms attacks={} refused={} steered={} samples={} bones={} mean={:.1f}cm/{:.1f}deg node={:.1f}cm(worst {} {:.1f}) worst:{}",
+                slot.form,std::sqrt(distanceSquared(position,frame.hmdPosition)),bearing,slot.travelled/seconds,slot.turned/seconds*57.29578f,
+                static_cast<float>(drives)/seconds,static_cast<float>(maps)/seconds,static_cast<float>(partial)/seconds,static_cast<float>(noMap)/seconds,noTrack,noOutput,
+                tracePoseBones[index].load(std::memory_order_relaxed),traceRigBones[index].load(std::memory_order_relaxed),static_cast<float>(traceForced[index].exchange(0,std::memory_order_relaxed))/seconds,
+                poseSkeleton[index].load(std::memory_order_relaxed)!=0,spanCalls?spanSum/spanCalls:0.0,spanPeak,gap,
                 traceAttacks[index].exchange(0,std::memory_order_relaxed),traceRefused[index].exchange(0,std::memory_order_relaxed),steered[index].load(std::memory_order_relaxed),
                 samples,rowCount,rowCount?allMove/static_cast<float>(rowCount):0.0f,rowCount?allTurn/static_cast<float>(rowCount):0.0f,
-                nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeName,nodeWorst,worst);
+                nodeFresh&&nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeFresh?nodeName:"",nodeFresh?nodeWorst:0.0f,worst);
             slot.travelled=0.0f;slot.turned=0.0f;
         }
     }
