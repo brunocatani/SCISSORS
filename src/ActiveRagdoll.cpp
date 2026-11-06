@@ -1309,11 +1309,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     // it was last removed, however far the actor has walked since, and the
     // drive would then drag them across the gap at up to 100 m/s (legs read 10 m
     // from their target for a second or more, through whatever lay between).
-    // Each body starts on its own bone node, at rest. Returns the largest gap
-    // closed, in game units.
-    float Runtime::placeBodies(Services& api,RE::NiAVObject* root) {
+    // Each body starts on its own bone node, at rest. The bodies are found by
+    // the ragdoll's bone-to-body map, not by motion type: they stay keyframed
+    // until the first drive. Returns the largest gap closed, in game units,
+    // and how many bodies were placed.
+    Runtime::Placed Runtime::placeBodies(Services& api,const RE::Actor* actor,RE::NiAVObject* root) {
         namespace physics=havok::physics;
-        constexpr std::uint32_t kBipedLayer=8; // active ragdoll limbs
+        RagdollSkeleton skeleton{};
+        if(!ragdollSkeleton(actor,skeleton))return {};
+        const auto ragdollBody=[&](std::uint32_t id){for(std::uint32_t b=0;b<skeleton.count;++b)if(skeleton.bodies[b]==id)return true;return false;};
         struct Target {std::uint32_t body{};physics::Transform pose{};float gap{};};
         std::array<Target,active_ragdoll::kMaxRagdollBones> targets{};std::size_t count=0;
         const float toHavok=api.havok.gameToHavok();
@@ -1323,7 +1327,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(auto* collision=node->collisionObject.get()) {
                 havok::BodySample sample{};
                 const auto id=api.havok.resolve(collision);
-                if(id!=havok::kInvalidBody&&api.havok.read(id,sample)&&(sample.flags&6)==2&&(sample.filter&0x7F)==kBipedLayer) {
+                if(id!=havok::kInvalidBody&&ragdollBody(id)&&api.havok.read(id,sample)) {
                     const float x=sample.world.translate.x-node->world.translate.x,y=sample.world.translate.y-node->world.translate.y,z=sample.world.translate.z-node->world.translate.z;
                     const float gap=std::sqrt(x*x+y*y+z*z);
                     targets[count++]={id,havok::toHavok(node->world,toHavok),gap};largest=(std::max)(largest,gap);
@@ -1335,15 +1339,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
             }
         }
-        if(!count)return 0.0f;
+        if(!count)return {};
         physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
-        if(!guard.active())return 0.0f;
+        if(!guard.active())return {};
         const physics::Api bodies{api.havok.module(),api.havok.world()};
         for(std::size_t i=0;i<count;++i) {
             (void)bodies.setTransformDeferred(guard,physics::BodyId{targets[i].body},targets[i].pose);
             (void)bodies.setVelocityDeferred(guard,physics::BodyId{targets[i].body},{},{});
         }
-        return largest;
+        return {largest,static_cast<std::uint32_t>(count)};
     }
     Runtime::Acquired Runtime::acquire(Services& api,const ni::Frame& frame,RE::Actor* actor,RE::ActorHandle handle,float distance2) {
         Owned* slot=nullptr;for(auto& owned:_owned)if(!owned.form){slot=&owned;break;}
@@ -1389,11 +1393,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
         slot->heading=actor->data.angle.z;
-        const float placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor->Get3D()):-1.0f;
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={} bodiesPlaced={:.0f}cm",
-            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0),placed*kCentimetresPerGame);
+        const auto placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor,actor->Get3D()):Placed{};
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={} bodiesPlaced={} gap={:.0f}cm",
+            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0),placed.count,placed.gap*kCentimetresPerGame);
         return Acquired::Added;
     }
     void Runtime::discover(Services& api,const ni::Frame& frame) {

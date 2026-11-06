@@ -138,7 +138,8 @@ namespace redux::active_ragdoll {
         // over quietly; the scan tries the next actor.
         enum class Acquired {Added,Refused,FarIdle};
         Acquired acquire(Services&,const ni::Frame&,RE::Actor*,RE::ActorHandle,float distance2);
-        float placeBodies(Services&,RE::NiAVObject* root);
+        struct Placed {float gap{};std::uint32_t count{};};
+        Placed placeBodies(Services&,const RE::Actor*,RE::NiAVObject* root);
         void release(Owned&,bool removeNative,const char* reason);
         void discover(Services&,const ni::Frame&);
         void block(std::uint32_t form,float seconds);
