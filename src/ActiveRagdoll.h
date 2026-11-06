@@ -135,7 +135,7 @@ namespace redux::active_ragdoll {
         // Refused actors and far special idles: a reach of 50 m sees many.
         std::array<Cooldown,32> _cooldowns{};
         std::uintptr_t _world{};
-        float _discovery{},_logInterval{},_scanReport{},_trackingReport{};
+        float _discovery{},_logInterval{},_scanReport{},_trackingReport{},_probeReport{};
         // Why discovery passed over actors since the last report (game thread).
         struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
         // FarIdle: a special idle or seated actor beyond the near reach, passed
@@ -148,5 +148,6 @@ namespace redux::active_ragdoll {
         void discover(Services&,const ni::Frame&);
         void block(std::uint32_t form,float seconds);
         void reportTracking(const ni::Frame&,float delta);
+        void probeSkeletons(const ni::Frame&);
     };
 }

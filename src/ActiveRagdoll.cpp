@@ -1017,26 +1017,47 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             return all;
         }
+        // A retired owner's bodies the native refused to restore (an actor placed
+        // before his graph first ran has them keyframed), retried by Update until
+        // they turn dynamic again, which the engine's own ragdoll does: until then
+        // gravity does nothing to them. Update thread only.
+        struct LateWeight {RE::ActorHandle actor{};std::uintptr_t root{};std::uint32_t form{},body{},factor{};};
+        std::array<LateWeight,kMaxRagdollBones*2> lateWeights{};
+        void retryLateWeights(const havok::physics::BodyGravityApi& gravity) noexcept {
+            for(auto& late:lateWeights) {
+                if(!late.form)continue;
+                auto actor=late.actor.get();
+                if(!actor||actor->GetFormID()!=late.form||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=late.root){late={};continue;}
+                if(gravity.setBodyFactor(havok::physics::BodyId{late.body},bitsFloat(late.factor)).applied())late={};
+            }
+        }
+        // Owning him again takes these bodies back.
+        void dropLateWeights(std::uint32_t form) noexcept {
+            for(auto& late:lateWeights)if(late.form==form)late={};
+        }
         // Whoever holds the owner's claim. A body out of reach right now (this
-        // thread is inside a physics step) stays listed for release(), which
-        // gives up with a warning (final).
-        void restoreWeight(std::size_t owner,bool final) noexcept {
+        // thread is inside a physics step) stays listed for release(), which on
+        // the Update thread passes what is still refused to lateWeights (actor set).
+        void restoreWeight(std::size_t owner,const RE::Actor* actor,RE::ActorHandle handle) noexcept {
             const auto* module=gravityModule.load(std::memory_order_acquire);auto* world=gravityWorld.load(std::memory_order_acquire);
             for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone) {
                 auto& listed=weightlessBodies[owner*kMaxRagdollBones+bone];
                 auto id=listed.load(std::memory_order_acquire);
                 if(!id)continue;
+                const auto factor=weightlessFactors[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
                 if(module&&world) {
                     const havok::physics::BodyGravityApi gravity{*module,world};
-                    const auto result=gravity.setBodyFactor(havok::physics::BodyId{id},bitsFloat(weightlessFactors[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed)));
-                    if(!result.applied()) {
-                        if(!final)continue;
-                        spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: {}",id,havok::physics::toString(result.status));
+                    if(!gravity.setBodyFactor(havok::physics::BodyId{id},bitsFloat(factor)).applied()) {
+                        if(!actor)continue;
+                        bool kept=false;
+                        for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),actor->GetFormID(),id,factor};kept=true;break;}
+                        if(!kept)spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: no room to retry",id);
                     }
                 }
                 (void)listed.compare_exchange_strong(id,0,std::memory_order_acq_rel);
             }
         }
+        void restoreWeight(std::size_t owner) noexcept {restoreWeight(owner,nullptr,{});}
         void forgetWeight(std::size_t owner) noexcept {
             for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone)weightlessBodies[owner*kMaxRagdollBones+bone].store(0,std::memory_order_release);
         }
@@ -1165,7 +1186,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void handBack(void* manager,std::uint32_t site) {
             std::size_t owner=0;
             if(claimOwner(reinterpret_cast<std::uintptr_t>(manager),site,&owner)) {
-                restoreWeight(owner,false);
+                restoreWeight(owner);
                 bool removed=false;(void)removeRagdoll(manager,&removed);
                 handedBack.fetch_add(1,std::memory_order_relaxed);
             }
@@ -1526,7 +1547,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // 3D means the bodies went with the old one.
         {
             auto actor=owned.handle.get();
-            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root)restoreWeight(index,true);
+            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root)restoreWeight(index,actor.get(),owned.handle);
             else forgetWeight(index);
         }
         if(claimed&&removeNative) {
@@ -1642,6 +1663,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         *slot={handle,actor->GetFormID(),reinterpret_cast<std::uintptr_t>(actor->Get3D()),reinterpret_cast<std::uintptr_t>(holder.get()),
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
         slot->heading=actor->data.angle.z;
+        dropLateWeights(actor->GetFormID());
         const auto hands=handNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,hands);
         const auto placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor,actor->Get3D()):Placed{};
@@ -1698,6 +1720,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
     }
     void Runtime::update(Services& api,const ni::Frame& frame) {
+        if(tracing.load(std::memory_order_relaxed))probeSkeletons(frame);
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         for(auto& entry:_cooldowns)if(entry.form&&(entry.seconds-=delta)<=0)entry={};
         if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld) {
@@ -1712,6 +1735,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const bool havokHere=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world;
         gravityModule.store(&api.havok.module(),std::memory_order_release);
         gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
+        if(havokHere)retryLateWeights(havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()});
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
@@ -1723,7 +1747,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(slot.limpWhenDown) {
                 const auto index=static_cast<std::size_t>(&slot-_owned.data());
                 const bool down=downed(actor.get());
-                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);restoreWeight(index,false);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
+                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);restoreWeight(index);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
                 if(limp[index].load(std::memory_order_relaxed)) {
                     if(!published(slot.manager)){release(slot,false,"native ragdoll");continue;}
                     if(!down){release(slot,true,"recovered");continue;}
@@ -1798,6 +1822,58 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             _logInterval=1.0f;
         }
         if(tracing.load(std::memory_order_relaxed))reportTracking(frame,delta);
+    }
+    // Under telemetry, the main bones' nodes of the nearest NPCs in the root's frame,
+    // with the ragdoll off or on alike: what an A/B of one NPC is compared by.
+    void Runtime::probeSkeletons(const ni::Frame& frame) {
+        static constexpr const char* kProbeBones[]{"COM","Pelvis","SPINE1","SPINE2","Chest","Neck","Head",
+            "LArm_Collarbone","LArm_UpperArm","LArm_ForeArm1","LArm_ForeArm3","LArm_Hand","LArm_Finger11",
+            "RArm_Collarbone","RArm_UpperArm","RArm_ForeArm1","RArm_ForeArm3","RArm_Hand","RArm_Finger11",
+            "LLeg_Thigh","LLeg_Calf","LLeg_Foot","LLeg_Toe1","RLeg_Thigh","RLeg_Calf","RLeg_Foot","RLeg_Toe1"};
+        constexpr float kProbeReachGame=450.0f,kProbeSeconds=0.5f;
+        if((_probeReport-=frame.deltaSeconds)>0)return;
+        _probeReport=kProbeSeconds;
+        auto* processes=RE::ProcessLists::GetSingleton();auto* player=RE::PlayerCharacter::GetSingleton();
+        if(!processes||!player||!frame.hmdValid)return;
+        const auto& handles=processes->highActorHandles;const auto total=(std::min)(handles.size(),256u);
+        struct Near {float distance{kProbeReachGame*kProbeReachGame};RE::NiPointer<RE::Actor> actor{};};
+        std::array<Near,2> nearest{};
+        for(decltype(handles.size()) i=0;i<total;++i) {
+            auto actor=handles[i].get();
+            if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
+            const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition);
+            if(distance<nearest[0].distance){nearest[1]=std::move(nearest[0]);nearest[0]={distance,actor};}
+            else if(distance<nearest[1].distance)nearest[1]={distance,actor};
+        }
+        for(const auto& entry:nearest) {
+            const auto& actor=entry.actor;
+            if(!actor)continue;
+            auto* root=actor->Get3D();
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
+            std::array<RE::NiAVObject*,std::size(kProbeBones)> found{};
+            for(std::size_t cursor=0;cursor<pending;++cursor) {
+                auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str())for(std::size_t b=0;b<found.size();++b)if(!found[b]&&std::strcmp(name,kProbeBones[b])==0){found[b]=node;break;}
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t c=0;c<children.size()&&pending<nodes.size();++c)
+                        if(auto* child=children[static_cast<std::uint16_t>(c)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
+                }
+            }
+            std::string row;
+            for(std::size_t b=0;b<found.size();++b) {
+                if(!found[b])continue;
+                const auto local=math::worldPointToLocal(root->world,found[b]->world.translate);
+                // The node's own x and y axes, in the root's frame (world rotation rows).
+                const auto axis=[&](std::size_t r){const auto& m=found[b]->world.rotate;const auto& q=root->world.rotate;
+                    return RE::NiPoint3{m.entry[r][0]*q.entry[0][0]+m.entry[r][1]*q.entry[0][1]+m.entry[r][2]*q.entry[0][2],
+                        m.entry[r][0]*q.entry[1][0]+m.entry[r][1]*q.entry[1][1]+m.entry[r][2]*q.entry[1][2],
+                        m.entry[r][0]*q.entry[2][0]+m.entry[r][1]*q.entry[2][1]+m.entry[r][2]*q.entry[2][2]};};
+                const auto ax=axis(0),ay=axis(1);
+                row+=fmt::format(" {}:{:.1f},{:.1f},{:.1f}:{:.3f},{:.3f},{:.3f}:{:.3f},{:.3f},{:.3f}",kProbeBones[b],local.x,local.y,local.z,ax.x,ax.y,ax.z,ay.x,ay.y,ay.z);
+            }
+            spdlog::info("Skeleton probe: actor={:08X} owned={} dist={:.0f}{}",actor->GetFormID(),owns(actor.get()),std::sqrt(distanceSquared(actor->GetPosition(),frame.hmdPosition)),row);
+        }
     }
     void Runtime::reportTracking(const ni::Frame& frame,float delta) {
         if((_trackingReport-=delta)>0)return;
