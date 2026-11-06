@@ -13,6 +13,7 @@
 #include "ActorHits.h"
 #include "ActiveRagdoll.h"
 #include "RagdollImpacts.h"
+#include "ThrownHits.h"
 #include "HeldActors.h"
 #include "ActorMovement.h"
 #include "Profile.h"
@@ -52,7 +53,7 @@ namespace redux {
         std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{Striker::Weapon,0},PhysicalMelee{Striker::Weapon,1}};
         std::array<PhysicalMelee,2> _fists{PhysicalMelee{Striker::Hand,0},PhysicalMelee{Striker::Hand,1}}; // right, left
         std::uint64_t _frameCallback{};
-        bool _registered{},_registrationFailureLogged{};
+        bool _registered{},_registrationFailureLogged{},_grabEventsBound{};
         std::atomic<bool> _faulted{};
         template<class F> bool run(F&& function,bool cleanup=false) noexcept {
             if(!cleanup&&_faulted.load(std::memory_order_acquire))return false;
@@ -61,6 +62,14 @@ namespace redux {
         }
         static Runtime& self(void* context){return *static_cast<Runtime*>(context);}
         static bool slotValid(std::uint32_t slot){return slot<kWeaponSlots;}
+        // ROCK's frame thread: a reference entered or left a player's hand.
+        static void ROCK_CALL onGrabEvent(const rock::api::grab::Event* event,void*) {
+            if(!event)return;
+            using Kind=rock::api::grab::EventKind;
+            const bool left=event->hand==rock::api::Hand::Left;
+            if(event->kind==static_cast<std::uint32_t>(Kind::GrabCommitted))thrown_hits::grabbed(left,event->formId);
+            else if(event->kind==static_cast<std::uint32_t>(Kind::Released))thrown_hits::released(left,event->formId);
+        }
         static void ROCK_CALL onFrame(const rock::api::core::Snapshot* frame,void* context) {
             if(!frame)return;
             auto& app=self(context);
@@ -68,6 +77,12 @@ namespace redux {
         }
         void frame(const rock::api::core::Snapshot& frame) {
             if(_faulted.load(std::memory_order_acquire)){disconnect();return;}
+            // ROCK takes this only on its frame thread.
+            if(!_grabEventsBound&&_services.grab) {
+                const auto status=_services.grab->setEventCallback(_services.owner,&onGrabEvent,nullptr);
+                _grabEventsBound=true;
+                if(status!=Status::Ok)spdlog::warn("ROCK Grab event callback refused (status={}); throws stay with the engine",static_cast<unsigned>(status));
+            }
             // Only atomically published Redux settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
@@ -206,10 +221,10 @@ namespace redux {
                     if(isVersionRefusal(coreStatus)||isVersionRefusal(nativeStatus)||isVersionRefusal(handsStatus))reportRockMismatch("Core, NativeInteraction or Hands");
                     _client.close();_services.native=nullptr;_services.hands=nullptr;return;
                 }
-                // Held-NPC behaviour only; grabbing itself is ROCK's.
+                // Held-NPC behaviour and thrown hits; grabbing itself is ROCK's.
                 constexpr auto grabPermissions=static_cast<std::uint32_t>(rock::api::grab::Permission::Read)|static_cast<std::uint32_t>(rock::api::grab::Permission::Write);
                 if(const auto status=_client.acquire(grabPermissions,_services.grab);status!=Status::Ok){
-                    _services.grab=nullptr;spdlog::warn("ROCK Grab 2.0 unavailable (status={}); held NPCs stay unaffected",static_cast<unsigned>(status));
+                    _services.grab=nullptr;spdlog::warn("ROCK Grab 2.0 unavailable (status={}); held NPCs stay unaffected and throws stay with the engine",static_cast<unsigned>(status));
                     if(isVersionRefusal(status))reportRockMismatch("Grab");
                 }
                 // Blood spatter only; wounds and every other feature run without it.
@@ -226,9 +241,10 @@ namespace redux {
             if(!_client.owner())return;
             run([&] {
                 native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();
+                thrown_hits::clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
-                _registered=false;_registrationFailureLogged=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
+                _registered=false;_registrationFailureLogged=false;_grabEventsBound=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
             },true);
         }
     };
@@ -271,6 +287,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         // release the first while its hooks still jump through it.
         F4SE::AllocTrampoline(512);
         if(!redux::native_melee::install())return false;
+        // Optional: a failed preflight leaves throws with the engine.
+        (void)redux::thrown_hits::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=redux::actor_hits::install();

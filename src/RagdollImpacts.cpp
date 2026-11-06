@@ -1,6 +1,7 @@
 #include "RagdollImpacts.h"
 #include "ActiveRagdoll.h"
 #include "Decals.h"
+#include "ThrownHits.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/Events.h>
 #include <RE/Bethesda/TESBoundObjects.h>
@@ -151,10 +152,12 @@ namespace redux::ragdoll_impacts {
             try{spdlog::info("Ragdoll shot stumbles {}",value?"on":"off");}catch(...){}
     }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
-        // Shots only: a hit with ammunition on an actor whose ragdoll Redux drives.
-        if(!enabled.load(std::memory_order_acquire)||!target||!data.ammo||!active_ragdoll::owns(target))return;
+        // Shots and thrown objects: a hit that arrived through the air on an
+        // actor whose ragdoll Redux drives. A throw's collision object is the
+        // object's own, so its struck limb is the one nearest the hit.
+        if(!enabled.load(std::memory_order_acquire)||!target||(!data.ammo&&!thrown_hits::isThrown(data))||!active_ragdoll::owns(target))return;
         try {
-            Runtime::Shot shot{target,target->GetFormID(),data.ammo->GetFormID(),reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
+            Runtime::Shot shot{target,target->GetFormID(),data.ammo?data.ammo->GetFormID():0u,reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
             const auto& impact=data.impactData;
             shot.point={impact.location.x,impact.location.y,impact.location.z};
             shot.damage=std::isfinite(damage)?(std::max)(damage,0.0f):0.0f;

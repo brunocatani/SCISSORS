@@ -883,6 +883,15 @@ namespace redux::blood {
         std::scoped_lock lock(swingLock);
         if(pathCount<paths.size())paths[pathCount++]=path;
     }
+    bool bladed(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance) noexcept {
+        if(!weapon)return false;
+        if(has(weapon,instance,{Keyword::Knife,Keyword::Switchblade,Keyword::ChineseSword,Keyword::RevolutionarySword,Keyword::Machete,
+            Keyword::Shishkebab,Keyword::ShishkebabType,Keyword::Ripper,Keyword::RipperType,Keyword::HandySaw}))return true;
+        if(blade::family(weapon->GetFormID())!=blade::Family::None)return true;
+        using Type=RE::WEAPON_TYPE;
+        const auto type=weapon->weaponData.type.get();
+        return type==Type::kOneHandDagger||type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
+    }
     void enable(bool value) noexcept {
         enabled.store(value&&installed,std::memory_order_release);
         decals::keepAll(value&&installed);

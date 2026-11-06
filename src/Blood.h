@@ -4,7 +4,7 @@
 #include <ROCK/Core.h>
 #include <cstdint>
 
-namespace RE { class Actor; class HitData; }
+namespace RE { class Actor; class HitData; class TBO_InstanceData; class TESObjectWEAP; }
 
 // Wounds and blood spatter for every hit on an NPC, on top of the vanilla
 // blood decals.
@@ -34,4 +34,7 @@ namespace redux::blood {
         std::uint64_t milliseconds{};
     };
     void swingPath(const SwingPath& path) noexcept;
+    // Cuts rather than clubs, by the keywords and animation types wounds read,
+    // so other mods' blades count. Any thread after game data ready.
+    bool bladed(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance) noexcept;
 }
