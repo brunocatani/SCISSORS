@@ -1058,6 +1058,34 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
         }
         void restoreWeight(std::size_t owner) noexcept {restoreWeight(owner,nullptr,{});}
+        // Room for the animation's poses. A ragdoll's joint limits are a corpse's: the
+        // spine and neck keep within a 5-10 degree cone and the upper arms within 36
+        // degrees above the chest's plane, so a T pose or a raised rifle holds the arms
+        // off their pose by 6 to 30 cm and a held head hardly turns. Every ragdoll owns
+        // its joint data (one reference, a block per actor), so an owner gets wider limits
+        // in place, and whoever retires him puts them back first, as with gravity: a
+        // corpse keeps the engine's limits. Offsets are what the engine's own ease action
+        // backs up (1419088C0) and the constructor sets (1419B1D50). Type 7 ragdoll joint:
+        // cone maximum +0x15C, plane range +0x178, twist range +0x138; type 2 hinge: range
+        // +0xFC. All radians.
+        constexpr std::uintptr_t kJointCone=0x15C,kJointPlanes=0x178,kJointTwist=0x138,kHingeRange=0xFC;
+        struct SavedJoint {std::atomic<std::uintptr_t> data{};bool hinge{};std::array<float,5> limits{};};
+        std::array<SavedJoint,Runtime::kActorCapacity*kMaxRagdollBones> savedJoints{};
+        void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
+        void restoreJoints(std::size_t owner) noexcept {
+            for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
+                auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
+                const auto data=saved.data.exchange(0,std::memory_order_acq_rel);
+                if(!data)continue;
+                if(saved.hinge){writeFloat(data+kHingeRange,saved.limits[0]);writeFloat(data+kHingeRange+4,saved.limits[1]);continue;}
+                writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
+                writeFloat(data+kJointTwist,saved.limits[3]);writeFloat(data+kJointTwist+4,saved.limits[4]);
+            }
+        }
+        // The bodies went with the old 3D, and the joint data with them.
+        void forgetJoints(std::size_t owner) noexcept {
+            for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint)savedJoints[owner*kMaxRagdollBones+joint].data.store(0,std::memory_order_release);
+        }
         void forgetWeight(std::size_t owner) noexcept {
             for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone)weightlessBodies[owner*kMaxRagdollBones+bone].store(0,std::memory_order_release);
         }
@@ -1186,7 +1214,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void handBack(void* manager,std::uint32_t site) {
             std::size_t owner=0;
             if(claimOwner(reinterpret_cast<std::uintptr_t>(manager),site,&owner)) {
-                restoreWeight(owner);
+                restoreWeight(owner);restoreJoints(owner);
                 bool removed=false;(void)removeRagdoll(manager,&removed);
                 handedBack.fetch_add(1,std::memory_order_relaxed);
             }
@@ -1335,6 +1363,77 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         RE::NiPoint3 readVector(std::uintptr_t at){return {read<float>(at),read<float>(at+4),read<float>(at+8)};}
         float dot(const RE::NiPoint3& a,const RE::NiPoint3& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        // Limits an owner's joints may open to, in degrees, per animation bone on the
+        // joint's child side; a limit already wider stays. Enough for what animations
+        // ask of a body, and still short of folding the wrong way under a hit.
+        struct JointRoom {const char* bone;float cone,planesMin,planesMax,twist;};
+        constexpr JointRoom kJointRooms[]{
+            {"LLeg_Thigh",110.0f,-70.0f,70.0f,60.0f},{"RLeg_Thigh",110.0f,-70.0f,70.0f,60.0f},
+            {"Spine1",35.0f,-40.0f,40.0f,35.0f},{"Spine2",35.0f,-40.0f,40.0f,35.0f},{"Chest",35.0f,-40.0f,40.0f,35.0f},
+            {"Neck",40.0f,-60.0f,60.0f,40.0f},{"Head",45.0f,-60.0f,60.0f,60.0f},
+            {"LArm_UpperArm",150.0f,-85.0f,85.0f,120.0f},{"RArm_UpperArm",150.0f,-85.0f,85.0f,120.0f}};
+        struct HingeRoom {const char* bone;float minimum,maximum;};
+        constexpr HingeRoom kHingeRooms[]{
+            {"LLeg_Calf",-150.0f,15.0f},{"RLeg_Calf",-150.0f,15.0f},{"LLeg_Foot",-60.0f,60.0f},{"RLeg_Foot",-60.0f,60.0f},
+            {"LArm_ForeArm1",-90.0f,160.0f},{"RArm_ForeArm1",-90.0f,160.0f},{"LArm_Hand",-90.0f,90.0f},{"RArm_Hand",-90.0f,90.0f}};
+        constexpr float kRadiansPerDegree=0.017453293f;
+        // The animation bone name of a ragdoll body, through the ragdoll-to-animation mappings.
+        const char* jointBoneName(const RagdollSkeleton& skeleton,std::uintptr_t mapper,std::uintptr_t animation,std::uint32_t body) noexcept {
+            const auto names=read<std::uintptr_t>(animation+kSkeletonBones),table=read<std::uintptr_t>(mapper+kMapperSimple);const auto mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
+            for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
+                if(skeleton.bodies[bone]!=body)continue;
+                for(std::int32_t i=0;table&&i<mappings;++i) {
+                    const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
+                    if(read<std::int16_t>(entry)==static_cast<std::int16_t>(bone))if(const auto* name=boneName(names,read<std::int16_t>(entry+2)))return name;
+                }
+            }
+            return nullptr;
+        }
+        // Update thread, once per owner: false until the ragdoll's joints can be read.
+        bool widenJoints(const void* actor,std::uintptr_t driver,std::uintptr_t world,std::size_t owner) noexcept {
+            RagdollSkeleton skeleton{};
+            if(!ragdollSkeleton(actor,skeleton)||!world)return false;
+            const auto face=read<std::uintptr_t>(driver+kDriverInterface);const auto ragdoll=face?read<std::uintptr_t>(face+kInterfaceRagdoll):0;
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto mapper=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!ragdoll||!mapper||!animation)return false;
+            const auto ids=read<std::uintptr_t>(ragdoll+kRagdollConstraintIds);const auto count=read<std::int32_t>(ragdoll+kRagdollConstraintIds+kArraySize);
+            const auto entries=read<std::uintptr_t>(world+kWorldConstraintEntries);const auto capacity=read<std::uint32_t>(world+kWorldConstraintCapacity)&0x3FFFFFFF;
+            if(!ids||!entries||count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones))return false;
+            const auto base=REL::Module::get().base();
+            std::uint32_t saved=0;
+            for(std::int32_t c=0;c<count;++c) {
+                const auto id=read<std::uint32_t>(ids+static_cast<std::uintptr_t>(c)*4);
+                if(id>=capacity)continue;
+                const auto entry=entries+static_cast<std::uintptr_t>(id)*kConstraintEntryBytes;
+                const auto data=read<std::uintptr_t>(entry+8);
+                const auto* bone=data?jointBoneName(skeleton,mapper,animation,read<std::uint32_t>(entry)):nullptr;
+                if(!bone)continue;
+                const auto vtable=read<std::uintptr_t>(data)-base;
+                auto& slot=savedJoints[owner*kMaxRagdollBones+saved];
+                if(vtable==kRagdollJointVtable) {
+                    const auto room=std::find_if(std::begin(kJointRooms),std::end(kJointRooms),[bone](const JointRoom& r){return std::strcmp(r.bone,bone)==0;});
+                    if(room==std::end(kJointRooms))continue;
+                    slot.hinge=false;
+                    slot.limits={read<float>(data+kJointCone),read<float>(data+kJointPlanes),read<float>(data+kJointPlanes+4),read<float>(data+kJointTwist),read<float>(data+kJointTwist+4)};
+                    slot.data.store(data,std::memory_order_release);++saved;
+                    writeFloat(data+kJointCone,(std::max)(slot.limits[0],room->cone*kRadiansPerDegree));
+                    writeFloat(data+kJointPlanes,(std::min)(slot.limits[1],room->planesMin*kRadiansPerDegree));writeFloat(data+kJointPlanes+4,(std::max)(slot.limits[2],room->planesMax*kRadiansPerDegree));
+                    writeFloat(data+kJointTwist,(std::min)(slot.limits[3],-room->twist*kRadiansPerDegree));writeFloat(data+kJointTwist+4,(std::max)(slot.limits[4],room->twist*kRadiansPerDegree));
+                } else if(vtable==kHingeJointVtable) {
+                    const auto room=std::find_if(std::begin(kHingeRooms),std::end(kHingeRooms),[bone](const HingeRoom& r){return std::strcmp(r.bone,bone)==0;});
+                    if(room==std::end(kHingeRooms))continue;
+                    slot.hinge=true;
+                    slot.limits={read<float>(data+kHingeRange),read<float>(data+kHingeRange+4)};
+                    slot.data.store(data,std::memory_order_release);++saved;
+                    writeFloat(data+kHingeRange,(std::min)(slot.limits[0],room->minimum*kRadiansPerDegree));writeFloat(data+kHingeRange+4,(std::max)(slot.limits[1],room->maximum*kRadiansPerDegree));
+                }
+                if(saved>=kMaxRagdollBones)break;
+            }
+            // A native add that took him meanwhile restored what it saw.
+            if(!owns(actor))restoreJoints(owner);
+            return true;
+        }
         void reportJoints(Services& api,const ni::Frame& frame,const void* actor,std::uintptr_t driver,std::uint32_t form) {
             static std::array<std::uintptr_t,Runtime::kActorCapacity*4> described{}; // Update thread
             RagdollSkeleton skeleton{};
@@ -1377,8 +1476,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const RE::NiPoint3 apart{worldA.x-worldB.x,worldA.y-worldB.y,worldA.z-worldB.z};
                 const float gap=std::sqrt(dot(apart,apart))*kCentimetresPerGame;
                 const auto column=[&](const RE::NiTransform& world,std::uintptr_t start,std::uint32_t axis){return onBody(world,readVector(data+start+static_cast<std::uintptr_t>(axis)*0x10));};
-                float angle=0.0f;
+                float angle=0.0f,planes=0.0f;
                 if(cone) {
+                    planes=std::asin(std::clamp(dot(column(a.world,0x30,read<std::uint8_t>(data+0x173)),column(b.world,0x70,read<std::uint8_t>(data+0x174))),-1.0f,1.0f))*57.29578f;
                     const auto axisA=column(a.world,0x30,read<std::uint8_t>(data+0x153)),axisB=column(b.world,0x70,read<std::uint8_t>(data+0x154));
                     angle=std::acos(std::clamp(dot(axisA,axisB),-1.0f,1.0f))*57.29578f;
                 } else if(hinge) {
@@ -1386,7 +1486,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     angle=std::atan2(dot(column(a.world,0x30,2),axisB),dot(column(a.world,0x30,1),axisB))*57.29578f;
                 }
                 const auto* nameA=nameOf(bodyA);const auto* nameB=nameOf(bodyB);
-                text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}deg",nameA,nameB,gap,angle);
+                text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}/{:.0f}deg",nameA,nameB,gap,angle,planes);
                 if(describe) {
                     limits+=fmt::format(" {}/{}:",nameA,nameB);
                     if(cone)limits+=fmt::format("ragdoll data={:X} ref={} twist={}[{:.0f},{:.0f}] cone={}[{:.0f}] planes={}[{:.0f},{:.0f}]",data,read<std::uint16_t>(data+8),read<std::uint8_t>(data+0x132),read<float>(data+0x138)*57.29578f,read<float>(data+0x13C)*57.29578f,
@@ -1646,8 +1746,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // 3D means the bodies went with the old one.
         {
             auto actor=owned.handle.get();
-            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root)restoreWeight(index,actor.get(),owned.handle);
-            else forgetWeight(index);
+            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root){restoreWeight(index,actor.get(),owned.handle);restoreJoints(index);}
+            else {forgetWeight(index);forgetJoints(index);}
         }
         if(claimed&&removeNative) {
             // Only the same live 3D and graph manager; anything else was torn
@@ -1846,7 +1946,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(slot.limpWhenDown) {
                 const auto index=static_cast<std::size_t>(&slot-_owned.data());
                 const bool down=downed(actor.get());
-                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);restoreWeight(index);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
+                if(down&&!limp[index].load(std::memory_order_relaxed)){limp[index].store(true,std::memory_order_release);restoreWeight(index);restoreJoints(index);spdlog::info("Active ragdoll limp: actor={:08X} died or passed out while seated or in a special idle",slot.form);}
                 if(limp[index].load(std::memory_order_relaxed)) {
                     if(!published(slot.manager)){release(slot,false,"native ragdoll");continue;}
                     if(!down){release(slot,true,"recovered");continue;}
@@ -1893,6 +1993,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 slot.weightless=liftWeight(api.havok,actor.get(),ownerSlot);
                 if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates",form,kLiftTries);
             }
+            if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,ownerSlot);
             if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
         }
         _discovery-=delta;
