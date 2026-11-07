@@ -1,7 +1,8 @@
 # Post-build script: writes the two files of a release into PACKAGE_DIR, a .zip
 # of the mod that installs as it is and the readme beside it.
 # The zip holds only what the game uses: F4SE/Plugins/SCISSORS_Redux.dll,
-# SCISSORS_Redux.esp with its wound texture sets, and their DDS textures. No PDB,
+# SCISSORS_Redux.esp with its wound texture sets, their DDS textures, and the
+# blood pool's template mesh and material. No PDB,
 # license, readme or other development file goes in it: mod authors take
 # include/SCISSORS_Redux from the repository at the release tag, and Redux creates
 # its runtime INI from compiled defaults.
@@ -28,11 +29,13 @@ file(MAKE_DIRECTORY "${STAGE_DIR}/F4SE/Plugins" "${STAGE_DIR}/Textures")
 file(COPY "${TARGET_FILE}" DESTINATION "${STAGE_DIR}/F4SE/Plugins")
 file(COPY "${ROOT_DIR}/data/SCISSORS_Redux.esp" DESTINATION "${STAGE_DIR}")
 file(COPY "${ROOT_DIR}/data/Textures/SCISSORS_Redux" DESTINATION "${STAGE_DIR}/Textures")
+file(COPY "${ROOT_DIR}/data/Meshes/SCISSORS_Redux" DESTINATION "${STAGE_DIR}/Meshes")
+file(COPY "${ROOT_DIR}/data/Materials/SCISSORS_Redux" DESTINATION "${STAGE_DIR}/Materials")
 
 file(GLOB_RECURSE STAGED_FILES LIST_DIRECTORIES false RELATIVE "${STAGE_DIR}" "${STAGE_DIR}/*")
 foreach(STAGED IN LISTS STAGED_FILES)
-  if(NOT STAGED MATCHES "^(F4SE/Plugins/SCISSORS_Redux\\.dll|SCISSORS_Redux\\.esp|Textures/SCISSORS_Redux/.+\\.dds)$")
-    message(FATAL_ERROR "package.cmake: the zip must hold only the DLL, the plugin and its DDS textures; staged: ${STAGED}")
+  if(NOT STAGED MATCHES "^(F4SE/Plugins/SCISSORS_Redux\\.dll|SCISSORS_Redux\\.esp|Textures/SCISSORS_Redux/.+\\.dds|Meshes/SCISSORS_Redux/.+\\.nif|Materials/SCISSORS_Redux/.+\\.bgsm)$")
+    message(FATAL_ERROR "package.cmake: the zip must hold only the DLL, the plugin, its DDS textures and the blood pool mesh and material; staged: ${STAGED}")
   endif()
 endforeach()
 

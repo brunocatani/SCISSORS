@@ -1,6 +1,7 @@
 #include "Blood.h"
 #include "ActorHits.h"
 #include "BloodArtCatalogue.h"
+#include "BloodPools.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include <F4SE/F4SE.h>
@@ -131,10 +132,11 @@ namespace redux::blood {
         // where a bullet's line leaves the skin; grazes: a bullet that only
         // skimmed it. range: from the attacker, game units (0: unknown).
         // swing: PhysicalMelee's swing of the strike (0: not Redux's strike).
+        // damage: the hit's health damage, which sizes the blood it lets out.
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
-            std::uint32_t target{},weapon{},ammo{},swing{};float depth{},range{};
+            std::uint32_t target{},weapon{},ammo{},swing{};float depth{},range{},damage{};
             bool skin{},exits{},grazes{},ghoul{};
         };
         std::mutex queueLock;
@@ -646,6 +648,7 @@ namespace redux::blood {
                 hit.cause=cause(*data,strike);hit.target=target->GetFormID();
                 hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
+                hit.damage=std::isfinite(data->healthDamage)?std::max(0.0f,data->healthDamage):0.0f;
                 if(opens(hit.phase))onSkin(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
                 if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
@@ -836,6 +839,17 @@ namespace redux::blood {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
         }
+        // The blood a wound lets out into the pool he leaves once he lies
+        // still: by its damage, less for blows that seldom open the skin.
+        void bleed(const Hit& hit) {
+            constexpr float kShare[]{0.0f,0.8f,0.9f,0.3f,0.1f,1.0f}; // by Spray: burn, cut, stab, blunt, punch, shot
+            const float share=kShare[static_cast<std::size_t>(hit.plan.spray)];
+            auto* actor=share>0.0f?woundable(hit.target):nullptr;
+            if(!actor)return;
+            const float volume=share*std::clamp(20.0f+hit.damage*3.5f,30.0f,220.0f);
+            blood_pools::wounded(*actor,hit.point,volume);
+            if(hit.exits)blood_pools::wounded(*actor,hit.exit,volume*0.6f);
+        }
         void placeSwings(bool on) {
             std::array<std::pair<Hit,SwingPath>,8> laid{};std::size_t laidCount{};
             std::array<Hit,8> due{};std::size_t dueCount{};
@@ -874,7 +888,9 @@ namespace redux::blood {
     bool install() {
         if(installed)return true;
         if(!actor_hits::installed()){spdlog::error("Blood effects disabled: the actor hit hook is unavailable");return false;}
-        installed=true;spdlog::info("Blood ready on the actor hit hook");return true;
+        installed=true;spdlog::info("Blood ready on the actor hit hook");
+        if(blood_pools::install())spdlog::info("Blood pools ready to pour");
+        return true;
     }
     void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
         received(target,data,vanillaHandlerTicks);
@@ -929,12 +945,14 @@ namespace redux::blood {
             std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
             if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i) {
                 spawn(batch[i],now);
+                bleed(batch[i]);
             }
             else {dropCount=0;stainCount=0;}
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);
             placeStains(now);
+            blood_pools::update(services,frame,budget,enabled.load(std::memory_order_acquire));
             QueryPerformanceCounter(&end);
             report(now,ticksToMicroseconds(end.QuadPart-start.QuadPart));
         }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}

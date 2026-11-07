@@ -1,0 +1,26 @@
+#pragma once
+#include "Services.h"
+#include <RE/NetImmerse/NiPoint.h>
+#include <ROCK/Core.h>
+#include <cstdint>
+
+namespace RE { class Actor; }
+
+// Blood pools: the blood an NPC's wounds hold runs out onto the ground once
+// he lies dead and still. The ground under him is sampled into a heightfield
+// with ROCK's Surfaces raycasts, and the blood is a film on that heightfield
+// that runs to lower neighbours: it spreads, slows as it thins, runs downhill,
+// gathers in hollows and drips off edges. Each pool is drawn as one mesh of
+// its outline, a copy of Meshes/SCISSORS_Redux/BloodPool.nif whose geometry
+// is rebuilt while the blood moves.
+//
+// Thread model: game thread only (the blood update in ROCK's frame callback).
+namespace redux::blood_pools {
+    bool install() noexcept; // load time: checks every engine function the pools call
+    // A bleeding wound on an actor: the world point on his skin now and the
+    // blood it lets out, in cubic game units.
+    void wounded(RE::Actor& actor,const RE::NiPoint3& point,float volume) noexcept;
+    // Steps every pool. Raycasts come out of the caller's per-frame budget;
+    // blood turned off removes every pool.
+    void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept;
+}
