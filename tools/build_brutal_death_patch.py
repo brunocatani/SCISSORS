@@ -11,8 +11,8 @@ notes) with one more condition pair in front of the mod's own:
     GetValue(SCISSORS_DeathVoice) == <the line's group>
 
 Conditions bind OR before AND, so the mod's own conditions still apply.
-Redux sets the value on an NPC as a hit lands (src/DeathVoices.cpp) and
-clears it when he survives, so a death Redux did not read (fire, falls,
+Redux sets the value on an NPC from the blow that killed him
+(src/DeathVoices.cpp), so a death Redux did not read (fire, falls,
 console) keeps the mod's random choice. BURNT DEATH lines stay as the mod
 made them: its fire perk picks them.
 

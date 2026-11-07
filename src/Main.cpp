@@ -303,6 +303,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(hits&&redux::decals::install())(void)redux::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)redux::test_targets::install();
+        // Optional: a failed preflight leaves death lines as the voice mod picks them.
+        (void)redux::death_voices::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.
         (void)redux::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.

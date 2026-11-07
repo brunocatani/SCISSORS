@@ -1,4 +1,5 @@
 #include "DeathVoices.h"
+#include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/ActorValueInfo.h>
@@ -6,6 +7,8 @@
 #include <RE/Bethesda/Events.h>
 #include <RE/Bethesda/TESDataHandler.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
+#include <Windows.h>
+#include <array>
 #include <cstring>
 #include <spdlog/spdlog.h>
 
@@ -82,9 +85,6 @@ namespace redux::death_voices {
             return Voice::Loud;
         }
 
-        // The blow in flight on this hit thread, from before to after.
-        struct Pending {RE::Actor* target{};Voice voice{};const char* bone{};float damage{},remaining{},whole{};};
-        thread_local Pending pending{};
     }
 
     void bind() noexcept {
@@ -102,24 +102,59 @@ namespace redux::death_voices {
         spdlog::info("Death voices: {} bound; killing blows choose silent, quiet or loud lines",kPatch);
     }
 
-    void before(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
-        pending={};
-        if(!value||!target||target->IsDead(false))return;
-        const float remaining=target->GetActorValue(*health),whole=target->GetPermanentActorValue(*health);
-        const char* bone=part(data);
-        const auto voice=decide(bone,damage,remaining,whole);
-        pending={target,voice,bone,damage,remaining,whole};
-        if(target->GetActorValue(*value)!=static_cast<float>(voice))target->SetBaseActorValue(*value,static_cast<float>(voice));
+    namespace {
+        // FO4VR 1.2.72 raw disassembly: the hit queue at 140DB176D calls the
+        // hit handling 140E526D0 (actor in RCX, HitData in RDX; R8 and R9 pass
+        // through). The handling applies the damage (DoDamage 140DCA920, whose
+        // ModActorValue kills) and every effect of the hit.
+        constexpr std::uintptr_t kHitCall=0xDB176D,kHitHandling=0xE526D0;
+        using HitHandling=void(*)(RE::Actor*,RE::HitData*,std::uintptr_t,std::uintptr_t);
+        HitHandling hitHandling{};
+        bool installed{};
+
+        struct Verdict {Voice voice{};const char* bone{};float damage{},remaining{},whole{};bool given{};};
+        // A living NPC about to take a blow carries what that blow would say if it kills.
+        Verdict judge(RE::Actor* target,const RE::HitData* data) noexcept {
+            if(!value||!target||!data||target->IsDead(false)||data->healthDamage<=0.0f)return {};
+            Verdict v{};
+            v.bone=part(*data);v.damage=data->healthDamage;
+            v.remaining=target->GetActorValue(*health);v.whole=target->GetPermanentActorValue(*health);
+            v.voice=decide(v.bone,v.damage,v.remaining,v.whole);v.given=true;
+            if(target->GetActorValue(*value)!=static_cast<float>(v.voice))target->SetBaseActorValue(*value,static_cast<float>(v.voice));
+            return v;
+        }
+        void settle(RE::Actor* target,const Verdict& v) noexcept {
+            if(target->IsDead(false)) {
+                spdlog::info("Death voice: actor={:08X} bone={} damage={:.1f} health={:.1f}/{:.1f} -> {}",target->GetFormID(),v.bone,v.damage,v.remaining,v.whole,
+                    kVoices[static_cast<std::size_t>(v.voice)]);
+                return;
+            }
+            target->SetBaseActorValue(*value,0.0f); // survived: only a killing blow stays
+        }
+        void hit(RE::Actor* target,RE::HitData* data,std::uintptr_t r8,std::uintptr_t r9) noexcept {
+            const auto verdict=judge(target,data);
+            hitHandling(target,data,r8,r9);
+            if(verdict.given)settle(target,verdict);
+        }
     }
 
-    void after(RE::Actor* target) noexcept {
-        if(!value||!target||pending.target!=target)return;
-        const auto blow=pending;pending={};
-        if(target->IsDead(false)||target->GetActorValue(*health)<=0.0f) {
-            spdlog::info("Death voice: actor={:08X} bone={} damage={:.1f} health={:.1f}/{:.1f} -> {}",target->GetFormID(),blow.bone,blow.damage,blow.remaining,blow.whole,
-                kVoices[static_cast<std::size_t>(blow.voice)]);
-            return;
+    bool install() {
+        if(installed)return true;
+        const auto base=REL::Module::get().base();
+        std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+kHitCall),5);
+        std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
+        if(bytes[0]!=0xE8||base+kHitCall+5+offset!=base+kHitHandling) {
+            spdlog::error("Death voices: hit call-site mismatch at RVA {:X}; death lines stay as the voice mod picks them",kHitCall);return false;
         }
-        target->SetBaseActorValue(*value,0.0f);
+        // mov rax,rsp; mov [rax+10h],rdx; push rbp
+        if(std::memcmp(reinterpret_cast<void*>(base+kHitHandling),"\x48\x8B\xC4\x48\x89\x50\x10\x55",8)!=0) {
+            spdlog::error("Death voices: hit handling preflight failed; death lines stay as the voice mod picks them");return false;
+        }
+        hitHandling=reinterpret_cast<HitHandling>(base+kHitHandling);
+        try {
+            F4SE::GetTrampoline().write_call<5>(base+kHitCall,reinterpret_cast<std::uintptr_t>(&hit));
+            FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+        }catch(...) {spdlog::error("Death voices: hit hook installation failed; death lines stay as the voice mod picks them");return false;}
+        installed=true;return true;
     }
 }
