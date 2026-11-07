@@ -1561,7 +1561,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr JointRoom kJointRooms[]{
             {"LLeg_Thigh",110.0f,-70.0f,70.0f,60.0f},{"RLeg_Thigh",110.0f,-70.0f,70.0f,60.0f},
             {"Spine1",35.0f,-40.0f,40.0f,35.0f},{"Spine2",35.0f,-40.0f,40.0f,35.0f},{"Chest",35.0f,-40.0f,40.0f,35.0f},
-            {"Neck",40.0f,-60.0f,60.0f,40.0f},{"Head",45.0f,-60.0f,60.0f,60.0f},
+            {"Neck",40.0f,-60.0f,60.0f,40.0f},{"Head",35.0f,-35.0f,35.0f,60.0f},
             {"LArm_UpperArm",150.0f,-85.0f,85.0f,120.0f},{"RArm_UpperArm",150.0f,-85.0f,85.0f,120.0f}};
         struct HingeRoom {const char* bone;float minimum,maximum;};
         constexpr HingeRoom kHingeRooms[]{
