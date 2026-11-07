@@ -54,6 +54,13 @@ SCISSORS Redux owns NPC interactions on top of ROCK: native-limb inspection, sup
 - Kept wounds grow the actor's decal node without bound: every walk over an actor's scene (limbs, bones, parts) skips it with `decals::isDecalNode`.
 - All Redux call-site hooks share one trampoline allocated once at load.
 
+## Death voices
+
+- `DeathVoices.cpp` picks which kind of death line an NPC may say from the blow that killed him, for AnotherOne Brutal Death through `data/patches/BrutalDeath/SCISSORS_Redux_BrutalDeath.esp`. That plugin is built by `tools/build_brutal_death_patch.py` from `BrutalDeath.esp`; rebuild it when Brutal Death changes. It is an optional separate install, never in the main package, because it masters `BrutalDeath.esp`.
+- The patch owns the actor value `SCISSORS_DeathVoice` (local 0x800). It overrides every LOUD, QUIET and SILENT line, plus the vanilla lines Brutal Death keeps, sorted by their own notes. Each line gets `GetValue == 0 OR GetValue == group` ahead of the mod's conditions. BURNT lines stay on the mod's fire perk.
+- The actor-hit hook calls `before` ahead of the engine's damage handler, in the context where the engine writes Health, and `after` once it returns. The value is the blow's verdict: head, or at least twice the remaining health and a whole health bar, is silent (1); neck, chest or SPINE2 is quiet (2); anything else is loud (3). A survivor is set back to 0 at once, so only a killing blow is ever left on an actor, and every death Redux did not see keeps the mod's random pick. Dead targets are skipped.
+- The line said is logged through the engine's topic-info event source (getter 14042C690, byte-checked before the sink registers). The sink only reads.
+
 ## Active ragdoll
 
 - `bActiveRagdoll` (developer, default on) adds human NPCs' own ragdolls to the world through the graph manager and turns on the keyframe hierarchy and powered controls in `hkbRagdollDriver::driveToPose`; native postPhysics maps the simulated pose back. Off restores regular Redux collision.- Never call 0x140E62C80 (a knock and ragdoll state transition that sets the movement-gate flag at Actor+0x43C), and never write graph sync, the ragdoll-in-world cache, knock state, movement controllers, pathing or packages. Locomotion and AI stay native; Redux moves an NPC only through an ActorMovement lead, the native knockdown push or a shot stagger's root authority.

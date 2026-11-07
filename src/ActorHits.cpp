@@ -1,5 +1,6 @@
 #include "ActorHits.h"
 #include "Blood.h"
+#include "DeathVoices.h"
 #include "RagdollImpacts.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -24,9 +25,11 @@ namespace redux::actor_hits {
         // uses 0.001): the strike left no wound.
         constexpr float kWoundlessDamage=0.01f;
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
+            if(target&&data)death_voices::before(target,damage,*data);
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
             handler(target,damage,data);
             QueryPerformanceCounter(&end);
+            death_voices::after(target);
             if(damage>=kWoundlessDamage)blood::onHit(target,data,end.QuadPart-start.QuadPart);
             if(target&&data)ragdoll_impacts::onHit(target,damage,*data);
         }

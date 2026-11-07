@@ -57,6 +57,7 @@ Textures/SCISSORS_Redux/
 - **The older SCISSORS mod** is replaced by Redux; disable it.
 - **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API Redux was built for) stops the game: at the main menu an error box says ROCK and SCISSORS Redux do not match, and the game closes when the box is closed. Install matching versions.
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and Redux never reads `ROCK.ini`. Set them in `SCISSORS_Redux.ini`.
+- **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With `SCISSORS_Redux_BrutalDeath.esp` (in [data/patches/BrutalDeath](data/patches/BrutalDeath/); install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death. A death Redux did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
 ## Configuration
@@ -218,6 +219,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | `src/HeldActors.cpp`, `src/ActorMovement.cpp` | Held NPC behaviour and leading NPCs |
 | `src/Blood.cpp`, `src/Decals.cpp`, `src/ActorHits.cpp` | Wounds, blood and the hit hook |
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
+| `src/DeathVoices.cpp`, [data/patches/BrutalDeath](data/patches/BrutalDeath/), [tools/build_brutal_death_patch.py](tools/build_brutal_death_patch.py) | Death lines chosen by the killing blow, and the Brutal Death patch with its builder |
 | `src/Configuration.cpp` | INI ownership and the Configuration interface |
 | [tests](tests/) | Tests |
 | [cmake](cmake/) | Release packaging |
