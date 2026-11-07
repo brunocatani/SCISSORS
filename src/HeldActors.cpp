@@ -49,6 +49,9 @@ namespace redux::held_actors {
         // Speed in game units per second for each unit of error beyond the
         // dead zone, capped at a run.
         constexpr float kSteerDeadZoneGame=8.0f,kSteerGain=5.0f,kSteerMaxSpeed=350.0f;
+        // His walk takes this long to change (a 30-unit tug walked him 44 and
+        // the next one 70 back), so the error is read this far ahead.
+        constexpr float kSteerLookAheadSeconds=0.4f,kWantedVelocitySmoothing=0.2f;
         // A held foot or calf this far (horizontally) from the actor's root
         // pulls his leg out from under him: PLANCK's 35-unit bone displacement
         // measured against the standing pose.
@@ -117,7 +120,9 @@ namespace redux::held_actors {
         // turning with him would throw the limb around and walk him for it.
         const RE::NiPoint3 offset{held.wanted.x-root.x,held.wanted.y-root.y,0.0f};
         if(!held.steering&&!held.restValid){held.rest=offset;held.restValid=true;}
-        const RE::NiPoint3 error{offset.x-held.rest.x,offset.y-held.rest.y,0.0f};
+        const auto velocity=active_ragdoll::rootVelocity(actor);
+        const RE::NiPoint3 error{offset.x-held.rest.x+(held.wantedVelocity.x-velocity.x)*kSteerLookAheadSeconds,
+            offset.y-held.rest.y+(held.wantedVelocity.y-velocity.y)*kSteerLookAheadSeconds,0.0f};
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
         // He keeps facing whoever holds him and steps whichever way the hand
@@ -208,7 +213,12 @@ namespace redux::held_actors {
                             if(held->body==state.primaryBodyId)held->footHeld=footBone(api,state.primaryBodyId);
                         }
                         pull=(apart-motion.gripDistance)/kFullPullGame;
-                        if(held->body==state.primaryBodyId){held->wanted=handWorld+motion.gripOffset;held->wantedValid=true;}
+                        if(held->body==state.primaryBodyId) {
+                            const auto wanted=handWorld+motion.gripOffset;
+                            if(!held->restValid||delta<=0.0f)held->wantedVelocity={};
+                            else held->wantedVelocity+=((wanted-held->wanted)*(1.0f/delta)-held->wantedVelocity)*kWantedVelocitySmoothing;
+                            held->wanted=wanted;held->wantedValid=true;
+                        }
                     }
                     active_ragdoll::giveWay(actor,state.primaryBodyId,pull);
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {

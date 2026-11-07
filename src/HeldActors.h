@@ -43,6 +43,7 @@ namespace redux::held_actors {
             std::uint32_t hands{};          // bit 0 right, bit 1 left
             std::uint32_t body{};           // the held limb that steers him
             RE::NiPoint3 wanted{};          // where the hand wants that limb this update (world)
+            RE::NiPoint3 wantedVelocity{};  // how fast that point moves, smoothed
             RE::NiPoint3 rest{};            // that point's horizontal offset from his root when grabbed (world)
             float grabbedSeconds{};         // PLANCK's accumulated grab time
             float sinceTouched{};
