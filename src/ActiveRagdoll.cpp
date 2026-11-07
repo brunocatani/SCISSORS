@@ -515,10 +515,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void followPose(std::size_t owner,const std::byte* pose) noexcept;
         void scaleAim(std::size_t owner,const void* mapper,std::byte* pose) noexcept;
         const void* unscaledReach(std::size_t owner,const void* mapper,const void* pose) noexcept;
+        void publishChestTurn(std::size_t owner,std::uintptr_t driver,const std::byte* ragdollPose,const std::byte* animationPose) noexcept;
+        thread_local std::uintptr_t mapBackDriver{};
         // The ragdoll-to-animation calls of postPhysics: pose A is the ragdoll in model space.
         void mapPoseHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
             const auto* reached=mapBackOwner<Runtime::kActorCapacity?unscaledReach(mapBackOwner,mapper,poseA):poseA;
             mapPose(mapper,reached,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
+            if(mapBackOwner<Runtime::kActorCapacity)publishChestTurn(mapBackOwner,mapBackDriver,static_cast<const std::byte*>(poseA),static_cast<const std::byte*>(poseB));
         }
         // The animation-to-ragdoll call of driveToPose: pose B is the ragdoll's aim in model space.
         void mapPoseDriveHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
@@ -626,10 +629,22 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         };
         std::array<OwnerTrace,Runtime::kActorCapacity> ownerTraces{};
         void recordTracking(std::size_t owner,const HandMap& map,std::int32_t present,const std::byte* target,const std::byte* simulated) noexcept;
-        // Per owner slot and hand (right, left): the hand's scene node, and the
-        // twist (x and w of a quaternion about local x) postPhysics measured.
-        std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity*2> handNodes{};
-        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*2> handTwists{};
+        // Ragdoll nodes take their bodies' transforms, and on these bones the body's rotation
+        // is not the one the pose wants. The hinges of hands and feet cannot turn the way the
+        // animation does: the node gets the animation's rotation from its parent, or only the
+        // hand's twist while the bone gives way, so a struck or held limb still shows its body.
+        // The mapper re-aims the chest in the pose (the idle's chest node sat 5-7 degrees off a
+        // body tracking within half a degree) and the collarbones hang from the pose's chest,
+        // so the chest node turned the shoulder line. Per owner and bone: the scene node, and
+        // the turn from the body's rotation that the body-to-node write applies.
+        constexpr std::size_t kTurnFeet=2,kTurnChest=4,kTurnBones=5;
+        constexpr const char* kTurnBoneNames[kTurnBones]{"RArm_Hand","LArm_Hand","RLeg_Foot","LLeg_Foot","Chest"};
+        struct NodeTurn {std::atomic<std::uintptr_t> node{};std::atomic<std::uint64_t> xy{},zw{};};
+        std::array<NodeTurn,Runtime::kActorCapacity*kTurnBones> nodeTurns{};
+        // A foot stuck on a prop must not spin its node around.
+        constexpr float kMaxFootTurnRadians=1.05f;
+        struct TurnBones {std::uintptr_t skeleton{};std::array<std::int16_t,kTurnBones> animation{},ragdoll{};};
+        const TurnBones* turnBones(std::uintptr_t driver) noexcept;
         // Impacts evidence: per owner, the watched animation bone (index + 1,
         // 0 = none) and its turn away from the animation now and at its peak
         // (float bits, degrees), written by postPhysics.
@@ -641,8 +656,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         std::uint32_t floatBits(float value){std::uint32_t bits{};std::memcpy(&bits,&value,4);return bits;}
         float bitsFloat(std::uint32_t bits){float value{};std::memcpy(&value,&bits,4);return value;}
-        std::uint64_t packTwist(float x,float w){std::uint32_t a{},b{};std::memcpy(&a,&x,4);std::memcpy(&b,&w,4);return std::uint64_t{a}|(std::uint64_t{b}<<32);}
-        constexpr std::uint64_t kNoTwist=std::uint64_t{0x3F800000}<<32; // x 0, w 1
+        std::uint64_t packFloats(float x,float w){std::uint32_t a{},b{};std::memcpy(&a,&x,4);std::memcpy(&b,&w,4);return std::uint64_t{a}|(std::uint64_t{b}<<32);}
+        void publishTurn(std::size_t owner,std::size_t bone,const Quat& turn) noexcept {
+            auto& slot=nodeTurns[owner*kTurnBones+bone];
+            slot.xy.store(packFloats(turn.x,turn.y),std::memory_order_relaxed);slot.zw.store(packFloats(turn.z,turn.w),std::memory_order_relaxed);
+        }
+        void publishChestTurn(std::size_t owner,std::uintptr_t driver,const std::byte* ragdollPose,const std::byte* animationPose) noexcept {
+            const auto* bones=driver?turnBones(driver):nullptr;
+            if(!bones||bones->ragdoll[kTurnChest]<0||bones->animation[kTurnChest]<0)return;
+            Quat body{},posed{};
+            std::memcpy(&body,ragdollPose+bones->ragdoll[kTurnChest]*kPoseBoneBytes+kPoseRotation,sizeof(body));
+            std::memcpy(&posed,animationPose+bones->animation[kTurnChest]*kPoseBoneBytes+kPoseRotation,sizeof(posed));
+            publishTurn(owner,kTurnChest,pose_math::normalized(multiply(pose_math::conjugate(body),posed)));
+        }
         void mapBack(void* driver,void* context,float weight,void* output) noexcept {
             const profile::Scope scope{profile::Section::PostPhysics};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);std::size_t owner=Runtime::kActorCapacity;bool firstGraph=false;
@@ -672,11 +698,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
             }
             freeBoneLengths=owned;
-            mapBackOwner=firstGraph&&!limp[owner].load(std::memory_order_acquire)?owner:Runtime::kActorCapacity;
+            const bool limping=owned&&limp[owner].load(std::memory_order_acquire);
+            mapBackOwner=firstGraph&&!limping?owner:Runtime::kActorCapacity;mapBackDriver=key;
             if(!pose){postPhysics(driver,context,weight,output);freeBoneLengths=false;mapBackOwner=Runtime::kActorCapacity;return;}
             thread_local std::array<std::byte,kMaxPoseBones*kPoseBoneBytes> animation{};
             for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(&animation[i*kPoseBoneBytes],pose+i*kPoseBoneBytes,kPoseBoneBytes);
-            Quat before[2]{};for(std::size_t h=0;h<2;++h)std::memcpy(&before[h],pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
+            // Hands and feet: the animation's rotation from the parent, before the bodies' replaces it.
+            const auto* turns=firstGraph?turnBones(key):nullptr;
+            std::array<Quat,kTurnChest> before{};
+            if(turns)for(std::size_t b=0;b<before.size();++b)if(const auto bone=turns->animation[b];bone>=0&&bone<present)std::memcpy(&before[b],pose+bone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
             const auto watchedBone=watchBone[owner].load(std::memory_order_acquire)-1;
             const bool watching=watchedBone>=0&&watchedBone<present;
             Quat animated{};if(watching)std::memcpy(&animated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
@@ -701,12 +731,26 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     for(auto peak=watchPeak[owner].load(std::memory_order_relaxed);turn>bitsFloat(peak)&&!watchPeak[owner].compare_exchange_weak(peak,floatBits(turn),std::memory_order_relaxed););
                 }
             }
-            for(std::size_t h=0;h<2;++h) {
-                Quat after{};std::memcpy(&after,pose+map->hands[h]*kPoseBoneBytes+kPoseRotation,sizeof(after));
-                const Quat inverse{-after.x,-after.y,-after.z,after.w};const auto delta=multiply(inverse,before[h]);
-                const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
-                // A half turn of pure swing has no twist to restore.
-                handTwists[owner*2+h].store(length<1e-6f?kNoTwist:packTwist(delta.x/length,delta.w/length),std::memory_order_relaxed);
+            const auto now=tick();
+            if(turns)for(std::size_t b=0;b<before.size();++b) {
+                const auto bone=turns->animation[b];
+                if(bone<0||bone>=present)continue;
+                Quat after{};std::memcpy(&after,pose+bone*kPoseBoneBytes+kPoseRotation,sizeof(after));
+                const auto delta=pose_math::normalized(multiply(pose_math::conjugate(after),before[b]));
+                // A limp ragdoll or a bone giving way shows its body.
+                const auto ragdollBone=turns->ragdoll[b];
+                const float firm=limping?0.0f:ragdollBone>=0?1.0f-looseWeight(loose[owner*kMaxRagdollBones+static_cast<std::size_t>(ragdollBone)].load(std::memory_order_relaxed),now):1.0f;
+                if(b<kTurnFeet) {
+                    // The hand's twist stays: a hinge has no way to show it. A half turn of pure
+                    // swing has none to restore.
+                    const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
+                    const Quat twist=length<1e-6f?Quat{}:Quat{delta.x/length,0.0f,0.0f,delta.w/length};
+                    publishTurn(owner,b,pose_math::slerp(twist,delta,firm));
+                    continue;
+                }
+                const float angle=2.0f*std::acos(std::clamp(std::fabs(delta.w),0.0f,1.0f));
+                const float share=angle>kMaxFootTurnRadians?firm*kMaxFootTurnRadians/angle:firm;
+                publishTurn(owner,b,pose_math::slerp(Quat{},delta,share));
             }
             for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
@@ -841,6 +885,32 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 for(std::size_t s=0;s<2;++s)if(std::strcmp(name,kLegBoneNames[2][s])==0)bones.bones[s]=body;
             }
             if(bones.bones[0]<0||bones.bones[1]<0)return nullptr;
+            failed=0;found=bones;return &found;
+        }
+        // The bones with a turned node, in both skeletons. Per thread, per skeleton, as above;
+        // null for a rig without the mappings, whose nodes keep their bodies' rotations.
+        const TurnBones* turnBones(std::uintptr_t driver) noexcept {
+            thread_local TurnBones found{};thread_local std::uintptr_t failed{};
+            const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
+            const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
+            if(!animation||animation==failed)return nullptr;
+            if(found.skeleton==animation)return &found;
+            failed=animation;
+            const auto mapper=read<std::uintptr_t>(setup+kSetupRagdollToAnim);
+            if(!mapper||read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
+            const auto ragdoll=read<std::uintptr_t>(mapper+kMapperA);
+            const auto count=ragdoll?read<std::int32_t>(ragdoll+kSkeletonBoneCount):0;
+            const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
+            const auto table=read<std::uintptr_t>(mapper+kMapperSimple),names=read<std::uintptr_t>(animation+kSkeletonBones);
+            if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!table||!names||mappings<=0||mappings>animationCount)return nullptr;
+            TurnBones bones{animation};bones.animation.fill(-1);bones.ragdoll.fill(-1);
+            for(std::int32_t i=0;i<mappings;++i) {
+                const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
+                const auto body=read<std::int16_t>(entry),bone=read<std::int16_t>(entry+2);
+                if(body<0||body>=count||bone<0||bone>=animationCount)return nullptr;
+                const auto* name=boneName(names,bone);if(!name)continue;
+                for(std::size_t b=0;b<kTurnBones;++b)if(std::strcmp(name,kTurnBoneNames[b])==0){bones.animation[b]=bone;bones.ragdoll[b]=body;}
+            }
             failed=0;found=bones;return &found;
         }
         bool readPlan(std::size_t owner,PosePlan& out) noexcept {
@@ -1203,19 +1273,22 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         using NodeFromBody=void(*)(void*,float*);
         NodeFromBody nodeFromBody{};
-        // Every dynamic body's node passes here each frame; only an owned
-        // hand's write is turned by its twist (new row j = sum_i T[i][j] row i).
-        void twistedNodeFromBody(void* collision,float* world) noexcept {
+        // Every dynamic body's node passes here each frame; only an owned turned
+        // bone's write changes (new row j = sum_i R[i][j] row i, R the turn's matrix).
+        void turnedNodeFromBody(void* collision,float* world) noexcept {
             const profile::Scope scope{profile::Section::NodeFromBody};
             const auto node=collision?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collision)+kCollisionNode):0;
-            for(std::size_t i=0;node&&i<handNodes.size();++i) {
-                if(handNodes[i].load(std::memory_order_acquire)!=node)continue;
-                const auto packed=handTwists[i].load(std::memory_order_relaxed);
-                float x{},w{};const auto a=static_cast<std::uint32_t>(packed),b=static_cast<std::uint32_t>(packed>>32);std::memcpy(&x,&a,4);std::memcpy(&w,&b,4);
-                const float c=1.0f-2.0f*x*x,s=2.0f*x*w; // rotation about x: T[1][1]=T[2][2]=c, T[2][1]=s, T[1][2]=-s
-                float y[3],z[3];
-                for(int k=0;k<3;++k){y[k]=c*world[4+k]+s*world[8+k];z[k]=-s*world[4+k]+c*world[8+k];}
-                for(int k=0;k<3;++k){world[4+k]=y[k];world[8+k]=z[k];}
+            for(std::size_t i=0;node&&i<nodeTurns.size();++i) {
+                if(nodeTurns[i].node.load(std::memory_order_acquire)!=node)continue;
+                const auto xy=nodeTurns[i].xy.load(std::memory_order_relaxed),zw=nodeTurns[i].zw.load(std::memory_order_relaxed);
+                // The two halves can come from different updates of a slowly changing turn.
+                const auto q=pose_math::normalized(Quat{bitsFloat(static_cast<std::uint32_t>(xy)),bitsFloat(static_cast<std::uint32_t>(xy>>32)),bitsFloat(static_cast<std::uint32_t>(zw)),bitsFloat(static_cast<std::uint32_t>(zw>>32))});
+                const float r[3][3]{{1.0f-2.0f*(q.y*q.y+q.z*q.z),2.0f*(q.x*q.y-q.w*q.z),2.0f*(q.x*q.z+q.w*q.y)},
+                    {2.0f*(q.x*q.y+q.w*q.z),1.0f-2.0f*(q.x*q.x+q.z*q.z),2.0f*(q.y*q.z-q.w*q.x)},
+                    {2.0f*(q.x*q.z-q.w*q.y),2.0f*(q.y*q.z+q.w*q.x),1.0f-2.0f*(q.x*q.x+q.y*q.y)}};
+                float rows[3][3];
+                for(int j=0;j<3;++j)for(int k=0;k<3;++k)rows[j][k]=r[0][j]*world[k]+r[1][j]*world[4+k]+r[2][j]*world[8+k];
+                for(int j=0;j<3;++j)for(int k=0;k<3;++k)world[j*4+k]=rows[j][k];
                 break;
             }
             nodeFromBody(collision,world);
@@ -1281,10 +1354,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const float scale=root?root->world.scale:1.0f;
             return std::isfinite(scale)&&scale>0.1f?scale:1.0f;
         }
-        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,2>& hands,float scale) {
+        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,kTurnBones>& turned,float scale) {
             for(std::size_t i=0;i<ownedManagers.size();++i)if(ownedManagers[i].load(std::memory_order_relaxed)==manager) {
                 ownerScales[i].store(scale,std::memory_order_relaxed);
-                for(std::size_t h=0;h<2;++h){handTwists[i*2+h].store(kNoTwist,std::memory_order_relaxed);handNodes[i*2+h].store(hands[h],std::memory_order_release);}
+                for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
                 for(std::uint32_t g=0;g<count;++g){snapSteps[i*Runtime::kGraphCapacity+g].store(kSnapSteps,std::memory_order_relaxed);
                     ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
                 return;
@@ -1300,7 +1373,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
                 limp[i].store(false,std::memory_order_relaxed);clearInputs(i);
-                for(std::size_t h=0;h<2;++h)handNodes[i*2+h].store(0,std::memory_order_release);
+                for(std::size_t b=0;b<kTurnBones;++b)nodeTurns[i*kTurnBones+b].node.store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
                 return true;
             }
@@ -1353,21 +1426,21 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             return setWorld(manager,args);
         }
-        // The hand nodes of the actor's 3D, found by name with a bounded
+        // The turned bones' nodes of the actor's 3D, found by name with a bounded
         // breadth-first walk (decal nodes skipped).
-        std::array<std::uintptr_t,2> handNodesOf(RE::NiAVObject* root) {
-            std::array<std::uintptr_t,2> hands{};if(!root)return hands;
+        std::array<std::uintptr_t,kTurnBones> turnNodesOf(RE::NiAVObject* root) {
+            std::array<std::uintptr_t,kTurnBones> turned{};if(!root)return turned;
             std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
-            for(std::size_t cursor=0;cursor<count&&(!hands[0]||!hands[1]);++cursor) {
+            for(std::size_t cursor=0;cursor<count;++cursor) {
                 auto* node=nodes[cursor];
-                if(const auto* name=node->name.c_str())for(std::size_t h=0;h<2;++h)if(!hands[h]&&_stricmp(name,kHandBones[h])==0)hands[h]=reinterpret_cast<std::uintptr_t>(node);
+                if(const auto* name=node->name.c_str())for(std::size_t b=0;b<kTurnBones;++b)if(!turned[b]&&_stricmp(name,kTurnBoneNames[b])==0)turned[b]=reinterpret_cast<std::uintptr_t>(node);
                 if(auto* branch=node->IsNode()) {
                     const auto& children=branch->GetRuntimeData().children;
                     for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
                         if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
                 }
             }
-            return hands;
+            return turned;
         }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
@@ -1856,7 +1929,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         for(const auto call:kNativeResetCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeResetDrivers));
         driveToPose=reinterpret_cast<DriveToPose>(F4SE::GetTrampoline().write_call<5>(base+kDriveCall,reinterpret_cast<std::uintptr_t>(&drive)));
         postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
-        nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&twistedNodeFromBody)));
+        nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&turnedNodeFromBody)));
         // An indirect call: the replacement calls the actor's own vfunc itself.
         if(steeringReady)(void)F4SE::GetTrampoline().write_call<6>(base+kMoveCall,reinterpret_cast<std::uintptr_t>(&steeredMove));
         if(attackRowsReady) {
@@ -1997,11 +2070,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             graphs.graphs,graphs.drivers,graphs.count,needsWorld,limpWhenDown,actor->GetPosition()};
         slot->heading=actor->data.angle.z;
         dropLateWeights(actor->GetFormID());
-        const auto hands=handNodesOf(actor->Get3D());
-        publishDrivers(manager,graphs.drivers.data(),graphs.count,hands,usableScale(actor->Get3D()));
+        const auto turned=turnNodesOf(actor->Get3D());
+        publishDrivers(manager,graphs.drivers.data(),graphs.count,turned,usableScale(actor->Get3D()));
         const auto placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor,actor->Get3D()):Placed{};
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} handNodes={} bodiesPlaced={} gap={:.0f}cm",
-            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,(hands[0]?1:0)+(hands[1]?1:0),placed.count,placed.gap*kCentimetresPerGame);
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} turnedNodes={} bodiesPlaced={} gap={:.0f}cm",
+            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,std::count_if(turned.begin(),turned.end(),[](std::uintptr_t node){return node!=0;}),placed.count,placed.gap*kCentimetresPerGame);
         return Acquired::Added;
     }
     void Runtime::discover(Services& api,const ni::Frame& frame) {
@@ -2119,7 +2192,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(delta>0.0f) {
                 const auto last=rootVelocities[ownerSlot].load(std::memory_order_relaxed);
                 const float lastX=bitsFloat(static_cast<std::uint32_t>(last)),lastY=bitsFloat(static_cast<std::uint32_t>(last>>32));
-                rootVelocities[ownerSlot].store(packTwist(lastX+(jumpX/delta-lastX)*kRootVelocitySmoothing,lastY+(jumpY/delta-lastY)*kRootVelocitySmoothing),std::memory_order_relaxed);
+                rootVelocities[ownerSlot].store(packFloats(lastX+(jumpX/delta-lastX)*kRootVelocitySmoothing,lastY+(jumpY/delta-lastY)*kRootVelocitySmoothing),std::memory_order_relaxed);
             }
             slot.travelled+=std::sqrt(jumpX*jumpX+jumpY*jumpY);
             slot.turned+=std::fabs(std::remainder(actor->data.angle.z-slot.heading,6.2831853f));slot.heading=actor->data.angle.z;
