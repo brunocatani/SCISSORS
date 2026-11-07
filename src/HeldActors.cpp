@@ -105,7 +105,10 @@ namespace redux::held_actors {
     }
     void Runtime::steer(Services& api,Held& held,RE::Actor* actor) noexcept {
         RE::NiPoint3 limb{};
-        if(!actor||!held.hands||!bodyPosition(api,held.body,limb)){release(held,actor);return;}
+        if(!actor||!held.hands||!bodyPosition(api,held.body,limb)) {
+            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: body {} unreadable",held.form,held.body);}
+            release(held,actor);return;
+        }
         const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
         const RE::NiPoint3 offset{limb.x-root.x,limb.y-root.y,0.0f};
         // The limb's place relative to his body when grabbed is where he
@@ -120,7 +123,10 @@ namespace redux::held_actors {
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
         // He faces the way he walks.
-        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):heading,speed,nullptr)){release(held,actor);return;}
+        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):heading,speed,nullptr)) {
+            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: the movement lead refused him",held.form);}
+            release(held,actor);return;
+        }
         if(!held.steering) {
             held.steering=true;
             spdlog::info("Held NPC {:08X} steered by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
@@ -184,6 +190,7 @@ namespace redux::held_actors {
             if(actor&&active_ragdoll::owns(actor)) {
                 auto* held=find(state.targetFormId);
                 if(!held)for(auto& slot:_held)if(!slot.form){slot={};slot.handle=actor->GetHandle();slot.form=state.targetFormId;held=&slot;
+                    spdlog::info("Held NPC {:08X} taken: body={} hostile={} teammate={}",slot.form,state.primaryBodyId,actor->GetHostileToActor(player),RE::IsPlayerTeammate(*actor));
                     // PLANCK: a nearly dead actor collapses when grabbed.
                     if(actor->GetActorValue(*RE::ActorValue::GetSingleton()->health)<kGrabKnockdownHealth){releaseHand(api,state);held->pendingKnock=kPendingKnockSeconds;held->knockReason="grabbed at low health";}
                     break;}
