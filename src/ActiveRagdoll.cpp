@@ -386,16 +386,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
         std::uint32_t tick() noexcept {return static_cast<std::uint32_t>(GetTickCount64());}
-        std::uint64_t packLoose(float strength,std::uint32_t at) {std::uint32_t bits{};std::memcpy(&bits,&strength,4);return std::uint64_t{bits}|(std::uint64_t{at}<<32);}
+        // One atomic per bone: strength 16 bits, recovery in ms 16 bits, tick 32 bits.
+        std::uint64_t packLoose(float strength,std::uint32_t recoverMs,std::uint32_t at) {
+            const auto amount=static_cast<std::uint32_t>(std::clamp(strength,0.0f,1.0f)*65535.0f);
+            return std::uint64_t{amount}|(std::uint64_t{(std::min)(recoverMs,0xFFFFu)}<<16)|(std::uint64_t{at}<<32);
+        }
         // Strength left now: held at first, then eased back to none (smoothstep).
         float looseWeight(std::uint64_t packed,std::uint32_t now) noexcept {
-            if(!packed)return 0.0f;
-            float strength{};const auto bits=static_cast<std::uint32_t>(packed);std::memcpy(&strength,&bits,4);
+            const auto amount=static_cast<std::uint32_t>(packed&0xFFFFu),recover=static_cast<std::uint32_t>((packed>>16)&0xFFFFu);
+            if(!amount||!recover)return 0.0f;
             const auto elapsed=now-static_cast<std::uint32_t>(packed>>32);
-            if(elapsed>=kLooseRecoverMs||!(strength>0.0f))return 0.0f;
-            const float t=static_cast<float>(elapsed)/static_cast<float>(kLooseRecoverMs);
-            return strength*(1.0f-t*t*(3.0f-2.0f*t));
+            if(elapsed>=recover)return 0.0f;
+            const float t=static_cast<float>(elapsed)/static_cast<float>(recover);
+            return static_cast<float>(amount)/65535.0f*(1.0f-t*t*(3.0f-2.0f*t));
         }
+        // Update thread only: filled by Runtime::update as owners die.
+        std::array<Death,kMaxDeaths> deaths{};std::size_t deathCount{};
+        void noteDeath(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {if(deathCount<deaths.size())deaths[deathCount++]={handle,form};}
         void clearInputs(std::size_t owner) noexcept;
         // What the drive changed in one palette track to loosen bones: the
         // entries in use before (base), after (count), and each loose bone with
@@ -1773,13 +1780,17 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         return false;
     }
-    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept {
+    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength,std::uint32_t recoverMs) noexcept {
         if(owner>=Runtime::kActorCapacity||!count||count>kMaxRagdollBones||bone>=count||!(strength>0.0f))return;
         strength=(std::min)(strength,neckBones[owner].load(std::memory_order_relaxed)==bone+1?kNeckGive:1.0f);
         const auto now=tick();auto& entry=loose[owner*kMaxRagdollBones+bone];
         if(looseWeight(entry.load(std::memory_order_relaxed),now)>=strength)return;
-        entry.store(packLoose(strength,now),std::memory_order_relaxed);
+        entry.store(packLoose(strength,recoverMs,now),std::memory_order_relaxed);
         looseCount[owner].store(count,std::memory_order_release);
+    }
+    std::size_t takeDeaths(std::array<Death,kMaxDeaths>& out) noexcept {
+        const auto count=deathCount;out=deaths;deathCount=0;
+        return count;
     }
     void giveWay(const void* actor,std::uint32_t body,float pull) noexcept {
         // Held bone first, then each ring around it along the skeleton. A hand resting on him
@@ -2187,7 +2198,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // the engine's death ragdoll is added: Redux's own is removed now
             // (release removes only while Redux still holds the owner), never
             // left in the world undriven for the native add to find.
-            if(actor->IsDead(false)){release(slot,true,"dead");continue;}
+            if(actor->IsDead(false)){noteDeath(actor->GetHandle(),slot.form);release(slot,true,"dead");continue;}
             // release() empties the slot: the form is kept for the block.
             const auto form=slot.form;
             if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form,kBlockSeconds);continue;}

@@ -1,4 +1,5 @@
 #pragma once
+#include "DeathFalls.h"
 #include "Services.h"
 #include "ShotStumbles.h"
 #include <RE/NetImmerse/NiPoint.h>
@@ -7,13 +8,15 @@
 
 namespace RE { class Actor; class HitData; }
 
-// Shots on active ragdolls (bActiveRagdoll with bActiveRagdollShotImpacts).
-// A shot that hits a human NPC whose ragdoll Redux drives pushes the ragdoll
-// body it struck: an impulse at the hit, along the shot, sized by the hit's
-// damage. The drive loosens that bone and its neighbours, which then recover
-// (active_ragdoll::loosen), so the limb swings with the impact before the
-// animation takes it back. With bActiveRagdollShotStumbles each shot also
-// pushes his balance (stumbles::Runtime): he steps along it.
+// Hits on active ragdolls (bActiveRagdoll with bActiveRagdollShotImpacts).
+// A hit, shot or blow, on a human NPC whose ragdoll Redux drives pushes the
+// ragdoll body it struck: an impulse at the hit, along its travel, sized by
+// the hit's damage, with a smaller shove on the bodies around it. The drive
+// loosens that bone and its neighbours and softens the rest of the body, all
+// of which then recover (active_ragdoll::loosen), so he flinches as one body
+// before the animation takes it back. With bActiveRagdollShotStumbles each hit
+// also pushes his balance (stumbles::Runtime): he steps along it. A hit that
+// kills him starts his fall (death_falls::Runtime).
 //
 // Thread model: onHit runs on the thread that processes the hit and only
 // copies the shot into a locked queue. Runtime::update runs in ROCK's
@@ -56,6 +59,7 @@ namespace redux::ragdoll_impacts {
         };
         std::array<Response,8> _responses{};
         stumbles::Runtime _stumbles;
+        death_falls::Runtime _falls;
         void follow(Services&,float delta);
         // The shots of one actor from this update's batch.
         void process(Services&,const Shot* const* shots,std::size_t count);

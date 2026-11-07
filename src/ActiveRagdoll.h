@@ -52,7 +52,11 @@ namespace redux::active_ragdoll {
     // recovers within kLooseRecoverMs; whichever of this and what is left of
     // an earlier loosening is stronger wins. count is the skeleton's.
     inline constexpr std::uint32_t kLooseRecoverMs=450;
-    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept;
+    void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength,std::uint32_t recoverMs=kLooseRecoverMs) noexcept;
+    // Update thread, after Runtime::update: the owners that died since the last call.
+    struct Death {RE::ObjectRefHandle handle{};std::uint32_t form{};};
+    inline constexpr std::size_t kMaxDeaths=8;
+    std::size_t takeDeaths(std::array<Death,kMaxDeaths>& out) noexcept;
     // The limb on this body gives way to the hand holding it, its neighbours
     // less, and the whole body as pull (0..1, how hard the hand is drawing the
     // limb away) rises: called every update of the hold, it lapses

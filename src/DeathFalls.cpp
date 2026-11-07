@@ -1,0 +1,312 @@
+#include "DeathFalls.h"
+#include "Decals.h"
+#include <RE/Fallout.h>
+#include <spdlog/spdlog.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+namespace redux::death_falls {
+    namespace {
+        namespace physics=havok::physics;
+        using Vec=RE::NiPoint3;
+        // Ragdoll bodies by their node's name; the spine nodes are upper case.
+        constexpr const char* kPartNames[Runtime::kParts]{"COM","SPINE1","SPINE2","Chest","Neck","Head","RLeg_Thigh","LLeg_Thigh","RLeg_Calf","LLeg_Calf","RLeg_Foot","LLeg_Foot",
+            "RArm_UpperArm","LArm_UpperArm","RArm_ForeArm1","LArm_ForeArm1","RArm_Hand","LArm_Hand"};
+        // Each part's parent along the skeleton, for paired impulses.
+        constexpr std::array<std::size_t,Runtime::kParts> kParent{Runtime::kParts,Runtime::Pelvis,Runtime::Spine1,Runtime::Spine2,Runtime::Chest,Runtime::Neck,
+            Runtime::Pelvis,Runtime::Pelvis,Runtime::ThighR,Runtime::ThighL,Runtime::CalfR,Runtime::CalfL,
+            Runtime::Chest,Runtime::Chest,Runtime::UpperR,Runtime::UpperL,Runtime::ForeR,Runtime::ForeL};
+        constexpr float kGravity=9.81f;
+        // A hit noticed before the death is confirmed, or a dead ragdoll that never turns up.
+        constexpr float kUnconfirmedSeconds=0.5f,kWaitSeconds=1.0f;
+        // The fall: how long the support lasts and how much of his weight it carries at first.
+        constexpr float kFallSecondsMin=1.0f,kFallSecondsMax=1.5f,kSupportMin=0.7f,kSupportMax=0.9f;
+        // Running deaths carry their speed into the ground (m/s).
+        constexpr float kCatchSpeed=4.0f,kCatchRange=4.0f;
+        // Torso over the feet: acceleration per metre off and per m/s, cap.
+        constexpr float kUprightMin=0.5f,kUprightMax=0.8f,kUprightKp=30.0f,kUprightKd=7.0f,kUprightCap=15.0f;
+        // Knees forward as the support fades (m/s^2).
+        constexpr float kKneeStart=2.0f,kKneeEnd=14.0f;
+        // Down: the pelvis this low over the ground the feet stood on.
+        constexpr float kDownHeight=0.38f;
+        // A hand on its way: acceleration per metre off and per m/s, cap. Bodies share the arm's weight.
+        constexpr float kReachKp=70.0f,kReachKd=11.0f,kReachCap=70.0f;
+        // The clutch: chance, and how long after he is down it and the spasms fade.
+        constexpr float kClutchChance=0.75f,kDyingSecondsMin=2.0f,kDyingSecondsMax=5.0f;
+        // The free hand braces toward the fall once he leans this far (radians).
+        constexpr float kBraceLean=0.45f,kBraceFull=0.9f;
+        // Spasms: time between them and the speed they give a limb.
+        constexpr float kSpasmChance=0.75f,kSpasmGapMin=0.2f,kSpasmGapMax=0.7f,kSpasmSpeedMin=0.8f,kSpasmSpeedMax=2.2f;
+        // The killing hit: impulse per point of damage for a 4 kg body, by the square root of its mass, as a live hit but less.
+        constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
+        // Hit this hard, no fight at all; a head shot gets almost none.
+        constexpr float kOverwhelmDamage=120.0f,kHeadFallSeconds=0.3f,kHeadSupport=0.3f;
+        constexpr float kWoundReach=0.45f;
+
+        Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
+        Vec add(const Vec& a,const Vec& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
+        Vec mul(const Vec& a,float s){return {a.x*s,a.y*s,a.z*s};}
+        float dot(const Vec& a,const Vec& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        float length(const Vec& a){return std::sqrt(dot(a,a));}
+        Vec unit(const Vec& a,const Vec& fallback){const float l=length(a);return l>1.0e-4f&&std::isfinite(l)?mul(a,1.0f/l):fallback;}
+        Vec toVec(const physics::Vector4& v){return {v.x,v.y,v.z};}
+        float unpackHalf(std::int16_t packed) {
+            const auto bits=static_cast<std::uint32_t>(static_cast<std::uint16_t>(packed))<<16;
+            float value{};std::memcpy(&value,&bits,sizeof(value));return value;
+        }
+        std::uint32_t nextRandom(std::uint32_t& state) {
+            auto x=state?state:0x9E3779B9u;
+            x^=x<<13;x^=x>>17;x^=x<<5;
+            return state=x;
+        }
+        float between(std::uint32_t& state,float low,float high){return low+(high-low)*(static_cast<float>(nextRandom(state)&0xFFFF)/65535.0f);}
+        bool arm(std::size_t part){return part>=Runtime::UpperR&&part<=Runtime::HandL;}
+        bool rightSide(std::size_t part){return part==Runtime::UpperR||part==Runtime::ForeR||part==Runtime::HandR;}
+        // What a hand can reach and would hold.
+        bool clutchable(std::size_t part){return part<=Runtime::Neck||part==Runtime::ThighR||part==Runtime::ThighL||part==Runtime::UpperR||part==Runtime::UpperL||part==Runtime::ForeR||part==Runtime::ForeL;}
+        struct Sample {Vec at{},velocity{};bool live{};};
+    }
+
+    Runtime::Fall* Runtime::find(std::uint32_t form) noexcept {
+        for(auto& fall:_falls)if(fall.stage!=Stage::Free&&fall.form==form)return &fall;
+        return nullptr;
+    }
+    Runtime::Fall* Runtime::claim(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {
+        if(auto* fall=find(form))return fall;
+        for(auto& fall:_falls) {
+            if(fall.stage!=Stage::Free)continue;
+            fall={};fall.handle=handle;fall.form=form;fall.stage=Stage::Waiting;
+            fall.random=form*2654435761u^static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            return &fall;
+        }
+        return nullptr;
+    }
+    void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {
+        if(auto* fall=claim(handle,form))fall->confirmed=true;
+    }
+    void Runtime::hit(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& point,const RE::NiPoint3& direction,float damage) noexcept {
+        auto* fall=claim(handle,form);
+        if(!fall)return;
+        fall->point=point;fall->direction=direction;fall->damage=(std::max)(fall->stage==Stage::Waiting?fall->damage:0.0f,damage);fall->hasHit=true;fall->pushed=false;
+    }
+    void Runtime::clear() noexcept {_falls={};}
+
+    bool Runtime::collect(Services& api,Fall& fall,RE::NiAVObject* root) {
+        std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
+        std::size_t found=0;
+        fall.bodies={};
+        for(std::size_t cursor=0;cursor<pending&&found<kParts;++cursor) {
+            auto* node=nodes[cursor];
+            if(auto* collision=node->collisionObject.get();collision&&node->name.c_str()) {
+                for(std::size_t part=0;part<kParts;++part) {
+                    if(fall.bodies[part].present||_stricmp(node->name.c_str(),kPartNames[part])!=0)continue;
+                    havok::BodySample sample{};
+                    const auto id=api.havok.resolve(collision);
+                    // hknp body flags: 2 dynamic, 4 keyframed.
+                    if(id!=havok::kInvalidBody&&api.read(id,sample)&&(sample.flags&6)==2){fall.bodies[part].identity=sample.identity;fall.bodies[part].present=true;++found;}
+                    break;
+                }
+            }
+            if(auto* branch=node->IsNode()) {
+                const auto& children=branch->GetRuntimeData().children;
+                for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
+                    if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
+            }
+        }
+        return fall.bodies[Pelvis].present&&fall.bodies[Chest].present&&fall.bodies[FootR].present&&fall.bodies[FootL].present;
+    }
+
+    void Runtime::update(Services& api,const ni::Frame& frame) {
+        if(frame.menuBlocked)return;
+        bool any=false;for(const auto& fall:_falls)any|=fall.stage!=Stage::Free;
+        if(!any)return;
+        if(!frame.worldReady||!api.havok.ready()||reinterpret_cast<std::uintptr_t>(api.havok.world())!=frame.world){clear();return;}
+        const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.05f):0.0f;
+        if(delta<=0.0f)return;
+        const float toHavok=api.havok.gameToHavok();
+
+        // Start what is ready, outside the lock: a walk over his scene and body reads.
+        for(auto& fall:_falls) {
+            if(fall.stage!=Stage::Waiting)continue;
+            fall.waited+=delta;
+            if(!fall.confirmed&&fall.waited>kUnconfirmedSeconds){fall={};continue;}
+            auto object=fall.handle.get();
+            auto* actor=object?object->As<RE::Actor>():nullptr;
+            if(!actor||actor->GetFormID()!=fall.form||actor->IsDeleted()||fall.waited>kWaitSeconds){fall={};continue;}
+            auto* root=actor->Get3D();
+            if(!fall.confirmed||!root||!actor->IsDead(false)||!collect(api,fall,root))continue;
+            fall.root=reinterpret_cast<std::uintptr_t>(root);
+            const float heading=actor->data.angle.z;fall.forward={std::sin(heading),std::cos(heading),0.0f};
+            fall.fallSeconds=between(fall.random,kFallSecondsMin,kFallSecondsMax);
+            fall.support=between(fall.random,kSupportMin,kSupportMax);
+            fall.upright=between(fall.random,kUprightMin,kUprightMax);
+            fall.dyingSeconds=between(fall.random,kDyingSecondsMin,kDyingSecondsMax);
+            fall.spasm=between(fall.random,0.0f,1.0f)<kSpasmChance?1.0f:0.0f;
+            fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax);
+            fall.stage=Stage::Falling;
+        }
+
+        // Logged after the world lock is released.
+        struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
+        std::array<Line,8> lines{};std::size_t lineCount=0;
+        const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
+            if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
+        };
+        {
+        physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
+        if(!guard.active())return;
+        const physics::Api bodies{api.havok.module(),api.havok.world()};
+        for(auto& fall:_falls) {
+            if(fall.stage!=Stage::Falling&&fall.stage!=Stage::Down)continue;
+            auto object=fall.handle.get();
+            auto* actor=object?object->As<RE::Actor>():nullptr;
+            if(!actor||actor->GetFormID()!=fall.form||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=fall.root||!actor->IsDead(false)){say(fall,"ended: the actor changed",fall.elapsed,0.0f,0.0f);fall={};continue;}
+            // Read back by identity; a severed limb simply drops out.
+            std::array<Sample,kParts> s{};
+            float mass=0.0f;
+            for(std::size_t part=0;part<kParts;++part) {
+                auto& body=fall.bodies[part];
+                if(!body.present)continue;
+                const auto snapshot=physics::snapshotBodyDuringSafeEpoch(api.havok.world(),physics::BodyId{body.identity.body});
+                const bool same=snapshot.valid&&snapshot.motion.valid&&snapshot.body.bodyId.value==body.identity.body&&snapshot.body.motionIndex==body.identity.motion&&
+                    snapshot.body.shapeAddress==body.identity.shape&&snapshot.body.userDataAddress==body.identity.collisionObject&&(snapshot.body.flags&6)==2;
+                if(!same){body.present=false;continue;}
+                const float inverse=unpackHalf(snapshot.motion.packedInverseInertia[3]);
+                body.mass=std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f;
+                if(!(body.mass>0.0f)){body.present=false;continue;}
+                s[part]={toVec(snapshot.motion.position),toVec(snapshot.motion.linearVelocity),true};
+                mass+=body.mass;
+            }
+            if(!s[Pelvis].live||!s[Chest].live){say(fall,"ended: pelvis or chest gone",fall.elapsed,0.0f,0.0f);fall={};continue;}
+            const auto push=[&](std::size_t part,const Vec& impulse) {
+                if(part>=kParts||!s[part].live||!std::isfinite(length(impulse)))return;
+                (void)bodies.applyImpulseAt(guard,physics::BodyId{fall.bodies[part].identity.body},{impulse.x,impulse.y,impulse.z,0.0f},{s[part].at.x,s[part].at.y,s[part].at.z,0.0f});
+            };
+            // Paired: the arm or leg moves against the body it hangs from, like a muscle.
+            const auto paired=[&](std::size_t part,std::size_t against,const Vec& impulse){push(part,impulse);push(against,mul(impulse,-1.0f));};
+
+            if(fall.elapsed==0.0f) {
+                // Ground: where his feet stood when the fall began.
+                fall.ground=(std::min)(s[FootR].live?s[FootR].at.z:s[Pelvis].at.z,s[FootL].live?s[FootL].at.z:s[Pelvis].at.z)-0.08f;
+            }
+            // The killing hit, and any hit after it.
+            if(fall.hasHit) {
+                const auto hit=mul(fall.point,toHavok);
+                std::size_t nearest=kParts;float best=kWoundReach;
+                for(std::size_t part=0;part<kParts;++part) {
+                    if(!s[part].live)continue;
+                    const float d=length(sub(hit,s[part].at));
+                    if(d<best){best=d;nearest=part;}
+                }
+                const bool first=fall.wound==kParts;
+                if(first) {
+                    fall.wound=nearest<kParts?nearest:Chest;
+                    if(fall.wound==Head||fall.wound==Neck){fall.fallSeconds=kHeadFallSeconds;fall.support*=kHeadSupport;fall.upright*=kHeadSupport;}
+                    if(fall.damage>=kOverwhelmDamage)fall.support=0.0f;
+                    if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<kClutchChance) {
+                        float nearestHand=1.0e6f;
+                        for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
+                            if(!s[hand].live||(arm(fall.wound)&&rightSide(fall.wound)==rightSide(hand)))continue;
+                            const float d=length(sub(s[hand].at,s[fall.wound].at));
+                            if(d<nearestHand){nearestHand=d;fall.grip=hand;}
+                        }
+                    }
+                    say(fall,"began",fall.damage,fall.support,fall.fallSeconds);
+                }
+                if(!fall.pushed&&nearest<kParts) {
+                    const float strength=std::clamp(kPushPerDamage*fall.damage,kMinPush,kMaxPush);
+                    const float magnitude=(std::min)(strength*std::sqrt(fall.bodies[nearest].mass/kReferenceMass),kMaxScaledPush);
+                    auto impulse=mul(fall.direction,magnitude);
+                    if(impulse.z<0.0f)impulse.z*=0.5f;
+                    push(nearest,impulse);
+                }
+                fall.pushed=true;fall.hasHit=false;
+            }
+            fall.elapsed+=delta;
+            const auto up=unit(sub(s[Chest].at,s[Pelvis].at),{0.0f,0.0f,1.0f});
+            const float lean=std::acos(std::clamp(up.z,-1.0f,1.0f));
+            const float t=std::clamp(fall.elapsed/(std::max)(fall.fallSeconds,0.05f),0.0f,1.0f);
+
+            if(fall.stage==Stage::Falling) {
+                Vec feet{};float feetCount=0.0f;
+                for(const std::size_t foot:{std::size_t{FootR},std::size_t{FootL}})if(s[foot].live){feet=add(feet,s[foot].at);feetCount+=1.0f;}
+                if(feetCount>0.0f)feet=mul(feet,1.0f/feetCount);else feet=s[Pelvis].at;
+                const float speed=std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y);
+                const float help=1.0f-std::clamp((speed-kCatchSpeed)/kCatchRange,0.0f,1.0f);
+                const float left=1.0f-t;
+                // Support: of his weight, under the pelvis and chest.
+                const float carry=fall.support*left*help*mass*kGravity*delta;
+                push(Pelvis,{0.0f,0.0f,carry*0.6f});push(Chest,{0.0f,0.0f,carry*0.4f});
+                // Over the feet.
+                const auto uprightOf=[&](std::size_t part,float share) {
+                    if(!s[part].live)return;
+                    const float strength=fall.upright*left*help*share;
+                    Vec accel{(feet.x-s[part].at.x)*kUprightKp-s[part].velocity.x*kUprightKd,(feet.y-s[part].at.y)*kUprightKp-s[part].velocity.y*kUprightKd,0.0f};
+                    if(const float size=length(accel);size>kUprightCap)accel=mul(accel,kUprightCap/size);
+                    push(part,mul(accel,strength*fall.bodies[part].mass*delta));
+                };
+                uprightOf(Chest,1.0f);uprightOf(Pelvis,0.7f);uprightOf(Spine2,0.7f);
+                // Knees: forward as the support fades, against the pelvis and feet.
+                if(fall.support>0.0f) {
+                    const float accel=kKneeStart+(kKneeEnd-kKneeStart)*t;
+                    const auto knee=[&](std::size_t thigh,std::size_t calf,std::size_t foot) {
+                        if(!s[thigh].live||!s[calf].live)return;
+                        const auto impulse=mul(fall.forward,accel*(fall.bodies[thigh].mass+fall.bodies[calf].mass)*delta);
+                        push(calf,mul(impulse,0.5f));push(thigh,mul(impulse,0.5f));
+                        push(Pelvis,mul(impulse,-0.6f));push(foot,mul(impulse,-0.4f));
+                    };
+                    knee(ThighR,CalfR,FootR);knee(ThighL,CalfL,FootL);
+                }
+            }
+            // Each hand on the way somewhere carries its arm's weight, paid by the chest.
+            const auto reach=[&](std::size_t hand,const Vec& target,const Vec& targetVelocity,std::size_t against,float strength) {
+                if(!s[hand].live||!(strength>0.0f))return;
+                const std::size_t fore=kParent[hand],upper=kParent[fore];
+                float armMass=fall.bodies[hand].mass;
+                for(const std::size_t part:{fore,upper})if(s[part].live)armMass+=fall.bodies[part].mass;
+                Vec accel=sub(mul(sub(target,s[hand].at),kReachKp),mul(sub(s[hand].velocity,targetVelocity),kReachKd));
+                if(const float size=length(accel);size>kReachCap)accel=mul(accel,kReachCap/size);
+                paired(hand,against,mul(accel,strength*armMass*delta));
+                for(const std::size_t part:{hand,fore,upper})if(s[part].live)paired(part,Chest,{0.0f,0.0f,strength*fall.bodies[part].mass*kGravity*delta});
+            };
+            const float fade=fall.stage==Stage::Down?1.0f-std::clamp((fall.elapsed-fall.downAt)/fall.dyingSeconds,0.0f,1.0f):1.0f;
+            if(fall.grip<kParts&&fall.wound<kParts&&s[fall.wound].live)
+                reach(fall.grip,s[fall.wound].at,s[fall.wound].velocity,fall.wound,fade);
+            if(fall.stage==Stage::Falling&&fall.support>0.0f&&lean>kBraceLean) {
+                const float strength=std::clamp((lean-kBraceLean)/(kBraceFull-kBraceLean),0.0f,1.0f);
+                const auto fallsTo=unit({s[Chest].at.x-s[Pelvis].at.x,s[Chest].at.y-s[Pelvis].at.y,0.0f},fall.forward);
+                for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
+                    if(hand==fall.grip)continue;
+                    const float side=rightSide(hand)?1.0f:-1.0f;
+                    const Vec across{fallsTo.y*side,-fallsTo.x*side,0.0f};
+                    const auto target=add(add(s[Chest].at,mul(fallsTo,0.35f)),add(mul(across,0.2f),{0.0f,0.0f,-0.25f}));
+                    reach(hand,target,s[Chest].velocity,Chest,strength);
+                }
+            }
+            if(fall.stage==Stage::Falling) {
+                const bool low=s[Pelvis].at.z-fall.ground<kDownHeight;
+                if(low||t>=1.0f) {
+                    fall.stage=Stage::Down;fall.downAt=fall.elapsed;
+                    say(fall,low?"down":"support gone",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);
+                }
+            } else {
+                if(fade<=0.0f){say(fall,"still",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);fall={};continue;}
+                // Spasms: a limb kicks against what it hangs from, fading.
+                if(fall.spasm>0.0f&&(fall.nextSpasm-=delta)<=0.0f) {
+                    fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax)/(std::max)(fade,0.3f);
+                    constexpr std::array<std::size_t,10> kLimbs{HandR,HandL,ForeR,ForeL,FootR,FootL,CalfR,CalfL,ThighR,ThighL};
+                    const auto limb=kLimbs[nextRandom(fall.random)%kLimbs.size()];
+                    if(s[limb].live&&s[kParent[limb]].live) {
+                        const auto kick=unit({between(fall.random,-1.0f,1.0f),between(fall.random,-1.0f,1.0f),between(fall.random,0.2f,1.0f)},{0.0f,0.0f,1.0f});
+                        paired(limb,kParent[limb],mul(kick,between(fall.random,kSpasmSpeedMin,kSpasmSpeedMax)*fade*fall.bodies[limb].mass));
+                    }
+                }
+            }
+        }
+        }
+        for(std::size_t i=0;i<lineCount;++i)
+            spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
+    }
+}

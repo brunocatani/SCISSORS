@@ -26,6 +26,8 @@ namespace redux::ragdoll_impacts {
         std::uintptr_t collision{};
         Vec point{},direction{};
         float damage{};
+        RE::ObjectRefHandle handle{};
+        bool close{}; // no projectile: a blow, whose reported point may lie well off any limb
     };
     namespace {
         namespace physics=havok::physics;
@@ -42,7 +44,9 @@ namespace redux::ragdoll_impacts {
         // the limb whose bone segment lies nearest the hit, within this reach
         // (Havok units, ~21 game units). The segment runs from the body's
         // origin (its joint) through its centre of mass to as far again.
-        constexpr float kStrikeReach=0.3f;
+        constexpr float kStrikeReach=0.3f,kCloseReach=1.0f;
+        // A hit weaker than this moves nothing (a blocked or glancing one).
+        constexpr float kMinDamage=1.0f;
         // The impulse acts at the hit, at most this far off the bone axis, so
         // a hit on a capsule edge or loose armour cannot spin a limb wildly.
         constexpr float kMaxLever=0.12f;
@@ -50,7 +54,17 @@ namespace redux::ragdoll_impacts {
         // below the floor; bones one and two joints away take these shares,
         // since their motors otherwise absorb the push; the root (pelvis) at
         // most kRootLoose, so the body stays over its feet.
-        constexpr float kFullLooseImpulse=8.0f,kMinLoose=0.35f,kFirstRing=1.0f,kSecondRing=0.7f,kRootLoose=0.5f;
+        constexpr float kFullLooseImpulse=8.0f,kMinLoose=0.35f,kFirstRing=1.0f,kSecondRing=0.7f,kThirdRing=0.5f,kRootLoose=0.5f;
+        // The rest of the body flinches: a hit that moved one limb and left the
+        // others to their animation read as a puppet's. Feet stay firm, or he slides.
+        constexpr float kFlinchShare=0.3f;
+        constexpr std::uint32_t kStruckRecoverMs=800,kFlinchRecoverMs=550;
+        // The hit also shoves the bodies around the struck one, by rings of joints,
+        // as a share of the speed it gave the struck body.
+        constexpr std::array<float,4> kShoveShares{0.0f,0.4f,0.2f,0.1f};
+        constexpr float kMaxShoveSpeed=4.0f;
+        // A body this low over his root is on the floor: nothing presses it down (game units).
+        constexpr float kFloorBodyGame=25.0f;
         constexpr std::uint32_t kBipedLayer=8; // active ragdoll limbs
         constexpr std::size_t kQueue=32,kMaxLimbs=active_ragdoll::kMaxRagdollBones,kMaxNodes=512;
         // Detailed shot lines: at most this many per second, in bursts of kDetailBurst.
@@ -121,23 +135,34 @@ namespace redux::ragdoll_impacts {
             }
             return count;
         }
-        // The struck bone gives way fully, its neighbours by ring through the
-        // skeleton tree; returns the struck bone's strength.
-        float loosenAround(const active_ragdoll::RagdollSkeleton& skeleton,std::uint32_t struck,float strength) {
-            std::array<std::uint8_t,active_ragdoll::kMaxRagdollBones> ring{};ring.fill(0xFF);ring[struck]=0;
-            for(std::uint8_t r=0;r<2;++r)for(std::uint32_t b=0;b<skeleton.count;++b) {
+        // Joints from the struck bone along the skeleton tree, up to three (0xFF: farther).
+        using Rings=std::array<std::uint8_t,active_ragdoll::kMaxRagdollBones>;
+        Rings ringsAround(const active_ragdoll::RagdollSkeleton& skeleton,std::uint32_t struck) {
+            Rings ring{};ring.fill(0xFF);ring[struck]=0;
+            for(std::uint8_t r=0;r<3;++r)for(std::uint32_t b=0;b<skeleton.count;++b) {
                 if(ring[b]!=r)continue;
                 const auto parent=skeleton.parents[b];
                 const auto next=static_cast<std::uint8_t>(r+1);
                 if(parent>=0&&ring[parent]==0xFF)ring[parent]=next;
                 for(std::uint32_t c=0;c<skeleton.count;++c)if(skeleton.parents[c]==static_cast<std::int16_t>(b)&&ring[c]==0xFF)ring[c]=next;
             }
-            constexpr float kShares[]{1.0f,kFirstRing,kSecondRing};
+            return ring;
+        }
+        bool isFoot(const char* name){return name&&std::strstr(name,"_Foot");}
+        // The struck bone gives way fully, its neighbours by ring through the
+        // skeleton tree, the rest of the body a little; returns the struck bone's strength.
+        float loosenAround(const active_ragdoll::RagdollSkeleton& skeleton,const Rings& ring,const std::array<Limb,kMaxLimbs>& limbs,std::size_t limbCount,std::uint32_t struck,float strength) {
+            constexpr float kShares[]{1.0f,kFirstRing,kSecondRing,kThirdRing};
             for(std::uint32_t b=0;b<skeleton.count;++b) {
-                if(ring[b]>2)continue;
-                float value=strength*kShares[ring[b]];
+                const bool near=ring[b]<=3;
+                if(!near) {
+                    bool foot=false;
+                    for(std::size_t i=0;i<limbCount;++i)foot|=limbs[i].bone==static_cast<std::int32_t>(b)&&isFoot(limbs[i].name);
+                    if(foot)continue;
+                }
+                float value=strength*(near?kShares[ring[b]]:kFlinchShare);
                 if(skeleton.parents[b]<0)value=(std::min)(value,kRootLoose);
-                active_ragdoll::loosen(skeleton.owner,skeleton.count,b,value);
+                active_ragdoll::loosen(skeleton.owner,skeleton.count,b,value,ring[b]<=1?kStruckRecoverMs:kFlinchRecoverMs);
             }
             return skeleton.parents[struck]<0?(std::min)(strength,kRootLoose):strength;
         }
@@ -152,15 +177,18 @@ namespace redux::ragdoll_impacts {
             try{spdlog::info("Ragdoll shot stumbles {}",value?"on":"off");}catch(...){}
     }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
-        // Shots and thrown objects: a hit that arrived through the air on an
-        // actor whose ragdoll Redux drives. A throw's collision object is the
-        // object's own, so its struck limb is the one nearest the hit.
-        if(!enabled.load(std::memory_order_acquire)||!target||(!data.ammo&&!thrown_hits::isThrown(data))||!active_ragdoll::owns(target))return;
+        // Every hit on an actor whose ragdoll Redux drives, and on a dead actor:
+        // the kill hands him back on this thread, so his killing shot may find him
+        // no longer owned, and it is what his fall starts from. A throw's collision
+        // object is the object's own, so its struck limb is the one nearest the hit.
+        if(!enabled.load(std::memory_order_acquire)||!target||!std::isfinite(damage)||damage<kMinDamage||(!active_ragdoll::owns(target)&&!target->IsDead(false)))return;
         try {
             Runtime::Shot shot{target,target->GetFormID(),data.ammo?data.ammo->GetFormID():0u,reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
             const auto& impact=data.impactData;
             shot.point={impact.location.x,impact.location.y,impact.location.z};
-            shot.damage=std::isfinite(damage)?(std::max)(damage,0.0f):0.0f;
+            shot.damage=damage;
+            shot.handle=target->GetHandle();
+            shot.close=!data.ammo&&!thrown_hits::isThrown(data);
             if(!unit({impact.velocity.x,impact.velocity.y,impact.velocity.z},shot.direction)) {
                 // No travel published: the shot came from the shooter.
                 const auto aggressor=data.aggressor.get();
@@ -174,7 +202,7 @@ namespace redux::ragdoll_impacts {
 
     void Runtime::clear() noexcept {
         {std::scoped_lock lock(queueLock);_counts.dropped+=queued;queued=0;}
-        _stumbles.clear();
+        _stumbles.clear();_falls.clear();
     }
     void Runtime::follow(Services& api,float delta) {
         for(auto& response:_responses) {
@@ -210,6 +238,9 @@ namespace redux::ragdoll_impacts {
         _detailBudget=(std::min)(kDetailBurst,_detailBudget+delta*kDetailPerSecond);
         follow(api,delta);
         _stumbles.update(frame,stumbling.load(std::memory_order_acquire)&&enabled.load(std::memory_order_acquire));
+        std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
+        const auto died=active_ragdoll::takeDeaths(deaths);
+        for(std::size_t i=0;i<died&&enabled.load(std::memory_order_acquire);++i)_falls.died(deaths[i].handle,deaths[i].form);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||
@@ -222,6 +253,7 @@ namespace redux::ragdoll_impacts {
             for(std::size_t j=i;j<count;++j)if(!done[j]&&batch[j].actor==batch[i].actor&&batch[j].form==batch[i].form){done[j]=true;shots[mine++]=&batch[j];}
             process(api,shots.data(),mine);
         }
+        if(enabled.load(std::memory_order_acquire))_falls.update(api,frame);else _falls.clear();
         if((_report-=delta)>0)return;
         _report=kReportSeconds;
         const auto in=received.exchange(0,std::memory_order_relaxed),full=overflow.exchange(0,std::memory_order_relaxed);
@@ -236,7 +268,10 @@ namespace redux::ragdoll_impacts {
         const auto* first=shots[0];
         // Update ran first in this callback and keeps only live actors with
         // the same 3D, so an owned pointer is a live actor here.
-        if(!active_ragdoll::owns(first->actor)){_counts.notOwned+=count;return;}
+        if(!active_ragdoll::owns(first->actor)) {
+            for(std::size_t s=0;s<count;++s)_falls.hit(shots[s]->handle,shots[s]->form,shots[s]->point,shots[s]->direction,shots[s]->damage);
+            _counts.notOwned+=count;return;
+        }
         auto* actor=static_cast<RE::Actor*>(const_cast<void*>(first->actor));
         auto* root=actor->GetFormID()==first->form?actor->Get3D():nullptr;
         if(!root){_counts.notOwned+=count;return;}
@@ -290,7 +325,7 @@ namespace redux::ragdoll_impacts {
             for(std::size_t s=0;s<count;++s) {
                 const auto& shot=*shots[s];
                 const auto hit=mul(shot.point,toHavok);
-                std::size_t best=limbCount;Vec closest{};float distance=kStrikeReach;bool engineBody=false;
+                std::size_t best=limbCount;Vec closest{};float distance=shot.close?kCloseReach:kStrikeReach;bool engineBody=false;
                 for(std::size_t i=0;shot.collision&&i<limbCount;++i)if(limbs[i].live&&limbs[i].identity.collisionObject==shot.collision) {
                     best=i;engineBody=true;closest=closestOnSegment(hit,limbs[i].origin,segmentEnd(limbs[i]));distance=length(sub(hit,closest));break;
                 }
@@ -305,7 +340,9 @@ namespace redux::ragdoll_impacts {
                 const float strength=std::clamp(kImpulsePerDamage*shot.damage,kMinImpulse,kMaxImpulse);
                 const float magnitude=(std::min)(strength*std::sqrt(limb.mass/kReferenceMass),kMaxScaledImpulse);
                 auto impulse=mul(shot.direction,magnitude);
-                if(impulse.z<0.0f)impulse.z*=kDownwardShare;
+                const float rootHeight=root->world.translate.z*toHavok,floorHeight=kFloorBodyGame*toHavok;
+                const auto downward=[&](const Limb& body){return body.com.z-rootHeight<floorHeight?0.0f:kDownwardShare;};
+                if(impulse.z<0.0f)impulse.z*=downward(limb);
                 auto lever=sub(hit,closest);
                 if(const float l=length(lever);l>kMaxLever)lever=mul(lever,kMaxLever/l);
                 const auto at=add(closest,lever);
@@ -315,7 +352,21 @@ namespace redux::ragdoll_impacts {
                 ++_counts.applied;
                 pushed[pushCount++]={&shot,&limb};
                 float loosened=0.0f;
-                if(mapped&&limb.bone>=0)loosened=loosenAround(skeleton,static_cast<std::uint32_t>(limb.bone),std::clamp(strength/kFullLooseImpulse,kMinLoose,1.0f));
+                if(mapped&&limb.bone>=0) {
+                    const auto struck=static_cast<std::uint32_t>(limb.bone);
+                    const auto rings=ringsAround(skeleton,struck);
+                    loosened=loosenAround(skeleton,rings,limbs,limbCount,struck,std::clamp(strength/kFullLooseImpulse,kMinLoose,1.0f));
+                    const float speed=(std::min)(magnitude/limb.mass,kMaxShoveSpeed);
+                    for(std::size_t i=0;i<limbCount;++i) {
+                        const auto& other=limbs[i];
+                        if(i==best||!other.live||other.bone<0)continue;
+                        const auto ring=rings[static_cast<std::size_t>(other.bone)];
+                        if(ring>=kShoveShares.size())continue;
+                        auto shove=mul(shot.direction,speed*kShoveShares[ring]*other.mass);
+                        if(shove.z<0.0f)shove.z*=downward(other);
+                        (void)physicsApi.applyImpulseAt(guard,physics::BodyId{other.identity.body},{shove.x,shove.y,shove.z,0.0f},{other.com.x,other.com.y,other.com.z,0.0f});
+                    }
+                }
                 else ++_counts.unmapped;
                 // postPhysics watches one bone per actor: the newest shot takes it.
                 for(auto& response:_responses)if(response.active&&response.actor==first->actor)response.turning=false;
