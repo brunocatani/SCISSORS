@@ -27,7 +27,7 @@ What it provides:
 - **Grenades** - ROCK owns the fuse and the detonation. Redux picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
 - **Blade penetration** - a supported blade enters an NPC tip-first, slides along its own axis against friction, deals one deep hit and one skewer hit if the tip leaves the far side, and comes out when withdrawn. It stops 3 cm ahead of your grip.
 - **Physical melee** (experimental) - only a moving weapon or free hand that touches an NPC damages them, scaled by how fast it closes in. Supported blades cut or stab with the blade, other weapons strike with their whole body, guns only bash when the hit is hard, and a hand holding no weapon punches. A stroke is judged as contact begins, so touching, resting or pushing afterwards never strikes. A fast edge slash can sever a limb or the head through the game's own dismemberment; the torso never severs. This replaces your native swing hits. Automatic melee, thrown weapons and NPC attacks stay native.
-- **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A shot pushes the limb it struck and can make the NPC stumble back a few steps, never fall. Death, knockdown and get-up ragdolls stay the game's.
+- **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A hit pushes the limb it struck, the whole body flinches, and the NPC can stumble back a few steps, never fall. Where it landed shapes the pose: a torso hit bends them over and a free hand may go to the wound, a hit leg sinks them, a struck arm hangs. A dying NPC fights the fall for about a second as their knees give way, and may twitch once down. Knockdown and get-up ragdolls stay the game's, and the death ragdoll is the game's own, nudged by impulses.
 - **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds; followers do not mind. Pulling a held foot too far, or letting go with a fast hand, knocks them down, and a nearly dead NPC collapses when grabbed. Holding is free unless you turn on `bHeldNpcCostsActionPoints`, which drains Action Points, more while they are hostile and less when they are hurt, and lets go at zero.
 
 ## Install
@@ -87,8 +87,18 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | --- | --- | --- |
 | `bPhysicalMelee` | `true` | Physical melee. |
 | `bActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
-| `bActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot pushes the limb it struck. |
-| `bActiveRagdollShotStumbles` | `true` | With shot impacts, a shot also pushes the NPC off balance. |
+| `bActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
+| `bActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
+| `bActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
+| `fRagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
+| `fRagdollStumbleForce` | `1.0` | How hard a hit pushes an NPC off balance (0 to 3). |
+| `fRagdollFlinch` | `1.0` | How far the rest of the body gives way when one limb is hit (0 to 3). |
+| `fRagdollHunch` | `1.0` | How far a hit bends an NPC over, and how far a hit leg sinks them (0 to 3). |
+| `fRagdollClutchChance` | `0.7` | The chance that a hit NPC's free hand goes to the wound (0 to 1). |
+| `fRagdollDeathSupport` | `1.0` | How long and how hard a dying NPC's legs hold them up (0 to 1.5). |
+| `fRagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
+| `fRagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC twitches once down (0 to 1). |
+| `fRagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
 | `bDebugShowColliders` | `false` | Master switch for Redux's diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
 | `bDebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
 | `bDebugDrawNpcSupplementColliders` | `false` | Redux's copies: magenta enabled, grey disabled. |
@@ -106,7 +116,7 @@ The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS_Redux.log`. When reporti
 
 ## Building mods with SCISSORS Redux
 
-Redux publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings. The header is [include/SCISSORS_Redux/Configuration.h](include/SCISSORS_Redux/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
+Redux publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings and its numbers. The header is [include/SCISSORS_Redux/Configuration.h](include/SCISSORS_Redux/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
 
 ```cpp
 #include <SCISSORS_Redux/Configuration.h>
