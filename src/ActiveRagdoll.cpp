@@ -610,11 +610,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // skips its turn when the other holds it.
         constexpr std::uint32_t kTraceEvery=3;
         constexpr float kTraceReportSeconds=2.0f,kCentimetresPerGame=100.0f/69.99f;
-        struct BoneTrace {float sumMove{},peakMove{},sumTurn{},peakTurn{},sumHeight{};std::uint32_t samples{};float x{},y{},z{};};
+        struct BoneTrace {float sumMove{},peakMove{},sumTurn{},peakTurn{},sumHeight{};std::uint32_t samples{};float x{},y{},z{},aimX{},aimY{},aimZ{};};
         struct OwnerTrace {
             std::atomic_flag busy=ATOMIC_FLAG_INIT;
             std::uint32_t samples{};std::uintptr_t names{};std::int32_t count{};
             std::array<BoneTrace,kMaxPoseBones> bones{};
+            std::array<float,12> worldFromModel{}; // track 0, hkQsTransform
         };
         std::array<OwnerTrace,Runtime::kActorCapacity> ownerTraces{};
         void recordTracking(std::size_t owner,const HandMap& map,std::int32_t present,const std::byte* target,const std::byte* simulated) noexcept;
@@ -677,6 +678,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             postPhysics(driver,context,weight,output);
             freeBoneLengths=false;
             if(tracked)recordTracking(owner,*map,present,target.data(),pose);
+            if(tracked&&master->numTracks>0) {
+                const auto& header=reinterpret_cast<TrackHeader*>(master+1)[0];
+                if(usable(*master,header,kPoseBoneBytes)&&header.numData>0&&!ownerTraces[owner].busy.test_and_set(std::memory_order_acquire)) {
+                    std::memcpy(ownerTraces[owner].worldFromModel.data(),data(master,header),kPoseBoneBytes);
+                    ownerTraces[owner].busy.clear(std::memory_order_release);
+                }
+            }
             if(watching) {
                 Quat simulated{};std::memcpy(&simulated,pose+watchedBone*kPoseBoneBytes+kPoseRotation,sizeof(Quat));
                 const float turn=angleDegrees(animated,simulated);
@@ -748,6 +756,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto& bone=trace.bones[static_cast<std::size_t>(i)];
                 bone.sumMove+=move;bone.sumTurn+=turn;bone.sumHeight+=(reached[i].t.z-aimed[i].t.z)*kCentimetresPerGame;bone.peakMove=(std::max)(bone.peakMove,move);bone.peakTurn=(std::max)(bone.peakTurn,turn);++bone.samples;
                 bone.x=reached[i].t.x;bone.y=reached[i].t.y;bone.z=reached[i].t.z;
+                bone.aimX=aimed[i].t.x;bone.aimY=aimed[i].t.y;bone.aimZ=aimed[i].t.z;
             }
             ++trace.samples;trace.names=map.bones;trace.count=present;
             trace.busy.clear(std::memory_order_release);
@@ -2191,6 +2200,27 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
                         if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
                 }
+            }
+            // Aim, reached pose and node of a few bones in the root's frame, with what
+            // relates the model to the world: the frame a mismatch would hide in.
+            {
+                static constexpr const char* kFrameBones[]{"COM","Head","LArm_UpperArm","LLeg_Foot"};
+                std::string frames;
+                for(const auto* wanted:kFrameBones) {
+                    const RE::NiAVObject* node=nullptr;
+                    for(std::size_t cursor=0;cursor<pending&&!node;++cursor)if(const auto* name=nodes[cursor]->name.c_str();name&&std::strcmp(name,wanted)==0)node=nodes[cursor];
+                    for(std::int32_t i=0;i<trace.count&&i<static_cast<std::int32_t>(kMaxPoseBones);++i) {
+                        const auto* bone=boneName(trace.names,i);
+                        if(!bone||std::strcmp(bone,wanted)!=0)continue;
+                        const auto& row=trace.bones[static_cast<std::size_t>(i)];
+                        const auto local=node?math::worldPointToLocal(root->world,node->world.translate):RE::NiPoint3{};
+                        frames+=fmt::format(" {} aim={:.1f},{:.1f},{:.1f} reached={:.1f},{:.1f},{:.1f} node={:.1f},{:.1f},{:.1f}",wanted,row.aimX,row.aimY,row.aimZ,row.x,row.y,row.z,local.x,local.y,local.z);
+                        break;
+                    }
+                }
+                const auto& model=trace.worldFromModel;
+                spdlog::info("Ragdoll frames: actor={:08X} rootScale={:.3f} root={:.1f},{:.1f},{:.1f} worldFromModel={:.1f},{:.1f},{:.1f} scale={:.3f},{:.3f},{:.3f}{}",slot.form,root->world.scale,
+                    root->world.translate.x,root->world.translate.y,root->world.translate.z,model[0],model[1],model[2],model[8],model[9],model[10],frames);
             }
             // The neck's length now, in scene nodes: the head node is written from
             // its body, the neck node from the pose.
