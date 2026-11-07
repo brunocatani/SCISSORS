@@ -363,7 +363,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // over a few updates (x, y float bits), so a stagger starts from it.
         constexpr float kRootVelocitySmoothing=0.25f;
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> rootVelocities{};
-        constexpr std::size_t kPlanFloats=12; // weight, drop, lean x/y, ankles 2x3, foot pitch 2
+        constexpr std::size_t kPlanFloats=21; // weight, drop, lean x/y, ankles 2x3, foot pitch 2, hunch, arm weights 2, hands 2x3
         std::array<std::array<std::atomic<std::uint32_t>,kPlanFloats>,Runtime::kActorCapacity> planValues{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> planSequence{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> planActive{};
@@ -778,11 +778,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::uintptr_t kSkeletonReferencePose=0x38,kSkeletonReferenceCount=0x40;
         constexpr std::size_t kPoseTranslation=0x00,kPoseScale=0x20;
         constexpr const char* kLegBoneNames[3][2]{{"RLeg_Thigh","LLeg_Thigh"},{"RLeg_Calf","LLeg_Calf"},{"RLeg_Foot","LLeg_Foot"}};
+        constexpr const char* kArmBoneNames[3][2]{{"RArm_UpperArm","LArm_UpperArm"},{"RArm_ForeArm1","LArm_ForeArm1"},{"RArm_Hand","LArm_Hand"}};
         struct LegMap {
             std::uintptr_t skeleton{},parents{};std::int32_t count{},last{};
-            std::int16_t com{-1},spine{-1};
-            std::array<std::int16_t,2> thigh{-1,-1},calf{-1,-1},foot{-1,-1};
+            std::int16_t com{-1},spine{-1},spine2{-1},chest{-1};
+            std::array<std::int16_t,2> thigh{-1,-1},calf{-1,-1},foot{-1,-1},upper{-1,-1},fore{-1,-1},hand{-1,-1};
             std::array<pose_math::Quat,2> restFoot{};
+            bool upperBody{}; // a rig without these bones still takes the legs
         };
         std::int16_t parentOf(std::uintptr_t parents,std::int32_t bone){return read<std::int16_t>(parents+static_cast<std::uintptr_t>(bone)*2);}
         pose_math::Transform localAt(const std::byte* pose,std::int32_t bone) {
@@ -846,10 +848,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const auto* name=boneName(bones,i);if(!name)continue;
                 if(std::strcmp(name,"COM")==0)found.com=static_cast<std::int16_t>(i);
                 else if(std::strcmp(name,"Spine1")==0)found.spine=static_cast<std::int16_t>(i);
+                else if(std::strcmp(name,"Spine2")==0)found.spine2=static_cast<std::int16_t>(i);
+                else if(std::strcmp(name,"Chest")==0)found.chest=static_cast<std::int16_t>(i);
                 for(std::size_t s=0;s<2;++s) {
                     if(std::strcmp(name,kLegBoneNames[0][s])==0)found.thigh[s]=static_cast<std::int16_t>(i);
                     if(std::strcmp(name,kLegBoneNames[1][s])==0)found.calf[s]=static_cast<std::int16_t>(i);
                     if(std::strcmp(name,kLegBoneNames[2][s])==0)found.foot[s]=static_cast<std::int16_t>(i);
+                    if(std::strcmp(name,kArmBoneNames[0][s])==0)found.upper[s]=static_cast<std::int16_t>(i);
+                    if(std::strcmp(name,kArmBoneNames[1][s])==0)found.fore[s]=static_cast<std::int16_t>(i);
+                    if(std::strcmp(name,kArmBoneNames[2][s])==0)found.hand[s]=static_cast<std::int16_t>(i);
                 }
             }
             // Each leg a chain under the COM, the spine under it too.
@@ -863,6 +870,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 found.restFoot[s]=pose_math::normalized(foot.q);
             }
             found.last=(std::max)({found.com,found.spine,found.thigh[0],found.thigh[1],found.calf[0],found.calf[1],found.foot[0],found.foot[1]});
+            found.upperBody=found.spine2>=0&&found.chest>=0&&descends(parents,found.spine2,found.spine)&&descends(parents,found.chest,found.spine2);
+            for(std::size_t s=0;s<2;++s)
+                found.upperBody=found.upperBody&&found.upper[s]>=0&&found.fore[s]>=0&&found.hand[s]>=0&&descends(parents,found.upper[s],found.chest)&&
+                    descends(parents,found.fore[s],found.upper[s])&&descends(parents,found.hand[s],found.fore[s]);
             map=found;return map.last<poseBones?&map:nullptr;
         }
         // hkbCharacterSetup +0x28 ragdoll to animation and +0x30 animation to
@@ -936,6 +947,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(planSequence[owner].load(std::memory_order_relaxed)!=sequence)continue;
                 out.weight=v[0];out.pelvisDrop=v[1];out.leanX=v[2];out.leanY=v[3];
                 out.ankles[0]={v[4],v[5],v[6]};out.ankles[1]={v[7],v[8],v[9]};out.footPitch={v[10],v[11]};
+                out.hunch=v[12];out.armWeight={v[13],v[14]};out.hands[0]={v[15],v[16],v[17]};out.hands[1]={v[18],v[19],v[20]};
                 return true;
             }
             return false;
@@ -944,7 +956,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // written: a track the graph has not regenerated since still holds
         // the edit and is put back before every drive, so substeps never
         // compound it (as for loosening).
-        constexpr std::size_t kPoseEditBones=8; // COM, Spine1, thighs, calves, feet
+        constexpr std::size_t kPoseEditBones=14; // COM, Spine1, thighs, calves, feet; Spine2, Chest, upper arms, forearms
         struct PoseEdit {
             std::uintptr_t driver{};TrackMaster* master{};std::uint32_t count{};
             std::array<std::int16_t,kPoseEditBones> bones{};
@@ -992,11 +1004,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(!map||!readPlan(owner,plan))return;
             const float w=std::clamp(plan.weight,0.0f,1.0f);
             if(!(w>0.0f))return;
-            const std::array<std::int16_t,kPoseEditBones> edited{map->com,map->spine,map->thigh[0],map->thigh[1],map->calf[0],map->calf[1],map->foot[0],map->foot[1]};
-            for(const auto bone:edited)if(!unitScale(pose,bone)){poseRejected.fetch_add(1,std::memory_order_relaxed);return;}
-            PoseEdit edit{driver,master,static_cast<std::uint32_t>(edited.size()),edited};
-            for(std::size_t i=0;i<edited.size();++i)std::memcpy(edit.original[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
-            const auto undo=[&]{for(std::size_t i=0;i<edited.size();++i)std::memcpy(pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,edit.original[i].data(),kPoseBoneBytes);
+            const bool upperBody=map->upperBody&&(plan.hunch!=0.0f||plan.armWeight[0]>0.0f||plan.armWeight[1]>0.0f);
+            std::array<std::int16_t,kPoseEditBones> edited{map->com,map->spine,map->thigh[0],map->thigh[1],map->calf[0],map->calf[1],map->foot[0],map->foot[1]};
+            std::size_t editCount=8;
+            if(upperBody)for(const auto bone:{map->spine2,map->chest,map->upper[0],map->upper[1],map->fore[0],map->fore[1]})edited[editCount++]=bone;
+            for(std::size_t i=0;i<editCount;++i)if(edited[i]>=bones||!unitScale(pose,edited[i])){poseRejected.fetch_add(1,std::memory_order_relaxed);return;}
+            PoseEdit edit{driver,master,static_cast<std::uint32_t>(editCount),edited};
+            for(std::size_t i=0;i<editCount;++i)std::memcpy(edit.original[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
+            const auto undo=[&]{for(std::size_t i=0;i<editCount;++i)std::memcpy(pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,edit.original[i].data(),kPoseBoneBytes);
                 poseRejected.fetch_add(1,std::memory_order_relaxed);};
             const auto parents=map->parents;const auto count=map->count;
             Transform comParent{},com{};
@@ -1034,7 +1049,36 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!finite(thighLocal)||!finite(calfLocal)||!finite(footLocal)){undo();return;}
                 writeRotation(pose,map->thigh[s],thighLocal);writeRotation(pose,map->calf[s],calfLocal);writeRotation(pose,map->foot[s],footLocal);
             }
-            for(std::size_t i=0;i<edited.size();++i)std::memcpy(edit.written[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
+            // The upper body after the legs: each model rotation reads the spine as it now stands.
+            if(upperBody) {
+                const auto bend=[&](std::int16_t bone,float angle) {
+                    Transform parent{},self{};
+                    if(!modelAt(pose,parents,count,parentOf(parents,bone),parent)||!modelAt(pose,parents,count,bone,self))return false;
+                    const Quat local=localRotation(parent.q,multiply(axisAngle({-1.0f,0.0f,0.0f},angle),self.q));
+                    if(!finite(local))return false;
+                    writeRotation(pose,bone,local);return true;
+                };
+                const float hunch=plan.hunch*w*0.5f;
+                if(hunch!=0.0f&&(!bend(map->spine2,hunch)||!bend(map->chest,hunch))){undo();return;}
+                for(std::size_t s=0;s<2;++s) {
+                    const float reach=std::clamp(plan.armWeight[s],0.0f,1.0f)*w;
+                    if(!(reach>0.0f))continue;
+                    Transform upper{},fore{},hand{},parent{};
+                    if(!modelAt(pose,parents,count,map->upper[s],upper)||!modelAt(pose,parents,count,map->fore[s],fore)||!modelAt(pose,parents,count,map->hand[s],hand)||
+                        !modelAt(pose,parents,count,parentOf(parents,map->upper[s]),parent)){undo();return;}
+                    // Elbows down and a little out and back (right is +x).
+                    const Vec pole=normalized(Vec{s==0?0.4f:-0.4f,-0.2f,-1.0f},{0.0f,0.0f,-1.0f});
+                    const auto arm=solveLeg(upper,fore,hand,lerp(hand.t,Vec{plan.hands[s].x,plan.hands[s].y,plan.hands[s].z},reach),pole,reach);
+                    const Quat upperLocal=localRotation(parent.q,arm.thigh);
+                    if(!finite(upperLocal)){undo();return;}
+                    writeRotation(pose,map->upper[s],upperLocal);
+                    if(!modelAt(pose,parents,count,parentOf(parents,map->fore[s]),parent)){undo();return;}
+                    const Quat foreLocal=localRotation(parent.q,arm.calf);
+                    if(!finite(foreLocal)){undo();return;}
+                    writeRotation(pose,map->fore[s],foreLocal);
+                }
+            }
+            for(std::size_t i=0;i<editCount;++i)std::memcpy(edit.written[i].data(),pose+static_cast<std::size_t>(edited[i])*kPoseBoneBytes,kPoseBoneBytes);
             poseEdits[slot]=edit;poseSteps.fetch_add(1,std::memory_order_relaxed);
         }
         // Root authority: the actor's own move, for every actor. A steered
@@ -1849,7 +1893,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(owner>=Runtime::kActorCapacity)return false;
         if(!plan){planActive[owner].store(false,std::memory_order_release);return true;}
         const std::array<float,kPlanFloats> v{plan->weight,plan->pelvisDrop,plan->leanX,plan->leanY,plan->ankles[0].x,plan->ankles[0].y,plan->ankles[0].z,
-            plan->ankles[1].x,plan->ankles[1].y,plan->ankles[1].z,plan->footPitch[0],plan->footPitch[1]};
+            plan->ankles[1].x,plan->ankles[1].y,plan->ankles[1].z,plan->footPitch[0],plan->footPitch[1],
+            plan->hunch,plan->armWeight[0],plan->armWeight[1],plan->hands[0].x,plan->hands[0].y,plan->hands[0].z,plan->hands[1].x,plan->hands[1].y,plan->hands[1].z};
         for(const float value:v)if(!std::isfinite(value))return false;
         // Sequence lock: odd while writing; the drive retries or skips a torn read.
         const auto sequence=planSequence[owner].load(std::memory_order_relaxed);

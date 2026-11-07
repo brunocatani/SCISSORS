@@ -65,6 +65,19 @@ namespace redux::stumbles {
         constexpr float kComHeightGame=70.0f,kMaxPendulumLean=0.3f,kMaxLean=0.4f,kLeanSeconds=0.07f;
         constexpr float kWhipPerSpeed=0.22f/100.0f,kMaxWhip=0.35f,kWhipSeconds=0.22f;
         constexpr float kLogPerSecond=6.0f,kLogBurst=12.0f,kDegrees=57.2958f;
+        // A torso hit bends him over, by damage, and he straightens over about a second
+        // (radians); a head or leg hit does it by a share.
+        constexpr float kHunchPerDamage=0.012f,kMaxHunch=0.7f,kHunchHeadShare=0.35f,kHunchLegShare=0.3f,kHunchSeconds=0.7f,kHunchInSeconds=0.09f;
+        // A hit leg gives: the pelvis sinks by damage, recovering (game units).
+        constexpr float kBucklePerDamage=0.3f,kMaxBuckleGame=14.0f,kBuckleSeconds=0.6f;
+        // Arms. The free hand goes to a wound on this share of hits; a struck arm hangs a moment.
+        constexpr float kClutchChance=0.7f,kClutchSeconds=1.2f,kArmDropSeconds=0.9f,kArmInSeconds=0.1f,kArmOutSeconds=0.25f,kTargetSeconds=0.05f;
+        // The wrist stops this far off the wound, which lies at most this far off the bone (game units).
+        constexpr float kWristOffGame=9.0f,kMaxWoundLeverGame=12.0f;
+        // Model space (scale 1, +x right, +y forward, +z up): a hanging hand, and the free
+        // hand out for balance, which grows with how fast he is going.
+        constexpr float kHangSide=20.0f,kHangForward=4.0f,kHangHeight=52.0f;
+        constexpr float kBalanceSide=36.0f,kBalanceForward=6.0f,kBalanceHeight=78.0f,kBalanceWeight=0.8f,kBalanceSpeedGame=1.0f*kUnitsPerMetre;
         constexpr std::size_t kRight=0,kLeft=1;
         constexpr const char* kSideNames[]{"right","left"};
 
@@ -117,6 +130,20 @@ namespace redux::stumbles {
             return found;
         }
         RE::NiPoint3 worldOf(const RE::NiAVObject* node){return {node->world.translate.x,node->world.translate.y,node->world.translate.z};}
+        RE::NiAVObject* boneNamed(RE::NiAVObject* root,std::string_view wanted) {
+            if(!root||wanted.empty())return nullptr;
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
+            for(std::size_t cursor=0;cursor<count;++cursor) {
+                auto* node=nodes[cursor];
+                if(const auto* name=node->name.c_str();name&&wanted==name)return node;
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
+                }
+            }
+            return nullptr;
+        }
     }
 
     Runtime::Body* Runtime::find(const void* actor,std::uint32_t form) noexcept {
@@ -165,7 +192,35 @@ namespace redux::stumbles {
         body={};
     }
 
-    void Runtime::push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass) noexcept {
+    void Runtime::react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept {
+        const std::string_view name=limb?limb:"";
+        const bool rightArm=name.starts_with("RArm_"sv),leftArm=name.starts_with("LArm_"sv);
+        const bool head=name.starts_with("Head"sv)||name.starts_with("Neck"sv);
+        const bool leg=name.starts_with("LLeg_"sv)||name.starts_with("RLeg_"sv);
+        const float bend=rightArm||leftArm?0.0f:head?kHunchHeadShare:leg?kHunchLegShare:1.0f;
+        body.hunchWanted=(std::min)(kMaxHunch,body.hunchWanted+damage*kHunchPerDamage*bend);
+        if(leg)body.buckle=(std::min)(kMaxBuckleGame,body.buckle+damage*kBucklePerDamage);
+        if(rightArm||leftArm) {
+            const auto arm=rightArm?kRight:kLeft;
+            body.armDropped[arm]=true;body.armHold[arm]=kArmDropSeconds;
+            if(body.clutchArm==static_cast<int>(arm))body.clutchArm=-1;
+        }
+        // The free hand: a wound on that arm, or low on the leg, is out of its reach.
+        if(leftArm||body.clutchArm>=0||name.ends_with("_Calf"sv)||name.ends_with("_Foot"sv)||name.empty())return;
+        const auto roll=((body.form*2654435761u)>>8)^(body.pushes*2246822519u);
+        if(static_cast<float>(roll%100u)>=kClutchChance*100.0f)return;
+        auto* root=actor->Get3D();
+        auto* node=boneNamed(root,name);
+        if(!node)return;
+        // On the near side of the wound, as seen from where it came, or the hand ends up inside him.
+        auto off=point-worldOf(node);
+        if(const float lever=length(off);lever>kMaxWoundLeverGame)off*=kMaxWoundLeverGame/lever;
+        const auto wrist=worldOf(node)+off-along*kWristOffGame;
+        body.woundNode=node;body.woundLocal=math::worldPointToLocal(node->world,wrist);
+        body.clutchArm=static_cast<int>(kLeft);body.armDropped[kLeft]=false;body.armHold[kLeft]=kClutchSeconds;
+    }
+
+    void Runtime::push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,const RE::NiPoint3& point) noexcept {
         const auto along=unit(flat(direction));
         if(!actor||!(length(along)>0.5f)||!(damage>0.0f))return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
@@ -184,6 +239,7 @@ namespace redux::stumbles {
             if(!begin(*body,actor)){spdlog::info("Shot stagger of {:08X} refused: his foot nodes were not found",actor->GetFormID());*body={};return;}
         }
         body->velocity+=along*added;body->pushed=along;++body->pushes;body->sincePush=0.0f;body->ending=false;
+        react(*body,actor,limb,damage,point,along);
         body->whip=(std::min)(kMaxWhip,body->whip+added*kWhipPerSpeed);
         float speed=length(body->velocity);
         const bool capped=speed>kMaxPushGame;
@@ -286,14 +342,18 @@ namespace redux::stumbles {
             if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling");return;}
             body.settled=true;
         }
-        if(speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled){body.ending=true;body.reason="caught himself";}
+        // A hand on the wound or an arm hanging finishes before he is himself again.
+        if(speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled&&body.armHold[kRight]<=0.0f&&body.armHold[kLeft]<=0.0f){body.ending=true;body.reason="caught himself";}
     }
 
     void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float delta) noexcept {
         body.weight=std::clamp(body.weight+(body.ending?-delta/kWeightOutSeconds:delta/kWeightInSeconds),0.0f,1.0f);
         const float speed=length(body.velocity);
         const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
-        body.drop=approach(body.drop,stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f):kStandDropGame,delta,kDropSeconds);
+        body.buckle*=std::exp(-delta/kBuckleSeconds);
+        body.drop=approach(body.drop,(stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f):kStandDropGame)+body.buckle,delta,kDropSeconds);
+        body.hunchWanted*=std::exp(-delta/kHunchSeconds);
+        body.hunch=approach(body.hunch,body.hunchWanted,delta,kHunchInSeconds);
         // Lean: from the support to the body, plus the push's snap.
         const auto forward=forwardOf(heading);
         RE::NiPoint3 support{};
@@ -314,7 +374,24 @@ namespace redux::stumbles {
             return RE::NiPoint3{(dx*c-dy*s)*inverse,(dx*s+dy*c)*inverse,(p.z-predicted.z)*inverse};
         };
         const float w=body.weight*body.weight*(3.0f-2.0f*body.weight);
-        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{0.0f,0.0f}};
+        // Arms: a hand on the wound, a struck arm hanging, or the free arm out for balance.
+        const float balance=stepping?kBalanceWeight*(std::min)(speed/kBalanceSpeedGame,1.0f):0.0f;
+        for(std::size_t arm=0;arm<2;++arm) {
+            body.armHold[arm]=(std::max)(0.0f,body.armHold[arm]-delta);
+            const bool held=body.armHold[arm]>0.0f;
+            const bool clutching=held&&body.clutchArm==static_cast<int>(arm)&&body.woundNode;
+            const bool hanging=held&&body.armDropped[arm];
+            if(!held){if(body.clutchArm==static_cast<int>(arm))body.clutchArm=-1;body.armDropped[arm]=false;}
+            const float side=sideOf(arm);
+            float wanted=0.0f;RE::NiPoint3 target=body.handTargets[arm];
+            if(clutching){wanted=1.0f;target=toModel(math::localPointToWorld(body.woundNode->world,body.woundLocal));}
+            else if(hanging){wanted=0.9f;target={side*kHangSide,kHangForward,kHangHeight};}
+            else if(arm==kLeft&&balance>0.0f){wanted=balance;target={side*kBalanceSide,kBalanceForward,kBalanceHeight};}
+            body.handTargets[arm]=body.armWeight[arm]>0.01f?body.handTargets[arm]+(target-body.handTargets[arm])*(1.0f-std::exp(-delta/kTargetSeconds)):target;
+            body.armWeight[arm]=approach(body.armWeight[arm],wanted,delta,wanted>body.armWeight[arm]?kArmInSeconds:kArmOutSeconds);
+        }
+        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{0.0f,0.0f},
+            body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets};
         (void)active_ragdoll::pose(actor,&plan);
         (void)active_ragdoll::steer(actor,&rootVelocity);
         // Evidence: how far a planted foot's ragdoll drifts from where it landed.

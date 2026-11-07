@@ -26,14 +26,19 @@ namespace RE { class Actor; class NiAVObject; }
 // lifts and carries, the pelvis sinks while stepping, the torso leans the
 // way the body falls). Both blend in and out, and both end with the stagger.
 //
+// Where the hit landed shapes the pose: a torso hit bends him over, by damage,
+// and his free (left) hand may go to the wound; a head hit does less of both; a
+// leg hit sinks him as the knee gives; a struck arm drops, since a loosened arm
+// has no weight to droop with. While he steps, the free arm goes out for balance.
+//
 // Thread model: ROCK's NativeInteraction Update, after the shot impulses and
 // outside the world lock. A hand that holds him (movement lead) ends it.
 namespace redux::stumbles {
     class Runtime {
     public:
-        // One applied shot: travel direction (game axes), damage, struck limb
-        // name (null: body), the ragdoll's total mass (kg, 0: unknown).
-        void push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass) noexcept;
+        // One applied hit: travel direction (game axes), damage, struck limb
+        // name (null: body), the ragdoll's total mass (kg, 0: unknown), where it landed.
+        void push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,const RE::NiPoint3& point) noexcept;
         void update(const ni::Frame& frame,bool enabled) noexcept;
         // World retire, disconnect and off: every stagger ends at once.
         void clear() noexcept;
@@ -65,8 +70,17 @@ namespace redux::stumbles {
             std::uint32_t pushes{},steps{},settleSteps{};
             int lastSwing{-1};
             bool settled{},ending{};
+            // The body's answer to where it was hit (right, left for arrays).
+            float hunch{},hunchWanted{},buckle{};
+            std::array<float,2> armWeight{},armHold{};
+            std::array<bool,2> armDropped{};
+            std::array<RE::NiPoint3,2> handTargets{};   // model space, eased
+            int clutchArm{-1};
+            RE::NiAVObject* woundNode{};                // a bone node of that 3D
+            RE::NiPoint3 woundLocal{};                  // where the wrist goes, on that bone
         };
         Body* find(const void* actor,std::uint32_t form) noexcept;
+        void react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept;
         bool begin(Body& body,RE::Actor* actor) noexcept;
         void step(Body& body,const RE::NiPoint3& root,float heading,float delta) noexcept;
         void publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float delta) noexcept;

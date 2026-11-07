@@ -395,6 +395,6 @@ namespace redux::ragdoll_impacts {
                 d.distance,d.shot->damage,d.shot->ammo,d.loosened,limbCount,matched);
         }
         for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i)
-            _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass);
+            _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass,pushed[i].first->point);
     }
 }

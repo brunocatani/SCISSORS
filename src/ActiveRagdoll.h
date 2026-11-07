@@ -87,12 +87,18 @@ namespace redux::active_ragdoll {
     // right (0), left (1). The legs reach their ankle targets by two-bone IK
     // with the knees toward forward, the feet keep the skeleton's reference
     // (standing) orientation pitched by footPitch, the pelvis sinks by
-    // pelvisDrop and the torso tilts by lean (direction times radians).
+    // pelvisDrop and the torso tilts by lean (direction times radians). Above
+    // the legs, the spine bends forward by hunch (radians, over Spine2 and
+    // Chest) and each arm (right, left) reaches for its hand target by its
+    // armWeight, by two-bone IK with the elbow down; zero leaves the animation's.
     struct PosePlan {
         float weight{},pelvisDrop{};
         float leanX{},leanY{};
         std::array<RE::NiPoint3,2> ankles{};
         std::array<float,2> footPitch{};
+        float hunch{};
+        std::array<float,2> armWeight{};
+        std::array<RE::NiPoint3,2> hands{};
     };
     // Null ends it.
     bool pose(const void* actor,const PosePlan* plan) noexcept;
