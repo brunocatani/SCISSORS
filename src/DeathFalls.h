@@ -18,7 +18,15 @@ namespace RE { class Actor; class NiAVObject; }
 //   like stilts;
 // - a hand to the wound and the other braced toward the fall, as impulses paired
 //   against the torso, which act like his own muscles and add no outside force;
-// - a few fading spasms once he is down, paired the same way.
+// - once he is down, unless he died at once, he fights it: bouts of effort
+//   (curling up, kicking, trying to rise on his elbows, rolling, reaching
+//   out and dragging himself), each a set of muscle drives that pull a limb
+//   toward a target in his own frame, paired against what it hangs from,
+//   with rests between that grow as he weakens, and a few last twitches. How
+//   long and how hard follows death_voices' verdict: loud deaths (belly,
+//   pelvis, limbs, a lost limb) fight longest, quiet ones (neck, chest)
+//   briefly, a head shot or overkill not at all; fRagdollDeathSpasmChance
+//   decides whether a body fights at all.
 // A head shot drops him at once. A very heavy hit gets no support. A hand that
 // grabs him ends it, because he is then the player's to move.
 //
@@ -61,6 +69,11 @@ namespace redux::death_falls {
             RE::NiPoint3 forward{};             // his facing at death
             float ground{};                     // where his feet stood, Havok units
             float waited{},elapsed{},downAt{},fallSeconds{},support{},upright{},dyingSeconds{},spasm{},nextSpasm{},nextTrace{};
+            // The struggle: its strength (0 none), the bout under way and the rest before the next.
+            std::uint8_t voice{},action{};
+            float fights{},boutLeft{},boutLength{},rest{},phase{},side{};
+            std::size_t crawlHand{kParts};
+            bool pulling{};
         };
         Fall* find(std::uint32_t form) noexcept;
         Fall* claim(RE::ObjectRefHandle handle,std::uint32_t form) noexcept;

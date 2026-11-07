@@ -1,10 +1,14 @@
 #pragma once
+#include <cstdint>
 
-// Death lines that match the killing blow, for voice mods that sort their
+// How a death sounds and how hard the body fights it, judged from the blow
+// that killed: head or overkill is silent, neck and chest quiet, belly, pelvis
+// and limbs loud, and a lost arm or leg makes any other death loud. Death
+// falls read the verdict for the dying struggle; voice mods that sort their
 // death lines (AnotherOne Brutal Death through SCISSORS_Redux_BrutalDeath.esp,
-// built by tools/build_brutal_death_patch.py). The patch gates each line on
-// the speaker's SCISSORS_DeathVoice value: 0 leaves the mod's random choice,
-// 1 silent, 2 quiet, 3 loud.
+// built by tools/build_brutal_death_patch.py) get it through the patch's
+// SCISSORS_DeathVoice value: 0 leaves the mod's random choice, 1 silent,
+// 2 quiet, 3 loud.
 //
 // Redux wraps the engine's hit handling (140E526D0) at its one call: before
 // it, a living NPC gets the verdict of the blow about to land; after it, a
@@ -13,12 +17,18 @@
 // place, and only a killing blow is ever left on an actor.
 //
 // Thread model: the wrap runs on the thread that processes the hit, the same
-// context in which the engine writes Health. The topic-info sink only reads
-// and logs, on the thread that announces the line. Without the patch plugin
-// nothing is bound and the wrap passes straight through.
+// context in which the engine writes Health. Verdicts and maimed marks cross
+// threads through a locked table. The topic-info sink only reads and logs,
+// on the thread that announces the line. Without the patch plugin the value
+// is never written, but verdicts are still judged for death falls.
 namespace redux::death_voices {
+    enum class Voice : std::uint8_t {Undecided=0,Silent=1,Quiet=2,Loud=3};
     // Load time, after the trampoline: hooks the hit handling's call site.
     bool install();
-    // Game data ready: binds the patch's actor value and the line log.
+    // Game data ready: binds Health, the patch's actor value and the line log.
     void bind() noexcept;
+    // The verdict of an NPC who died in the last few seconds; Undecided if Redux did not see the blow.
+    Voice verdict(std::uint32_t form) noexcept;
+    // An NPC lost an arm or a leg (Redux's sever). Any thread.
+    void maimed(std::uint32_t form) noexcept;
 }

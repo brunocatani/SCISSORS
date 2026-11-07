@@ -1,5 +1,6 @@
 #include "NativeMeleeBridge.h"
 #include "BladePolicy.h"
+#include "DeathVoices.h"
 #include "PhysicalMeleePolicy.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -294,6 +295,7 @@ namespace redux::native_melee {
         if(damage)*damage={context.weapon,context.limb};
         if(!context.applied)(void)refuse(!context.built?"engine-built-no-hit":context.otherTarget?"engine-hit-other-target":"impact-not-applied");
         if(severs&&context.applied) {
+            if(!context.lethal)death_voices::maimed(strike.target->GetFormID());
             sever(strike.target,struck);
             spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={} lethal={}",strike.target->GetFormID(),struck,context.lethal);
         }else if(strike.sever&&struck!=0)spdlog::info("PHYSICAL_MELEE sever stopped by armor: target={:08X} limb={}",strike.target->GetFormID(),struck);

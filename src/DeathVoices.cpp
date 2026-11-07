@@ -10,21 +10,40 @@
 #include <Windows.h>
 #include <array>
 #include <cstring>
+#include <mutex>
 #include <spdlog/spdlog.h>
 
 namespace redux::death_voices {
     namespace {
         constexpr char kPatch[]="SCISSORS_Redux_BrutalDeath.esp";
         constexpr std::uint32_t kValueLocal=0x800; // SCISSORS_DeathVoice
-        enum class Voice : std::uint8_t {Undecided=0,Silent=1,Quiet=2,Loud=3};
         constexpr const char* kVoices[]{"undecided","silent","quiet","loud"};
         // A blow this far past what he had left ends him before he can make a
         // sound, wherever it lands: at least twice his remaining health and at
         // least his whole health bar.
         constexpr float kOverkillOfRemaining=2.0f;
 
-        const RE::ActorValueInfo* value{};
+        const RE::ActorValueInfo* value{};  // the patch's, null without it
         const RE::ActorValueInfo* health{};
+
+        // Verdicts of recent deaths and NPCs who lost a limb, by form ID: the
+        // hit thread and the dismemberment write, the Update thread reads.
+        // Entries age out; a death fall asks within a second or two.
+        struct Entry {std::uint32_t form{};Voice voice{};std::uint64_t tick{};};
+        constexpr std::uint64_t kVerdictMs=10000,kMaimedMs=600000;
+        std::mutex tableLock;
+        std::array<Entry,32> verdicts{};std::size_t nextVerdict{};
+        std::array<Entry,32> maimedList{};std::size_t nextMaimed{};
+        bool isMaimed(std::uint32_t form) noexcept {
+            const auto now=GetTickCount64();
+            std::scoped_lock lock(tableLock);
+            for(const auto& e:maimedList)if(e.form==form&&now-e.tick<=kMaimedMs)return true;
+            return false;
+        }
+        void record(std::uint32_t form,Voice voice) noexcept {
+            std::scoped_lock lock(tableLock);
+            verdicts[nextVerdict]={form,voice,GetTickCount64()};nextVerdict=(nextVerdict+1)%verdicts.size();
+        }
 
         // The engine's topic-info event (FO4VR 1.2.72 raw disassembly): the
         // sender at 14041FCB0 builds it on the stack from the speaker handle,
@@ -89,17 +108,31 @@ namespace redux::death_voices {
 
     void bind() noexcept {
         value=nullptr;
+        health=RE::ActorValue::GetSingleton()?RE::ActorValue::GetSingleton()->health:nullptr;
+        if(!health){spdlog::error("Death voices: no Health value; killing blows go unjudged");return;}
         auto* data=RE::TESDataHandler::GetSingleton();
         if(!data||!data->LookupModByName(kPatch)) {spdlog::info("Death voices: {} not loaded; death lines stay as the voice mod picks them",kPatch);return;}
         value=data->LookupForm<RE::ActorValueInfo>(kValueLocal,kPatch);
-        health=RE::ActorValue::GetSingleton()?RE::ActorValue::GetSingleton()->health:nullptr;
-        if(!value||!health){value=nullptr;spdlog::error("Death voices: {} has no SCISSORS_DeathVoice value; death lines stay as the voice mod picks them",kPatch);return;}
+        if(!value){spdlog::error("Death voices: {} has no SCISSORS_DeathVoice value; death lines stay as the voice mod picks them",kPatch);return;}
         static bool logging=false;
         if(!logging) {
             if(auto* source=lineSource()){source->RegisterSink(&lineLog);logging=true;}
             else spdlog::warn("Death voices: topic-info source preflight failed; the lines said go unlogged");
         }
         spdlog::info("Death voices: {} bound; killing blows choose silent, quiet or loud lines",kPatch);
+    }
+
+    Voice verdict(std::uint32_t form) noexcept {
+        const auto now=GetTickCount64();
+        std::scoped_lock lock(tableLock);
+        for(const auto& e:verdicts)if(e.form==form&&now-e.tick<=kVerdictMs)return e.voice;
+        return Voice::Undecided;
+    }
+
+    void maimed(std::uint32_t form) noexcept {
+        std::scoped_lock lock(tableLock);
+        for(auto& e:maimedList)if(e.form==form){e.tick=GetTickCount64();return;}
+        maimedList[nextMaimed]={form,Voice::Loud,GetTickCount64()};nextMaimed=(nextMaimed+1)%maimedList.size();
     }
 
     namespace {
@@ -112,24 +145,27 @@ namespace redux::death_voices {
         HitHandling hitHandling{};
         bool installed{};
 
-        struct Verdict {Voice voice{};const char* bone{};float damage{},remaining{},whole{};bool given{};};
+        struct Verdict {Voice voice{};const char* bone{};float damage{},remaining{},whole{};bool given{},maimed{};};
         // A living NPC about to take a blow carries what that blow would say if it kills.
         Verdict judge(RE::Actor* target,const RE::HitData* data) noexcept {
-            if(!value||!target||!data||target->IsDead(false)||data->healthDamage<=0.0f)return {};
+            if(!health||!target||!data||target->IsDead(false)||data->healthDamage<=0.0f)return {};
             Verdict v{};
             v.bone=part(*data);v.damage=data->healthDamage;
             v.remaining=target->GetActorValue(*health);v.whole=target->GetPermanentActorValue(*health);
             v.voice=decide(v.bone,v.damage,v.remaining,v.whole);v.given=true;
-            if(target->GetActorValue(*value)!=static_cast<float>(v.voice))target->SetBaseActorValue(*value,static_cast<float>(v.voice));
+            // A lost arm or leg screams, whatever finishes him (but a head shot or overkill).
+            if(v.voice==Voice::Quiet&&isMaimed(target->GetFormID())){v.voice=Voice::Loud;v.maimed=true;}
+            if(value&&target->GetActorValue(*value)!=static_cast<float>(v.voice))target->SetBaseActorValue(*value,static_cast<float>(v.voice));
             return v;
         }
         void settle(RE::Actor* target,const Verdict& v) noexcept {
             if(target->IsDead(false)) {
-                spdlog::info("Death voice: actor={:08X} bone={} damage={:.1f} health={:.1f}/{:.1f} -> {}",target->GetFormID(),v.bone,v.damage,v.remaining,v.whole,
-                    kVoices[static_cast<std::size_t>(v.voice)]);
+                record(target->GetFormID(),v.voice);
+                spdlog::info("Death voice: actor={:08X} bone={} damage={:.1f} health={:.1f}/{:.1f}{} -> {}",target->GetFormID(),v.bone,v.damage,v.remaining,v.whole,
+                    v.maimed?" maimed":"",kVoices[static_cast<std::size_t>(v.voice)]);
                 return;
             }
-            target->SetBaseActorValue(*value,0.0f); // survived: only a killing blow stays
+            if(value)target->SetBaseActorValue(*value,0.0f); // survived: only a killing blow stays
         }
         void hit(RE::Actor* target,RE::HitData* data,std::uintptr_t r8,std::uintptr_t r9) noexcept {
             const auto verdict=judge(target,data);

@@ -132,7 +132,7 @@ namespace scissors::configuration {
         NumberMetadata{Number::DeathClutchChance, Group::Developer, "fRagdollDeathClutchChance", 0.75f, 0.0f, 1.0f, 0.05f,
             "The chance that a dying NPC's hand goes to the wound. Applies to later deaths."},
         NumberMetadata{Number::DeathSpasmChance, Group::Developer, "fRagdollDeathSpasmChance", 0.75f, 0.0f, 1.0f, 0.05f,
-            "The chance that a dying NPC twitches once down. Applies to later deaths."},
+            "The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths."},
         NumberMetadata{Number::DeathThrow, Group::Developer, "fRagdollDeathThrow", 0.2f, 0.0f, 1.0f, 0.05f,
             "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths."},
     };

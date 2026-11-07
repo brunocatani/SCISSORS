@@ -1,4 +1,5 @@
 #include "DeathFalls.h"
+#include "DeathVoices.h"
 #include "Decals.h"
 #include <RE/Fallout.h>
 #include <spdlog/spdlog.h>
@@ -48,6 +49,18 @@ namespace redux::death_falls {
         // looked for this long into the fall, because it can arrive a few frames after the first.
         constexpr float kThrowSpeed=1.5f,kThrowSeconds=0.3f;
         constexpr float kWoundReach=0.45f,kTraceSeconds=0.1f;
+        // The struggle: how long each kind of death fights (s) and how hard (share of full effort).
+        constexpr float kLoudSecondsMin=6.0f,kLoudSecondsMax=14.0f,kQuietSecondsMin=3.0f,kQuietSecondsMax=7.0f,kLoudEffort=1.0f,kQuietEffort=0.65f;
+        // Bouts of effort and the rests between them (s); rests grow as his life runs out. Below this life only twitches are left.
+        constexpr float kBoutMin=0.7f,kBoutMax=1.8f,kRestMin=0.25f,kRestMax=0.9f,kTwitchLife=0.2f;
+        // Muscle drives: acceleration per metre off and per m/s, cap (m/s^2), at full effort.
+        constexpr float kLegKp=35.0f,kLegKd=7.0f,kLegCap=30.0f,kPedalKp=45.0f,kPedalCap=40.0f,kPedalPeriod=1.1f;
+        constexpr float kHeadKp=35.0f,kHeadKd=7.0f,kHeadCap=30.0f,kRiseKp=20.0f,kRiseKd=6.0f,kRiseCap=12.0f;
+        constexpr float kArmKp=60.0f,kArmKd=10.0f,kArmCap=50.0f,kCrawlPull=5.0f,kCrawlGrip=0.12f;
+        enum class Action : std::uint8_t {Curl,Pedal,Rise,Roll,Crawl,Count};
+        constexpr const char* kActions[]{"curl","pedal","rise","roll","crawl"};
+        // How often each bout is chosen: loud deaths writhe and kick, quiet ones fight for breath.
+        constexpr std::array<float,5> kLoudWeights{0.30f,0.25f,0.10f,0.20f,0.15f},kQuietWeights{0.25f,0.10f,0.35f,0.20f,0.10f};
         std::atomic<bool> tracing{};
 
         Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
@@ -55,6 +68,7 @@ namespace redux::death_falls {
         Vec mul(const Vec& a,float s){return {a.x*s,a.y*s,a.z*s};}
         float dot(const Vec& a,const Vec& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
         float length(const Vec& a){return std::sqrt(dot(a,a));}
+        Vec cross(const Vec& a,const Vec& b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
         Vec unit(const Vec& a,const Vec& fallback){const float l=length(a);return l>1.0e-4f&&std::isfinite(l)?mul(a,1.0f/l):fallback;}
         Vec toVec(const physics::Vector4& v){return {v.x,v.y,v.z};}
         float unpackHalf(std::int16_t packed) {
@@ -166,7 +180,7 @@ namespace redux::death_falls {
         // Logged after the world lock is released.
         struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
         std::array<Line,8> lines{};std::size_t lineCount=0;
-        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{};};
+        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{},limbs{};};
         std::array<Trace,8> traces{};std::size_t traceCount=0;
         const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
             if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
@@ -254,8 +268,12 @@ namespace redux::death_falls {
             // Evidence under telemetry: how the support holds him up.
             if(tracing.load(std::memory_order_relaxed)&&(fall.nextTrace-=delta)<=0.0f) {
                 fall.nextTrace=kTraceSeconds;
+                // The fastest hand or foot against the pelvis: how much he moves on his own.
+                float limbs=0.0f;
+                for(const std::size_t end:{std::size_t{HandR},std::size_t{HandL},std::size_t{FootR},std::size_t{FootL}})
+                    if(s[end].live)limbs=(std::max)(limbs,length(sub(s[end].velocity,s[Pelvis].velocity)));
                 if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
-                    std::hypot(whole.x,whole.y),dot(whole,hitLine)};
+                    std::hypot(whole.x,whole.y),dot(whole,hitLine),limbs};
             }
             // See DeathFalls.h: most of a thrown body's speed goes back, the same on every body.
             if(!fall.throwTaken&&fall.wound<kParts&&fall.elapsed<kThrowSeconds&&fall.damage<kOverwhelmDamage) {
@@ -334,11 +352,134 @@ namespace redux::death_falls {
                 if(low||t>=1.0f) {
                     fall.stage=Stage::Down;fall.downAt=fall.elapsed;
                     say(fall,low?"down":"support gone",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);
+                    // How he dies decides whether and how long he fights it (DeathFalls.h).
+                    using death_voices::Voice;
+                    auto voice=death_voices::verdict(fall.form);
+                    if(voice==Voice::Undecided) {
+                        voice=fall.damage>=kOverwhelmDamage||fall.wound==Head?Voice::Silent:
+                            fall.wound==Neck||fall.wound==Chest||fall.wound==Spine2?Voice::Quiet:Voice::Loud;
+                    }
+                    fall.voice=static_cast<std::uint8_t>(voice);
+                    const bool loud=voice==Voice::Loud;
+                    fall.fights=fall.spasm>0.0f&&(loud||voice==Voice::Quiet)?(loud?kLoudEffort:kQuietEffort):0.0f;
+                    if(fall.fights>0.0f) {
+                        fall.dyingSeconds=loud?between(fall.random,kLoudSecondsMin,kLoudSecondsMax):between(fall.random,kQuietSecondsMin,kQuietSecondsMax);
+                        fall.rest=between(fall.random,0.1f,0.5f);
+                        say(fall,loud?"fights death (loud)":"fights death (quiet)",fall.dyingSeconds,fall.fights,static_cast<float>(voice));
+                    }
                 }
             } else {
                 if(fade<=0.0f){say(fall,"still",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);fall={};continue;}
-                // Spasms: a limb kicks against what it hangs from, fading.
-                if(fall.spasm>0.0f&&(fall.nextSpasm-=delta)<=0.0f) {
+                const float life=fade;
+                if(fall.fights>0.0f&&life>kTwitchLife) {
+                    // His own frame: along the spine, his right, his belly, and toward his head along the ground.
+                    const Vec Z{0.0f,0.0f,1.0f};
+                    const Vec spine=unit(sub(s[Chest].at,s[Pelvis].at),Z);
+                    const Vec fallback=unit(cross(spine,Z),{1.0f,0.0f,0.0f});
+                    Vec across=fallback;
+                    if(s[UpperR].live&&s[UpperL].live)across=sub(s[UpperR].at,s[UpperL].at);
+                    else if(s[ThighR].live&&s[ThighL].live)across=sub(s[ThighR].at,s[ThighL].at);
+                    const Vec right=unit(sub(across,mul(spine,dot(across,spine))),fallback);
+                    const Vec front=cross(spine,right);
+                    const Vec ahead=unit({spine.x,spine.y,0.0f},fall.forward);
+                    const Vec& P=s[Pelvis].at;const Vec& C=s[Chest].at;
+                    const auto massOf=[&](std::size_t part){return part<kParts&&s[part].live?fall.bodies[part].mass:0.0f;};
+                    const auto chainOf=[&](std::size_t end){return massOf(end)+massOf(kParent[end])+0.5f*massOf(kParent[kParent[end]]);};
+                    // A muscle: pulls a part toward a target, damped against what it hangs from, paid by it.
+                    const auto drive=[&](std::size_t part,const Vec& target,std::size_t against,float carried,float kp,float kd,float cap,float strength) {
+                        if(part>=kParts||against>=kParts||!s[part].live||!s[against].live||!(strength>0.0f)||!(carried>0.0f))return;
+                        Vec accel=sub(mul(sub(target,s[part].at),kp),mul(sub(s[part].velocity,s[against].velocity),kd));
+                        if(const float size=length(accel);size>cap)accel=mul(accel,cap/size);
+                        paired(part,against,mul(accel,strength*carried*delta));
+                    };
+                    // A raised part's weight, carried by what it hangs from.
+                    const auto lift=[&](std::size_t part,std::size_t against,float strength) {
+                        if(part<kParts&&against<kParts&&s[part].live&&s[against].live)paired(part,against,{0.0f,0.0f,strength*fall.bodies[part].mass*kGravity*delta});
+                    };
+                    const auto liftArm=[&](std::size_t hand,float strength){for(std::size_t p=hand,i=0;i<3&&p<kParts;++i,p=kParent[p])lift(p,Chest,strength);};
+                    if(fall.boutLeft<=0.0f&&(fall.rest-=delta)<=0.0f) {
+                        const auto& weights=static_cast<death_voices::Voice>(fall.voice)==death_voices::Voice::Loud?kLoudWeights:kQuietWeights;
+                        float pick=between(fall.random,0.0f,1.0f);std::size_t chosen=0;
+                        for(;chosen+1<weights.size()&&pick>weights[chosen];++chosen)pick-=weights[chosen];
+                        fall.action=static_cast<std::uint8_t>(chosen);
+                        fall.boutLength=fall.boutLeft=between(fall.random,kBoutMin,kBoutMax);
+                        fall.side=between(fall.random,0.0f,1.0f)<0.5f?-1.0f:1.0f;
+                        fall.phase=0.0f;fall.pulling=false;
+                        fall.crawlHand=fall.grip==HandR?HandL:fall.grip==HandL?HandR:fall.side>0.0f?HandR:HandL;
+                        if(tracing.load(std::memory_order_relaxed))say(fall,kActions[chosen],fall.boutLength,life,fall.fights);
+                    }
+                    if(fall.boutLeft>0.0f) {
+                        fall.boutLeft-=delta;fall.phase+=delta;
+                        const float envelope=std::sin(3.14159265f*std::clamp(1.0f-fall.boutLeft/fall.boutLength,0.0f,1.0f));
+                        const float effort=fall.fights*std::sqrt(life)*envelope;
+                        struct Leg {std::size_t thigh,calf,foot;float sign;};
+                        constexpr std::array<Leg,2> legs{Leg{ThighR,CalfR,FootR,1.0f},Leg{ThighL,CalfL,FootL,-1.0f}};
+                        switch(static_cast<Action>(fall.action)) {
+                        case Action::Curl:
+                            // Knees drawn up to the belly, head down over it.
+                            for(const auto& leg:legs) {
+                                drive(leg.calf,add(P,add(mul(front,0.40f),add(mul(spine,0.05f),mul(right,0.12f*leg.sign)))),Pelvis,massOf(leg.calf)+massOf(leg.foot),kLegKp,kLegKd,kLegCap,effort);
+                                drive(leg.foot,add(P,add(mul(front,0.22f),add(mul(spine,-0.30f),mul(right,0.12f*leg.sign)))),Pelvis,massOf(leg.foot),kLegKp,kLegKd,kLegCap,effort*0.6f);
+                            }
+                            drive(Head,add(C,add(mul(spine,0.18f),mul(front,0.15f))),Chest,massOf(Head),kHeadKp,kHeadKd,kHeadCap,effort*0.5f);
+                            break;
+                        case Action::Pedal:
+                            // The legs kick out and draw back in turn.
+                            for(const auto& leg:legs) {
+                                const float bend=0.5f+0.5f*std::sin(6.2831853f/kPedalPeriod*fall.phase+(leg.sign>0.0f?0.0f:3.14159265f));
+                                const Vec out=add(P,add(mul(spine,-0.85f),add(mul(front,0.05f),mul(right,0.12f*leg.sign))));
+                                const Vec in=add(P,add(mul(front,0.35f),add(mul(spine,-0.30f),mul(right,0.12f*leg.sign))));
+                                drive(leg.foot,add(out,mul(sub(in,out),bend)),Pelvis,chainOf(leg.foot),kPedalKp,kLegKd,kPedalCap,effort);
+                            }
+                            break;
+                        case Action::Rise:
+                            // Chest and head up, the free hands propped under the shoulders.
+                            drive(Chest,add(P,add(mul(Z,0.35f),mul(ahead,0.22f))),Pelvis,massOf(Chest)+massOf(Spine2)+massOf(Neck)+massOf(Head),kRiseKp,kRiseKd,kRiseCap,effort*0.6f);
+                            drive(Head,add(C,add(mul(Z,0.22f),mul(ahead,0.10f))),Chest,massOf(Head),kHeadKp,kHeadKd,kHeadCap,effort);
+                            lift(Head,Chest,effort);
+                            for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
+                                if(hand==fall.grip)continue;
+                                const std::size_t upper=kParent[kParent[hand]];
+                                if(!s[upper].live)continue;
+                                drive(hand,add(s[upper].at,add(mul(Z,-0.35f),add(mul(right,0.10f*(rightSide(hand)?1.0f:-1.0f)),mul(ahead,0.05f)))),Chest,chainOf(hand),kArmKp,kArmKd,kArmCap,effort*0.8f);
+                            }
+                            break;
+                        case Action::Roll: {
+                            // The far knee and hand cross over, and his weight follows them onto his side.
+                            const auto& leg=fall.side>0.0f?legs[1]:legs[0];
+                            drive(leg.calf,add(P,add(mul(front,0.35f),add(mul(right,0.25f*fall.side),mul(Z,0.10f)))),Pelvis,massOf(leg.calf)+massOf(leg.foot),kLegKp,kLegKd,kLegCap,effort);
+                            lift(leg.calf,Pelvis,effort*0.5f);
+                            const std::size_t hand=fall.side>0.0f?HandL:HandR;
+                            if(hand!=fall.grip) {
+                                drive(hand,add(C,add(mul(right,0.30f*fall.side),add(mul(front,0.18f),mul(Z,0.05f)))),Chest,chainOf(hand),kArmKp,kArmKd,kArmCap,effort);
+                                liftArm(hand,effort);
+                            }
+                            break;
+                        }
+                        case Action::Crawl: {
+                            // One hand reaches out along the ground ahead of him, plants and drags him toward it.
+                            const std::size_t hand=fall.crawlHand;
+                            const std::size_t upper=hand<kParts?kParent[kParent[hand]]:kParts;
+                            if(hand==fall.grip||hand>=kParts||!s[hand].live||!s[upper].live)break;
+                            if(!fall.pulling) {
+                                Vec target=add(s[upper].at,add(mul(ahead,0.55f),mul(right,0.10f*(rightSide(hand)?1.0f:-1.0f))));
+                                target.z=fall.ground+0.08f;
+                                drive(hand,target,Chest,chainOf(hand),kArmKp,kArmKd,kArmCap,effort);
+                                liftArm(hand,effort*0.7f);
+                                if(length(sub(s[hand].at,target))<kCrawlGrip||fall.phase>0.5f*fall.boutLength)fall.pulling=true;
+                            } else {
+                                const Vec toward=unit({s[hand].at.x-C.x,s[hand].at.y-C.y,0.0f},ahead);
+                                paired(Chest,hand,mul(add(toward,{0.0f,0.0f,0.3f}),kCrawlPull*effort*(massOf(Chest)+massOf(Spine2)+massOf(Spine1))*delta));
+                            }
+                            break;
+                        }
+                        default:break;
+                        }
+                        if(fall.boutLeft<=0.0f)fall.rest=between(fall.random,kRestMin,kRestMax)/(std::max)(life,0.3f);
+                    }
+                }
+                // Spasms: a limb kicks against what it hangs from, fading; after a struggle, only his last twitches.
+                else if(fall.spasm>0.0f&&fall.fights>0.0f&&(fall.nextSpasm-=delta)<=0.0f) {
                     fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax)/(std::max)(fade,0.3f);
                     constexpr std::array<std::size_t,10> kLimbs{HandR,HandL,ForeR,ForeL,FootR,FootL,CalfR,CalfL,ThighR,ThighL};
                     const auto limb=kLimbs[nextRandom(fall.random)%kLimbs.size()];
@@ -351,7 +492,7 @@ namespace redux::death_falls {
         }
         }
         for(std::size_t i=0;i<traceCount;++i)
-            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass);
+            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg limbs={:.2f}m/s",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass,traces[i].limbs);
         for(std::size_t i=0;i<lineCount;++i)
             spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
     }
