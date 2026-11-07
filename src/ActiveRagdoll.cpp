@@ -1178,6 +1178,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::atomic<float> jointHavokToGame{};
         // Most a pivot may wander from where the engine put it, in Havok units (metres).
         constexpr float kMaxPivotMove=0.15f;
+        // The skin between the head mesh and the body mesh tears when the neck bone bends
+        // far from its animation (37 degrees against the chest showed a seam), so the neck
+        // gives way only this much: the head and the torso take the bend. Per owner: the
+        // neck's ragdoll bone plus one, 0 for none.
+        constexpr float kNeckGive=0.3f;
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> neckBones{};
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
         void restoreJoints(std::size_t owner) noexcept {
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
@@ -1274,6 +1280,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             watchBone[owner].store(0,std::memory_order_release);
             watchNow[owner].store(0,std::memory_order_relaxed);watchPeak[owner].store(0,std::memory_order_relaxed);
             ownerScales[owner].store(0.0f,std::memory_order_relaxed);
+            neckBones[owner].store(0,std::memory_order_relaxed);
         }
         using NodeFromBody=void(*)(void*,float*);
         NodeFromBody nodeFromBody{};
@@ -1617,6 +1624,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const auto data=read<std::uintptr_t>(entry+8);
                 const auto* bone=data?jointBoneName(skeleton,mapper,animation,read<std::uint32_t>(entry)):nullptr;
                 if(!bone)continue;
+                if(std::strcmp(bone,"Neck")==0)if(const auto neck=boneOfBody(skeleton,read<std::uint32_t>(entry));neck>=0)neckBones[owner].store(static_cast<std::uint32_t>(neck)+1,std::memory_order_relaxed);
                 const auto vtable=read<std::uintptr_t>(data)-base;
                 auto& slot=savedJoints[owner*kMaxRagdollBones+saved];
                 if(vtable==kRagdollJointVtable) {
@@ -1766,7 +1774,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     }
     void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept {
         if(owner>=Runtime::kActorCapacity||!count||count>kMaxRagdollBones||bone>=count||!(strength>0.0f))return;
-        strength=(std::min)(strength,1.0f);
+        strength=(std::min)(strength,neckBones[owner].load(std::memory_order_relaxed)==bone+1?kNeckGive:1.0f);
         const auto now=tick();auto& entry=loose[owner*kMaxRagdollBones+bone];
         if(looseWeight(entry.load(std::memory_order_relaxed),now)>=strength)return;
         entry.store(packLoose(strength,now),std::memory_order_relaxed);
