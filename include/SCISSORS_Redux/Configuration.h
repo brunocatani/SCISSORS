@@ -27,6 +27,19 @@ namespace scissors::configuration {
         PassiveNpcs = 13,
         ShotImpacts = 14,
         ShotStumbles = 15,
+        DeathFalls = 16,
+    };
+    enum class Number : std::uint32_t {
+        FaceWoundLift = 0,
+        FaceWoundSeam = 1,
+        ReactionStrength = 2,
+        StumbleForce = 3,
+        Flinch = 4,
+        Hunch = 5,
+        ClutchChance = 6,
+        DeathSupport = 7,
+        DeathClutchChance = 8,
+        DeathSpasmChance = 9,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -35,6 +48,17 @@ namespace scissors::configuration {
         Group group;
         const char* key;
         bool defaultValue;
+        const char* description;
+    };
+    // A number's file value is clamped to its range; a UI moves it by step.
+    struct NumberMetadata {
+        Number id;
+        Group group;
+        const char* key;
+        float defaultValue;
+        float minimum;
+        float maximum;
+        float step;
         const char* description;
     };
     inline constexpr std::array kSettings{
@@ -67,16 +91,48 @@ namespace scissors::configuration {
         Metadata{Setting::PassiveNpcs, Group::Developer, "bDebugPassiveNpcs", false,
             "Testing on NPCs: no NPC notices you, starts a fight or attacks, even when you hit them. Turns the game's AI detection and combat AI off (the console's tdetect and tcai) and stops any combat that still starts. They keep walking and doing their routines. Off turns detection and combat AI back on. Applies live."},
         Metadata{Setting::ShotImpacts, Group::Developer, "bActiveRagdollShotImpacts", true,
-            "With bActiveRagdoll: a shot that hits an NPC whose ragdoll is active pushes the limb it struck along the shot, as hard as the hit's damage; that limb and its neighbours give way and recover within half a second. Off leaves shots without a push. Applies live."},
+            "With bActiveRagdoll: a shot or blow that hits an NPC whose ragdoll is active pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off leaves hits without a push. Applies live."},
         Metadata{Setting::ShotStumbles, Group::Developer, "bActiveRagdollShotStumbles", true,
-            "With bActiveRagdollShotImpacts: a shot also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the shot, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Off keeps only the push of the struck limb. Applies live."},
+            "With bActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the hit, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off keeps only the push of the struck limb. Applies live."},
+        Metadata{Setting::DeathFalls, Group::Developer, "bActiveRagdollDeathFalls", true,
+            "With bActiveRagdollShotImpacts: a dying NPC fights the fall for about a second: his knees give way under him, a hand may go to the wound or reach out toward the fall, and he may twitch for a few seconds once down. Off leaves the game's own dead ragdoll alone. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
+
+    inline constexpr std::array kNumbers{
+        NumberMetadata{Number::FaceWoundLift, Group::Developer, "fFaceWoundLift", 0.1f, 0.0f, 4.0f, 0.05f,
+            "How far a face wound stands off the skin, in game units. A mark on the skin itself is drawn over by the face in angular holes; large values float visibly at the head's outline. Applies to new wounds."},
+        NumberMetadata{Number::FaceWoundSeam, Group::Developer, "fFaceWoundSeam", 8.0f, 0.0f, 20.0f, 0.5f,
+            "How close to the neck seam, in game units, a body wound must be to run onto the head; 0 keeps it off the head. Applies to new wounds."},
+        NumberMetadata{Number::ReactionStrength, Group::Developer, "fRagdollReactionStrength", 1.0f, 0.0f, 10.0f, 0.1f,
+            "Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live."},
+        NumberMetadata{Number::StumbleForce, Group::Developer, "fRagdollStumbleForce", 1.0f, 0.0f, 3.0f, 0.1f,
+            "How hard a hit pushes an NPC off his balance, as a share of what its damage gives. Applies live."},
+        NumberMetadata{Number::Flinch, Group::Developer, "fRagdollFlinch", 1.0f, 0.0f, 3.0f, 0.1f,
+            "How far the rest of the body gives way when one limb is hit; 0 leaves it to its animation. Feet never give way. Applies live."},
+        NumberMetadata{Number::Hunch, Group::Developer, "fRagdollHunch", 1.0f, 0.0f, 3.0f, 0.1f,
+            "How far a hit bends an NPC over, and how far a hit leg sinks him; 0 keeps him upright. Applies live."},
+        NumberMetadata{Number::ClutchChance, Group::Developer, "fRagdollClutchChance", 0.7f, 0.0f, 1.0f, 0.05f,
+            "The chance that a hit NPC's free hand goes to the wound. Applies live."},
+        NumberMetadata{Number::DeathSupport, Group::Developer, "fRagdollDeathSupport", 1.0f, 0.0f, 1.5f, 0.1f,
+            "How long and how hard a dying NPC's legs hold him up; 0 drops him at once. Applies to later deaths."},
+        NumberMetadata{Number::DeathClutchChance, Group::Developer, "fRagdollDeathClutchChance", 0.75f, 0.0f, 1.0f, 0.05f,
+            "The chance that a dying NPC's hand goes to the wound. Applies to later deaths."},
+        NumberMetadata{Number::DeathSpasmChance, Group::Developer, "fRagdollDeathSpasmChance", 0.75f, 0.0f, 1.0f, 0.05f,
+            "The chance that a dying NPC twitches once down. Applies to later deaths."},
+    };
 
     struct Snapshot {
         std::uint32_t size{sizeof(Snapshot)};
         std::uint32_t values{}; // Bit per Setting. Loaded snapshot; the game applies it next frame.
         std::uint64_t revision{};
+    };
+    // values[Number] for the first count numbers; revision as in Snapshot.
+    struct NumberSnapshot {
+        std::uint32_t size{sizeof(NumberSnapshot)};
+        std::uint32_t count{};
+        std::uint64_t revision{};
+        std::array<float, 32> values{};
     };
 
     struct Api {
@@ -91,11 +147,18 @@ namespace scissors::configuration {
         // Writes only the owning Redux INI and preserves unrelated entries; a
         // developer setting returned to its default removes that override.
         Status (*setValue)(Setting id, std::uint32_t enabled, char* error, std::uint32_t capacity) noexcept;
+        // As snapshot, for the numbers. The caller sets result->size.
+        Status (*numbers)(NumberSnapshot* result) noexcept;
+        // As setValue, for a number within its range; a number returned to its
+        // default in the developer file removes that override.
+        Status (*setNumber)(Number id, float value, char* error, std::uint32_t capacity) noexcept;
     };
 
     // Process-lifetime table for major 2 with minor >= minimumMinor and
     // tableSize >= sizeof(Api); null for anything else, never a fallback.
     using Query = const Api* (*)(std::uint32_t major, std::uint32_t minimumMinor, std::uint32_t tableSize) noexcept;
     static_assert(sizeof(Snapshot) == 16);
-    static_assert(sizeof(Api) == 32);
+    static_assert(sizeof(NumberSnapshot) == 144);
+    static_assert(sizeof(Api) == 48);
+    static_assert(kNumbers.size() <= std::tuple_size_v<decltype(NumberSnapshot::values)>);
 }

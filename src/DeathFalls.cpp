@@ -34,12 +34,12 @@ namespace redux::death_falls {
         constexpr float kDownHeight=0.38f;
         // A hand on its way: acceleration per metre off and per m/s, cap. Bodies share the arm's weight.
         constexpr float kReachKp=70.0f,kReachKd=11.0f,kReachCap=70.0f;
-        // The clutch: chance, and how long after he is down it and the spasms fade.
-        constexpr float kClutchChance=0.75f,kDyingSecondsMin=2.0f,kDyingSecondsMax=5.0f;
+        // How long after he is down the clutch and the spasms fade.
+        constexpr float kDyingSecondsMin=2.0f,kDyingSecondsMax=5.0f;
         // The free hand braces toward the fall once he leans this far (radians).
         constexpr float kBraceLean=0.45f,kBraceFull=0.9f;
         // Spasms: time between them and the speed they give a limb.
-        constexpr float kSpasmChance=0.75f,kSpasmGapMin=0.2f,kSpasmGapMax=0.7f,kSpasmSpeedMin=0.8f,kSpasmSpeedMax=2.2f;
+        constexpr float kSpasmGapMin=0.2f,kSpasmGapMax=0.7f,kSpasmSpeedMin=0.8f,kSpasmSpeedMax=2.2f;
         // The killing hit: impulse per point of damage for a 4 kg body, by the square root of its mass, as a live hit but less.
         constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
         // Hit this hard, no fight at all; a head shot gets almost none.
@@ -142,11 +142,12 @@ namespace redux::death_falls {
             if(!fall.confirmed||!root||!actor->IsDead(false)||!collect(api,fall,root))continue;
             fall.root=reinterpret_cast<std::uintptr_t>(root);
             const float heading=actor->data.angle.z;fall.forward={std::sin(heading),std::cos(heading),0.0f};
-            fall.fallSeconds=between(fall.random,kFallSecondsMin,kFallSecondsMax);
-            fall.support=between(fall.random,kSupportMin,kSupportMax);
-            fall.upright=between(fall.random,kUprightMin,kUprightMax);
+            const float hold=configuration().tuning(config::Number::DeathSupport);
+            fall.fallSeconds=between(fall.random,kFallSecondsMin,kFallSecondsMax)*hold;
+            fall.support=(std::min)(between(fall.random,kSupportMin,kSupportMax)*hold,1.0f);
+            fall.upright=(std::min)(between(fall.random,kUprightMin,kUprightMax)*hold,1.0f);
             fall.dyingSeconds=between(fall.random,kDyingSecondsMin,kDyingSecondsMax);
-            fall.spasm=between(fall.random,0.0f,1.0f)<kSpasmChance?1.0f:0.0f;
+            fall.spasm=between(fall.random,0.0f,1.0f)<configuration().tuning(config::Number::DeathSpasmChance)?1.0f:0.0f;
             fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax);
             fall.stage=Stage::Falling;
         }
@@ -210,7 +211,7 @@ namespace redux::death_falls {
                     fall.wound=nearest<kParts?nearest:Chest;
                     if(fall.wound==Head||fall.wound==Neck){fall.fallSeconds=kHeadFallSeconds;fall.support*=kHeadSupport;fall.upright*=kHeadSupport;}
                     if(fall.damage>=kOverwhelmDamage)fall.support=0.0f;
-                    if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<kClutchChance) {
+                    if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<configuration().tuning(config::Number::DeathClutchChance)) {
                         float nearestHand=1.0e6f;
                         for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
                             if(!s[hand].live||(arm(fall.wound)&&rightSide(fall.wound)==rightSide(hand)))continue;

@@ -362,7 +362,7 @@ namespace redux::decals {
             void* rendererData{};
             {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
-                const float lift=configuration().faceWoundLift();
+                const float lift=configuration().tuning(config::Number::FaceWoundLift);
                 const bool normals=(desc&kHasNormal)!=0&&lift>0.0f;
                 const std::uint32_t normalOffset=static_cast<std::uint32_t>((desc>>16)&0xF)*4;
                 const auto* positions=engine.lock(part);
@@ -572,7 +572,7 @@ namespace redux::decals {
             RE::NiPointer<RE::NiAVObject> head{static_cast<RE::NiAVObject*>(findHead(root,0))};
             if(!head)return;
             Cover cover{};cover.into=into;cover.side=side;cover.surface=position;
-            cover.seam=configuration().faceWoundSeam();
+            cover.seam=configuration().tuning(config::Number::FaceWoundSeam);
             if(!(placing&&placing->onSurface)) {
                 // The skin under the decal's centre: where its projection line
                 // first meets the actor's skin. A contact on a collision capsule

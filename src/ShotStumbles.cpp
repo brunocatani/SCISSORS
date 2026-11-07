@@ -70,8 +70,8 @@ namespace redux::stumbles {
         constexpr float kHunchPerDamage=0.012f,kMaxHunch=0.7f,kHunchHeadShare=0.35f,kHunchLegShare=0.3f,kHunchSeconds=0.7f,kHunchInSeconds=0.09f;
         // A hit leg gives: the pelvis sinks by damage, recovering (game units).
         constexpr float kBucklePerDamage=0.3f,kMaxBuckleGame=14.0f,kBuckleSeconds=0.6f;
-        // Arms. The free hand goes to a wound on this share of hits; a struck arm hangs a moment.
-        constexpr float kClutchChance=0.7f,kClutchSeconds=1.2f,kArmDropSeconds=0.9f,kArmInSeconds=0.1f,kArmOutSeconds=0.25f,kTargetSeconds=0.05f;
+        // Arms: how long a hand stays on the wound and a struck arm hangs, and how they ease.
+        constexpr float kClutchSeconds=1.2f,kArmDropSeconds=0.9f,kArmInSeconds=0.1f,kArmOutSeconds=0.25f,kTargetSeconds=0.05f;
         // The wrist stops this far off the wound, which lies at most this far off the bone (game units).
         constexpr float kWristOffGame=9.0f,kMaxWoundLeverGame=12.0f;
         // Model space (scale 1, +x right, +y forward, +z up): a hanging hand, and the free
@@ -198,8 +198,9 @@ namespace redux::stumbles {
         const bool head=name.starts_with("Head"sv)||name.starts_with("Neck"sv);
         const bool leg=name.starts_with("LLeg_"sv)||name.starts_with("RLeg_"sv);
         const float bend=rightArm||leftArm?0.0f:head?kHunchHeadShare:leg?kHunchLegShare:1.0f;
-        body.hunchWanted=(std::min)(kMaxHunch,body.hunchWanted+damage*kHunchPerDamage*bend);
-        if(leg)body.buckle=(std::min)(kMaxBuckleGame,body.buckle+damage*kBucklePerDamage);
+        const float give=configuration().tuning(config::Number::Hunch);
+        body.hunchWanted=(std::min)(kMaxHunch,body.hunchWanted+damage*kHunchPerDamage*bend*give);
+        if(leg)body.buckle=(std::min)(kMaxBuckleGame,body.buckle+damage*kBucklePerDamage*give);
         if(rightArm||leftArm) {
             const auto arm=rightArm?kRight:kLeft;
             body.armDropped[arm]=true;body.armHold[arm]=kArmDropSeconds;
@@ -208,7 +209,7 @@ namespace redux::stumbles {
         // The free hand: a wound on that arm, or low on the leg, is out of its reach.
         if(leftArm||body.clutchArm>=0||name.ends_with("_Calf"sv)||name.ends_with("_Foot"sv)||name.empty())return;
         const auto roll=((body.form*2654435761u)>>8)^(body.pushes*2246822519u);
-        if(static_cast<float>(roll%100u)>=kClutchChance*100.0f)return;
+        if(static_cast<float>(roll%100u)>=configuration().tuning(config::Number::ClutchChance)*100.0f)return;
         auto* root=actor->Get3D();
         auto* node=boneNamed(root,name);
         if(!node)return;
@@ -225,7 +226,7 @@ namespace redux::stumbles {
         if(!actor||!(length(along)>0.5f)||!(damage>0.0f))return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
-        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre;
+        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*configuration().tuning(config::Number::StumbleForce);
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
             if(added<kMinPushGame||active_ragdoll::seated(actor)||movement::leads(actor->GetFormID()))return;

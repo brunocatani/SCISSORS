@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <future>
 #include <thread>
@@ -34,6 +35,11 @@ int main(int argc,char** argv) {
     missing.size=0;assert(api->snapshot(&missing)==config::Status::InvalidArgument);
     assert(api->setValue(config::Setting::Collision,2,nullptr,0)==config::Status::InvalidArgument);
     assert(api->setValue(static_cast<config::Setting>(config::kSettings.size()),1,nullptr,0)==config::Status::InvalidArgument);
+    config::NumberSnapshot noNumbers;assert(api->numbers(&noNumbers)==config::Status::NotReady);
+    assert(api->numbers(nullptr)==config::Status::InvalidArgument);
+    assert(api->setNumber(static_cast<config::Number>(config::kNumbers.size()),1.0f,nullptr,0)==config::Status::InvalidArgument);
+    assert(api->setNumber(config::Number::Hunch,config::kNumbers[static_cast<std::size_t>(config::Number::Hunch)].maximum+1.0f,nullptr,0)==config::Status::InvalidArgument);
+    for(std::size_t i=0;i<config::kNumbers.size();++i)assert(static_cast<std::size_t>(config::kNumbers[i].id)==i);
 
     // Fixtures stay with the test build, never in the system temporary directory.
     const auto root=fs::current_path();
@@ -103,7 +109,34 @@ int main(int argc,char** argv) {
             assert(own.find(key+(setting.defaultValue?"true":"false"))!=std::string::npos);
             assert(other.find(key)==std::string::npos);
         }
+        for(const auto& setting:config::kNumbers) {
+            const std::string key=std::string(setting.key)+" = ";
+            assert((setting.group==config::Group::Consumer?c:d).find(key)!=std::string::npos);
+            assert((setting.group==config::Group::Consumer?d:c).find(key)==std::string::npos);
+        }
         write(consumer,c);write(developer,d);assert(owner.reload()&&snapshot(owner).values==(1|kDefaultsOn));
+        // The example files state each number's default.
+        config::NumberSnapshot numbers;
+        assert(owner.numbers(&numbers)==config::Status::Ok&&numbers.count==config::kNumbers.size());
+        for(const auto& setting:config::kNumbers)assert(std::fabs(numbers.values[static_cast<std::size_t>(setting.id)]-setting.defaultValue)<1.0e-4f);
+    }
+    {
+        // A number lives in its file like a switch: written in place, clamped when read,
+        // a malformed one keeps the last valid values, and its default removes the override.
+        fs::remove(developer);
+        redux::Configuration owner;assert(owner.initialize(directory,false));std::string error;
+        const auto revision=snapshot(owner).revision;
+        assert(owner.setNumber(config::Number::Hunch,2.0f,error)==config::Status::Ok);
+        assert(owner.tuning(config::Number::Hunch)==2.0f&&snapshot(owner).revision==revision+1);
+        assert(read(developer)=="fRagdollHunch = 2.000\n");
+        write(developer,"; kept\nfRagdollHunch = 99\nunknown=keep\n");
+        assert(owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
+        write(developer,"fRagdollHunch = broken\n");assert(!owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
+        write(developer,"; kept\nfRagdollHunch = 2.5\nunknown=keep\n");assert(owner.reload());
+        assert(owner.setNumber(config::Number::Hunch,1.0f,error)==config::Status::Ok);
+        assert(read(developer)=="; kept\nunknown=keep\n");
+        assert(owner.setNumber(config::Number::Hunch,-1.0f,error)==config::Status::InvalidArgument);
+        fs::remove(developer);assert(owner.reload()&&owner.tuning(config::Number::Hunch)==1.0f);
     }
     {
         redux::Configuration owner;assert(owner.initialize(directory,true));

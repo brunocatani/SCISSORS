@@ -77,16 +77,15 @@ namespace redux {
             });
             return bits;
         }
-        // A number key outside the switch table (developer tuning), clamped to
-        // its range; the default when absent.
-        float number(const Document& document,std::string_view key,float fallback,float low,float high) {
-            float result=fallback;
+        // A number key, clamped to its range; the default when absent.
+        float number(const Document& document,const config::NumberMetadata& setting) {
+            float result=setting.defaultValue;
             lines(document.text,[&](std::size_t,std::string_view line) {
-                const auto item=entry(line);if(!item||!equal(item->key,key))return;
+                const auto item=entry(line);if(!item||!equal(item->key,setting.key))return;
                 float value{};const auto end=item->value.data()+item->value.size();
                 const auto parsed=std::from_chars(item->value.data(),end,value);
-                if(parsed.ec!=std::errc{}||parsed.ptr!=end||!std::isfinite(value))throw std::runtime_error(std::string("Invalid number: ")+std::string(key));
-                result=std::clamp(value,low,high);
+                if(parsed.ec!=std::errc{}||parsed.ptr!=end||!std::isfinite(value))throw std::runtime_error(std::string("Invalid number: ")+setting.key);
+                result=std::clamp(value,setting.minimum,setting.maximum);
             });
             return result;
         }
@@ -105,25 +104,34 @@ namespace redux {
         bool hasKeys(const std::string& text) {
             bool result=false;lines(text,[&](std::size_t,std::string_view line){result|=entry(line).has_value();});return result;
         }
-        std::string edit(const std::string& text,const config::Metadata& setting,bool value) {
+        std::string edit(const std::string& text,std::string_view key,bool remove,std::string_view value) {
             std::string result;bool found=false;
             if(text.starts_with("\xef\xbb\xbf"))result="\xef\xbb\xbf";
-            const bool remove=setting.group==config::Group::Developer&&value==setting.defaultValue;
             lines(text,[&](std::size_t,std::string_view line) {
                 const auto item=entry(line);
-                if(!item||!equal(item->key,setting.key)){result+=line;return;}
+                if(!item||!equal(item->key,key)){result+=line;return;}
                 // Update every occurrence: moving section labels never revives
                 // a stale duplicate. Remove only this key when resetting it.
                 found=true;if(remove)return;
-                result+=line.substr(0,item->valueOffset);result+=value?"true":"false";
+                result+=line.substr(0,item->valueOffset);result+=value;
                 result+=line.substr(item->valueOffset+item->valueLength);
             });
             if(!found&&!remove) {
                 const auto newline=text.find("\r\n")!=text.npos?"\r\n":"\n";
                 if(!result.empty()&&result.back()!='\n')result+=newline;
-                result+=setting.key;result+=" = ";result+=value?"true":"false";result+=newline;
+                result+=key;result+=" = ";result+=value;result+=newline;
             }
             return result;
+        }
+        // Validated before persistence: a malformed unrelated setting must not turn a
+        // rejected UI edit into a partially successful write. A developer file with no keys left goes away.
+        void store(const std::filesystem::path& file,const std::filesystem::path& otherFile,config::Group group,const Document& current,const std::string& updated) {
+            (void)parse(Document{true,updated},group);
+            const auto other=group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer;
+            (void)parse(read(otherFile),other);
+            if(group==config::Group::Developer&&!hasKeys(updated)) {
+                if(current.exists)std::filesystem::remove(file);
+            }else if(updated!=current.text||!current.exists)write(file,updated);
         }
     }
 
@@ -188,9 +196,11 @@ namespace redux {
         }
     };
     Settings Settings::fromBits(std::uint32_t bits) noexcept {
-        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32),bool(bits&64),bool(bits&128),bool(bits&256),bool(bits&512),bool(bits&1024),bool(bits&2048),bool(bits&4096),bool(bits&8192),bool(bits&16384),bool(bits&32768)};
+        return {bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32),bool(bits&64),bool(bits&128),bool(bits&256),bool(bits&512),bool(bits&1024),bool(bits&2048),bool(bits&4096),bool(bits&8192),bool(bits&16384),bool(bits&32768),bool(bits&65536)};
     }
-    Configuration::Configuration()=default;
+    Configuration::Configuration() {
+        for(const auto& setting:config::kNumbers)_numbers[static_cast<std::size_t>(setting.id)].store(setting.defaultValue,std::memory_order_relaxed);
+    }
     Configuration::~Configuration()=default;
     std::filesystem::path Configuration::path(config::Group group) const {
         return _directory/(group==config::Group::Consumer?L"SCISSORS_Redux.ini":L"SCISSORS_Redux_Developer.ini");
@@ -214,12 +224,16 @@ namespace redux {
         }catch(const std::exception& error){spdlog::error("Redux configuration initialization failed: {}",error.what());return false;}
     }
     bool Configuration::loadLocked() {
-        const auto developer=read(path(config::Group::Developer));
-        const auto bits=parse(read(path(config::Group::Consumer)),config::Group::Consumer)|parse(developer,config::Group::Developer);
-        _faceWoundLift.store(number(developer,"fFaceWoundLift",kDefaultFaceWoundLift,0.0f,4.0f),std::memory_order_relaxed);
-        _faceWoundSeam.store(number(developer,"fFaceWoundSeam",kDefaultFaceWoundSeam,0.0f,20.0f),std::memory_order_relaxed);
+        const auto consumer=read(path(config::Group::Consumer)),developer=read(path(config::Group::Developer));
+        const auto bits=parse(consumer,config::Group::Consumer)|parse(developer,config::Group::Developer);
+        // Read all first: a malformed number keeps every last valid value.
+        std::array<float,config::kNumbers.size()> loaded{};
+        for(const auto& setting:config::kNumbers)loaded[static_cast<std::size_t>(setting.id)]=number(setting.group==config::Group::Consumer?consumer:developer,setting);
+        bool numbersChanged=false;
+        for(std::size_t i=0;i<loaded.size();++i)numbersChanged|=_numbers[i].exchange(loaded[i],std::memory_order_relaxed)!=loaded[i];
         const auto old=_published.load(std::memory_order_relaxed);
-        if(old&&static_cast<std::uint32_t>(old)==bits)return true;
+        if(old&&static_cast<std::uint32_t>(old)==bits&&!numbersChanged)return true;
+        if(old&&numbersChanged)for(const auto& setting:config::kNumbers)spdlog::info("Redux tuning: {} = {:.2f}",setting.key,loaded[static_cast<std::size_t>(setting.id)]);
         auto revision=static_cast<std::uint32_t>(old>>32)+1;if(!revision)revision=1;
         _published.store((std::uint64_t{revision}<<32)|bits,std::memory_order_release);return true;
     }
@@ -249,15 +263,33 @@ namespace redux {
         try {
             const auto& setting=config::kSettings[static_cast<std::uint32_t>(id)];
             const auto file=path(setting.group);const auto current=read(file);
-            const auto updated=edit(current.text,setting,value!=0);
-            // Validate before persistence; a malformed unrelated setting must
-            // not turn a rejected UI edit into a partially successful write.
-            (void)parse(Document{true,updated},setting.group);
-            const auto other=setting.group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer;
-            (void)parse(read(path(other)),other);
-            if(setting.group==config::Group::Developer&&!hasKeys(updated)) {
-                if(current.exists)std::filesystem::remove(file);
-            }else if(updated!=current.text||!current.exists)write(file,updated);
+            const auto updated=edit(current.text,setting.key,setting.group==config::Group::Developer&&(value!=0)==setting.defaultValue,value?"true":"false");
+            store(file,path(setting.group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer),setting.group,current,updated);
+            loadLocked();return config::Status::Ok;
+        }catch(const std::exception& exception){error=exception.what();return config::Status::IoError;}
+    }
+    config::Status Configuration::numbers(config::NumberSnapshot* result) const noexcept {
+        if(!result||result->size<sizeof(*result))return config::Status::InvalidArgument;
+        const auto state=_published.load(std::memory_order_acquire);
+        if(!state)return config::Status::NotReady;
+        result->count=static_cast<std::uint32_t>(_numbers.size());result->revision=state>>32;
+        for(std::size_t i=0;i<_numbers.size();++i)result->values[i]=_numbers[i].load(std::memory_order_relaxed);
+        return config::Status::Ok;
+    }
+    config::Status Configuration::setNumber(config::Number id,float value,std::string& error) {
+        if(static_cast<std::uint32_t>(id)>=config::kNumbers.size()||!std::isfinite(value))return config::Status::InvalidArgument;
+        const auto& setting=config::kNumbers[static_cast<std::uint32_t>(id)];
+        if(value<setting.minimum||value>setting.maximum)return config::Status::InvalidArgument;
+        std::scoped_lock lock(_mutex);
+        if(!_published.load(std::memory_order_acquire))return config::Status::NotReady;
+        try {
+            const auto file=path(setting.group);const auto current=read(file);
+            std::array<char,32> text{};
+            const auto written=std::to_chars(text.data(),text.data()+text.size(),value,std::chars_format::fixed,3);
+            if(written.ec!=std::errc{})return config::Status::InvalidArgument;
+            const auto updated=edit(current.text,setting.key,setting.group==config::Group::Developer&&std::fabs(value-setting.defaultValue)<1.0e-4f,std::string_view(text.data(),static_cast<std::size_t>(written.ptr-text.data())));
+            (void)number(Document{true,updated},setting);
+            store(file,path(setting.group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer),setting.group,current,updated);
             loadLocked();return config::Status::Ok;
         }catch(const std::exception& exception){error=exception.what();return config::Status::IoError;}
     }
@@ -271,16 +303,22 @@ namespace redux {
 }
 namespace {
     using ConfigStatus=scissors::configuration::Status;
-    ConfigStatus setConfiguration(scissors::configuration::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
+    template<class Set> ConfigStatus withMessage(char* error,std::uint32_t capacity,Set&& set) noexcept {
         if(error&&capacity)error[0]='\0';
         try {
-            std::string message;const auto status=redux::configuration().setValue(id,value,message);
+            std::string message;const auto status=set(message);
             if(error&&capacity) {
                 const auto count=(std::min)(message.size(),std::size_t{capacity-1});
                 std::copy_n(message.data(),count,error);error[count]='\0';
             }
             return status;
         }catch(...){return ConfigStatus::InternalError;}
+    }
+    ConfigStatus setConfiguration(scissors::configuration::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
+        return withMessage(error,capacity,[&](std::string& message){return redux::configuration().setValue(id,value,message);});
+    }
+    ConfigStatus setConfigurationNumber(scissors::configuration::Number id,float value,char* error,std::uint32_t capacity) noexcept {
+        return withMessage(error,capacity,[&](std::string& message){return redux::configuration().setNumber(id,value,message);});
     }
 }
 extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_Redux_GetConfiguration(
@@ -293,6 +331,7 @@ extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_Re
         return nullptr;
     }
     static const config::Api table{sizeof(config::Api),config::kMajor,config::kMinor,0,
-        [](config::Snapshot* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration};
+        [](config::Snapshot* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration,
+        [](config::NumberSnapshot* result) noexcept {return redux::configuration().numbers(result);},&setConfigurationNumber};
     return &table;
 }

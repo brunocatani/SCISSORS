@@ -163,7 +163,7 @@ namespace redux::ragdoll_impacts {
                     for(std::size_t i=0;i<limbCount;++i)foot|=limbs[i].bone==static_cast<std::int32_t>(b)&&isFoot(limbs[i].name);
                     if(foot)continue;
                 }
-                float value=strength*(near?kShares[ring[b]]:kFlinchShare);
+                float value=strength*(near?kShares[ring[b]]:kFlinchShare*configuration().tuning(config::Number::Flinch));
                 if(skeleton.parents[b]<0)value=(std::min)(value,kRootLoose);
                 active_ragdoll::loosen(skeleton.owner,skeleton.count,b,value,ring[b]<=1?kStruckRecoverMs:kFlinchRecoverMs);
             }
@@ -189,7 +189,8 @@ namespace redux::ragdoll_impacts {
             Runtime::Shot shot{target,target->GetFormID(),data.ammo?data.ammo->GetFormID():0u,reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
             const auto& impact=data.impactData;
             shot.point={impact.location.x,impact.location.y,impact.location.z};
-            shot.damage=damage;
+            shot.damage=damage*configuration().tuning(config::Number::ReactionStrength);
+            if(!(shot.damage>0.0f))return;
             shot.handle=target->GetHandle();
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);
             if(!unit({impact.velocity.x,impact.velocity.y,impact.velocity.z},shot.direction)) {
@@ -243,7 +244,8 @@ namespace redux::ragdoll_impacts {
         _stumbles.update(frame,stumbling.load(std::memory_order_acquire)&&enabled.load(std::memory_order_acquire));
         std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
         const auto died=active_ragdoll::takeDeaths(deaths);
-        for(std::size_t i=0;i<died&&enabled.load(std::memory_order_acquire);++i)_falls.died(deaths[i].handle,deaths[i].form);
+        const bool falling=enabled.load(std::memory_order_acquire)&&api.settings.deathFalls;
+        for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||
@@ -256,7 +258,7 @@ namespace redux::ragdoll_impacts {
             for(std::size_t j=i;j<count;++j)if(!done[j]&&batch[j].actor==batch[i].actor&&batch[j].form==batch[i].form){done[j]=true;shots[mine++]=&batch[j];}
             process(api,shots.data(),mine);
         }
-        if(enabled.load(std::memory_order_acquire))_falls.update(api,frame);else _falls.clear();
+        if(falling)_falls.update(api,frame);else _falls.clear();
         if((_report-=delta)>0)return;
         _report=kReportSeconds;
         const auto in=received.exchange(0,std::memory_order_relaxed),full=overflow.exchange(0,std::memory_order_relaxed);

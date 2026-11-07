@@ -9,7 +9,7 @@
 namespace redux {
     namespace config = scissors::configuration;
     struct Settings {
-        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{};
+        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // All file access belongs to startup, explicit configuration calls and the
@@ -22,13 +22,10 @@ namespace redux {
         bool reload();
         config::Status snapshot(config::Snapshot* result) const noexcept;
         config::Status setValue(config::Setting id, std::uint32_t value, std::string& error);
-        // Developer INI face-wound tuning, set by hand; read without locking on
-        // any thread. fFaceWoundLift: how far face-wound copies stand off the
-        // skin (game units). fFaceWoundSeam: how far from a body wound (game
-        // units) the head mesh takes it on.
-        float faceWoundLift() const noexcept {return _faceWoundLift.load(std::memory_order_relaxed);}
-        float faceWoundSeam() const noexcept {return _faceWoundSeam.load(std::memory_order_relaxed);}
-        static constexpr float kDefaultFaceWoundLift = 0.1f, kDefaultFaceWoundSeam = 8.0f;
+        config::Status numbers(config::NumberSnapshot* result) const noexcept;
+        config::Status setNumber(config::Number id, float value, std::string& error);
+        // A number's loaded value, on any thread without locking.
+        float tuning(config::Number id) const noexcept {return _numbers[static_cast<std::size_t>(id)].load(std::memory_order_relaxed);}
     private:
         class Watcher;
         bool loadLocked();
@@ -37,7 +34,7 @@ namespace redux {
         std::filesystem::path _directory;
         std::string _loadError; // Guarded by _mutex; suppress repeated failed reads.
         std::atomic<std::uint64_t> _published{}; // revision in high 32 bits
-        std::atomic<float> _faceWoundLift{kDefaultFaceWoundLift}, _faceWoundSeam{kDefaultFaceWoundSeam};
+        std::array<std::atomic<float>, config::kNumbers.size()> _numbers{};
         std::unique_ptr<Watcher> _watcher; // destroyed/joined before other state
     };
     Configuration& configuration();
