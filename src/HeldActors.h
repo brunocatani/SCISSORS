@@ -14,10 +14,11 @@ namespace redux::held_actors {
      * active ragdoll, on FO4's own systems:
      * - led by the hand: his movement controller's planner direct control
      *   (the engine's replacement for path following, unused by vanilla)
-     *   walks him to keep the held limb where it was relative to his body,
-     *   PLANCK's keep-offset, through a hand lead (movement::lead), which
-     *   takes him over from a shot stumble; released, his own AI movement
-     *   resumes;
+     *   walks him to keep the place the hand wants the held limb where it
+     *   was relative to his root, PLANCK's keep-offset, through a hand lead
+     *   (movement::lead), which takes him over from a shot stumble. He keeps
+     *   facing the player and steps whichever way that takes. A held foot or
+     *   a seated actor is not led; released, his own AI movement resumes;
      * - aggression: holding him makes him complain (the vanilla
      *   bumped-into lines), then sound an assault alarm;
      * - knockdown: letting go with a fast hand, or dragging his foot far
@@ -41,7 +42,8 @@ namespace redux::held_actors {
             std::uint32_t form{};
             std::uint32_t hands{};          // bit 0 right, bit 1 left
             std::uint32_t body{};           // the held limb that steers him
-            RE::NiPoint3 rest{};            // its offset in his frame when grabbed (right, forward)
+            RE::NiPoint3 wanted{};          // where the hand wants that limb this update (world)
+            RE::NiPoint3 rest{};            // that point's horizontal offset from his root when grabbed (world)
             float grabbedSeconds{};         // PLANCK's accumulated grab time
             float sinceTouched{};
             float sinceLine{};
@@ -50,12 +52,14 @@ namespace redux::held_actors {
             Mood mood{Mood::Normal};
             bool steering{};
             bool restValid{};
+            bool wantedValid{};
+            bool footHeld{};
             bool dialogue{};
             bool steerRefused{};            // logged once per hold
         };
-        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{};float gripDistance{};};
+        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{};RE::NiPoint3 gripOffset{};float gripDistance{};};
         Held* find(std::uint32_t form) noexcept;
-        void steer(Services& api,Held& held,RE::Actor* actor) noexcept;
+        void steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player) noexcept;
         void release(Held& held,RE::Actor* actor) noexcept;
         void knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept;
         void releaseHand(Services& api,const rock::api::grab::HandInteractionState& state) noexcept;

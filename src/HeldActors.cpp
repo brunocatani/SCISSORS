@@ -83,9 +83,6 @@ namespace redux::held_actors {
             auto* object=form?RE::TESForm::GetFormByID(form):nullptr;auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&!actor->IsDisabled()&&!actor->IsDead(false)&&actor->Get3D()?actor:nullptr;
         }
-        // Heading (radians, FO4: forward = (sin h, cos h)) and local axes.
-        RE::NiPoint3 forwardOf(float heading){return {std::sin(heading),std::cos(heading),0.0f};}
-        RE::NiPoint3 rightOf(float heading){return {std::cos(heading),-std::sin(heading),0.0f};}
     }
 
     bool install() {
@@ -105,27 +102,28 @@ namespace redux::held_actors {
         for(auto& held:_held)if(held.form==form)return &held;
         return nullptr;
     }
-    void Runtime::steer(Services& api,Held& held,RE::Actor* actor) noexcept {
-        RE::NiPoint3 limb{};
-        if(!actor||!held.hands||!bodyPosition(api,held.body,limb)) {
-            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: body {} unreadable",held.form,held.body);}
+    void Runtime::steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player) noexcept {
+        if(!actor||!held.hands||!held.wantedValid) {
+            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: no hand position for body {}",held.form,held.body);}
             release(held,actor);return;
         }
-        const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
-        const RE::NiPoint3 offset{limb.x-root.x,limb.y-root.y,0.0f};
-        // The limb's place relative to his body when grabbed is where he
-        // keeps it; a save's release and retake keeps the same rest.
-        if(!held.steering&&!held.restValid) {
-            const auto forward=forwardOf(heading),right=rightOf(heading);
-            held.rest={offset.x*right.x+offset.y*right.y,offset.x*forward.x+offset.y*forward.y,0.0f};held.restValid=true;
-        }
-        const auto forward=forwardOf(heading),right=rightOf(heading);
-        const RE::NiPoint3 rest{right.x*held.rest.x+forward.x*held.rest.y,right.y*held.rest.x+forward.y*held.rest.y,0.0f};
-        const RE::NiPoint3 error{offset.x-rest.x,offset.y-rest.y,0.0f};
+        // PLANCK: a held foot stays planted so it can be pulled out from under
+        // him, and a seated actor stays in his furniture.
+        if(held.footHeld||active_ragdoll::seated(actor)){release(held,actor);return;}
+        const auto root=actor->GetPosition();
+        // The hand's wanted place, not the limb's: a live limb gives little
+        // under ROCK's capped hold, so it would hardly report a pull at all.
+        // The rest stays in the world because he turns while led, and a rest
+        // turning with him would throw the limb around and walk him for it.
+        const RE::NiPoint3 offset{held.wanted.x-root.x,held.wanted.y-root.y,0.0f};
+        if(!held.steering&&!held.restValid){held.rest=offset;held.restValid=true;}
+        const RE::NiPoint3 error{offset.x-held.rest.x,offset.y-held.rest.y,0.0f};
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
-        // He faces the way he walks.
-        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):heading,speed,nullptr)) {
+        // He keeps facing whoever holds him and steps whichever way the hand
+        // takes him: turning his back to walk would wring his neck in the hand.
+        const float face=std::atan2(player.x-root.x,player.y-root.y);
+        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):actor->data.angle.z,speed,&face)) {
             if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: the movement lead refused him",held.form);}
             release(held,actor);return;
         }
@@ -171,7 +169,7 @@ namespace redux::held_actors {
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _footCooldown=(std::max)(0.0f,_footCooldown-delta);
-        for(auto& held:_held)held.hands=0;
+        for(auto& held:_held){held.hands=0;held.wantedValid=false;}
 
         // Hand motion relative to the player body: PLANCK's room-space speed.
         std::array<grab::HandInteractionState,2> states{};
@@ -203,9 +201,14 @@ namespace redux::held_actors {
                     // How far the hand has drawn away from the limb since it took hold.
                     RE::NiPoint3 limb{};float pull=0.0f;
                     if(motion.valid&&bodyPosition(api,state.primaryBodyId,limb)) {
-                        const float apart=length(limb-(motion.local+origin));
-                        if(motion.gripBody!=state.primaryBodyId){motion.gripBody=state.primaryBodyId;motion.gripDistance=apart;}
+                        const auto handWorld=motion.local+origin;
+                        const float apart=length(limb-handWorld);
+                        if(motion.gripBody!=state.primaryBodyId) {
+                            motion.gripBody=state.primaryBodyId;motion.gripOffset=limb-handWorld;motion.gripDistance=apart;
+                            if(held->body==state.primaryBodyId)held->footHeld=footBone(api,state.primaryBodyId);
+                        }
                         pull=(apart-motion.gripDistance)/kFullPullGame;
+                        if(held->body==state.primaryBodyId){held->wanted=handWorld+motion.gripOffset;held->wantedValid=true;}
                     }
                     active_ragdoll::giveWay(actor,state.primaryBodyId,pull);
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {
@@ -251,7 +254,7 @@ namespace redux::held_actors {
             const bool teammate=RE::IsPlayerTeammate(*actor);
             const bool hostile=actor->GetHostileToActor(player);
             // Hostile actors fight instead of being led.
-            if(touched&&!hostile)steer(api,held,actor);else release(held,actor);
+            if(touched&&!hostile)steer(held,actor,origin);else release(held,actor);
             if(!teammate) {
                 const auto previous=held.mood;
                 switch(held.mood) {
