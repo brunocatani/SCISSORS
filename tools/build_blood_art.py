@@ -235,6 +235,33 @@ def derived_maps(diffuse, work):
     return maps
 
 
+# The vanilla ground blood (Decals\Blood_Splatter_Drip06_d and its kin): one dark
+# red everywhere, its thickness carried by alpha alone, so the floor shows through
+# thin blood and darkens under it. The catalogues' stains were almost opaque
+# (94% of a round drop above 0.9 alpha, against 38% for vanilla's) and more
+# crimson, so in game they read as red paint beside the vanilla blood.
+VANILLA_BLOOD = np.array([66.0, 8.0, 0.0])
+
+
+def stain_tone(diffuse, work):
+    """A catalogue stain recoloured to the vanilla blood, its thickness (darker
+    paint and the mark's body, away from its edges) turned into alpha."""
+    image = Image.open(diffuse).convert("RGBA")
+    rgba = np.asarray(image, dtype=np.float32)
+    alpha = rgba[..., 3] / 255
+    mark = alpha > 0.05
+    light = rgba[..., :3].mean(axis=2)
+    low, high = np.percentile(light[mark], [5, 95]) if mark.any() else (0.0, 1.0)
+    darkness = np.clip((high - light) / max(high - low, 1.0), 0, 1)
+    body = np.asarray(image.getchannel("A").filter(ImageFilter.GaussianBlur(max(1.0, image.width / 64))), dtype=np.float32) / 255
+    thickness = np.clip(0.5 * darkness + 0.5 * body, 0, 1)
+    colour = VANILLA_BLOOD[None, None, :] * (1.15 - 0.35 * thickness[..., None])
+    out = np.dstack([colour, alpha * (0.4 + 0.55 * thickness) * 255])
+    path = work / f"{pathlib.Path(diffuse).stem}_toned.png"
+    Image.fromarray(np.uint8(np.clip(np.rint(out), 0, 255)), "RGBA").save(path)
+    return path
+
+
 def pad(source, target, factor, work):
     """Writes source shrunk by factor onto the centre of a same-size canvas."""
     image = Image.open(source)
@@ -319,6 +346,8 @@ def main():
                 else:
                     canvas, visible = mark["canvas"], mark["visible"]
                     sources = {kind: root / mark["textures"][kind] for kind in ("d", "n", "s")}
+                    if not family.startswith("npc_"):
+                        sources["d"] = stain_tone(sources["d"], work)
                 placed = placed or visible
                 factor = 1.0
                 if family.startswith("npc_"):
@@ -331,7 +360,7 @@ def main():
                     factor = max(1.0, MIN_SKIN_SIDE / smallest)
                 for kind in ("d", "n", "s"):
                     target = textures / f"{stem}_{kind}.dds"
-                    if factor > 1.0 or root is None:
+                    if factor > 1.0 or pathlib.Path(sources[kind]).suffix.lower() == ".png":
                         pad(sources[kind], target, factor, work)  # PNG sources are always encoded
                     else:
                         shutil.copyfile(sources[kind], target)
