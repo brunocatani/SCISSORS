@@ -247,8 +247,9 @@ namespace redux::stumbles {
         body->peak=(std::max)(body->peak,speed);
         if(_logBudget>=1.0f) {
             _logBudget-=1.0f;
-            spdlog::info("Shot stagger push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm",
-                body->form,limb?limb:"",damage,part,mass,added/kUnitsPerMetre,speed/kUnitsPerMetre,capped?" (capped)":"",speed*speed/(2.0f*kBrakeGame)*100.0f/kUnitsPerMetre);
+            spdlog::info("Shot stagger push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm; hunch {:.2f} buckle {:.0f} clutch {} dropped {}/{}",
+                body->form,limb?limb:"",damage,part,mass,added/kUnitsPerMetre,speed/kUnitsPerMetre,capped?" (capped)":"",speed*speed/(2.0f*kBrakeGame)*100.0f/kUnitsPerMetre,
+                body->hunchWanted,body->buckle,body->clutchArm>=0?kSideNames[body->clutchArm]:"none",body->armDropped[kRight]?"right":"-",body->armDropped[kLeft]?"left":"-");
         }
     }
 

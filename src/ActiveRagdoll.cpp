@@ -2148,9 +2148,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Before the first physics step: the engine's narrow limits fling whatever pose the
         // animation holds, and a flung limb can end under the floor.
         slot->jointsWide=widenJoints(actor,graphs.drivers[0],frame.world,frame.havokToGame,static_cast<std::size_t>(slot-_owned.data()));
-        const auto placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor,actor->Get3D()):Placed{};
-        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} turnedNodes={} bodiesPlaced={} gap={:.0f}cm",
-            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,std::count_if(turned.begin(),turned.end(),[](std::uintptr_t node){return node!=0;}),placed.count,placed.gap*kCentimetresPerGame);
+        const bool havokHere=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world;
+        // Where the add left him, over his root: a body that starts far from his pose flies to it.
+        const auto rootAt=actor->GetPosition();RE::NiPoint3 nodeOff{},pelvisOff{};
+        if(const auto* model=actor->Get3D())nodeOff=model->world.translate-rootAt;
+        RagdollSkeleton skeleton{};havok::BodySample pelvis{};
+        if(havokHere&&ragdollSkeleton(actor,skeleton)&&skeleton.count&&api.havok.read(skeleton.bodies[0],pelvis))pelvisOff=pelvis.world.translate-rootAt;
+        const auto placed=havokHere?placeBodies(api,actor,actor->Get3D()):Placed{};
+        spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} turnedNodes={} bodiesPlaced={} gap={:.0f}cm 3D=({:.0f} {:.0f} {:.0f}) pelvis=({:.0f} {:.0f} {:.0f}) distance={:.0f}",
+            slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,std::count_if(turned.begin(),turned.end(),[](std::uintptr_t node){return node!=0;}),placed.count,placed.gap*kCentimetresPerGame,
+            nodeOff.x,nodeOff.y,nodeOff.z,pelvisOff.x,pelvisOff.y,pelvisOff.z,std::sqrt(distance2));
         return Acquired::Added;
     }
     void Runtime::discover(Services& api,const ni::Frame& frame) {
