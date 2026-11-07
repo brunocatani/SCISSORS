@@ -19,7 +19,8 @@ namespace RE { class Actor; class NiAVObject; }
 // - a hand to the wound and the other braced toward the fall, as impulses paired
 //   against the torso, which act like his own muscles and add no outside force;
 // - a few fading spasms once he is down, paired the same way.
-// A head shot drops him at once. A very heavy hit gets no support.
+// A head shot drops him at once. A very heavy hit gets no support. A hand that
+// grabs him ends it, because he is then the player's to move.
 //
 // Thread model: ROCK's NativeInteraction Update, under the world write lock.
 // Bodies are read back and compared by identity each update; whatever vanished

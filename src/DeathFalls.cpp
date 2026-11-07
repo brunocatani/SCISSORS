@@ -152,10 +152,18 @@ namespace redux::death_falls {
             fall.stage=Stage::Falling;
         }
 
+        // A hand on him ends the fall: he is the player's to move, and these impulses would fight the hold.
+        std::array<std::uint32_t,2> held{};
+        if(api.grab)for(std::size_t i=0;i<held.size();++i) {
+            rock::api::grab::HandInteractionState state{};
+            if(api.grab->getHandInteractionState(api.owner,i==0?rock::api::Hand::Right:rock::api::Hand::Left,&state)==rock::api::Status::Ok&&
+                (state.flags&static_cast<std::uint32_t>(rock::api::grab::HandInteractionFlag::Valid))&&state.phase==rock::api::grab::HandInteractionPhase::Holding)held[i]=state.targetFormId;
+        }
+
         // Logged after the world lock is released.
         struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
         std::array<Line,8> lines{};std::size_t lineCount=0;
-        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{};};
+        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{};};
         std::array<Trace,8> traces{};std::size_t traceCount=0;
         const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
             if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
@@ -166,6 +174,7 @@ namespace redux::death_falls {
         const physics::Api bodies{api.havok.module(),api.havok.world()};
         for(auto& fall:_falls) {
             if(fall.stage!=Stage::Falling&&fall.stage!=Stage::Down)continue;
+            if(fall.form==held[0]||fall.form==held[1]){say(fall,"ended: a hand holds him",fall.elapsed,0.0f,0.0f);fall={};continue;}
             auto object=fall.handle.get();
             auto* actor=object?object->As<RE::Actor>():nullptr;
             if(!actor||actor->GetFormID()!=fall.form||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=fall.root||!actor->IsDead(false)){say(fall,"ended: the actor changed",fall.elapsed,0.0f,0.0f);fall={};continue;}
@@ -237,7 +246,12 @@ namespace redux::death_falls {
             // Evidence under telemetry: how the support holds him up.
             if(tracing.load(std::memory_order_relaxed)&&(fall.nextTrace-=delta)<=0.0f) {
                 fall.nextTrace=kTraceSeconds;
-                if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass};
+                // The whole body's own speed, and how much of it runs along the last hit.
+                Vec momentum{};
+                for(std::size_t part=0;part<kParts;++part)if(s[part].live)momentum=add(momentum,mul(s[part].velocity,fall.bodies[part].mass));
+                const Vec whole=mul(momentum,mass>0.0f?1.0f/mass:0.0f);
+                if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
+                    std::hypot(whole.x,whole.y),whole.x*fall.direction.x+whole.y*fall.direction.y};
             }
 
             if(fall.stage==Stage::Falling) {
@@ -318,7 +332,7 @@ namespace redux::death_falls {
         }
         }
         for(std::size_t i=0;i<traceCount;++i)
-            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s mass={:.0f}kg",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].mass);
+            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass);
         for(std::size_t i=0;i<lineCount;++i)
             spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
     }
