@@ -217,8 +217,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Rigid on fraction above 1 makes the driver blend the two controllers
         // (rigid weight = 1 - powered on fraction) instead of rigid-only.
         constexpr float kPoweredOnFraction=0.05f,kBlendOnFraction=1.1f;
-        // Steps with full snap gains after activation (PLANCK: 0.1 s).
-        constexpr std::uint32_t kSnapSteps=10;
+        // No snap gains after an add (PLANCK's 0.1 s at 100 m/s): placeBodies starts the bodies on their
+        // pose, so that snap had nothing to catch up and threw whole bodies 9 m up when one touched something.
 
         constexpr std::size_t kDriverSlots=Runtime::kActorCapacity*Runtime::kGraphCapacity;
         // One owner per slot: actor, graph manager and its drivers at
@@ -228,7 +228,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The manager entry is the claim: whoever exchanges it to 0 (Update's
         // release or a native add) retires the owner, exactly once.
         std::array<std::atomic<std::uintptr_t>,kDriverSlots> ownedDrivers{};
-        std::array<std::atomic<std::uint32_t>,kDriverSlots> snapSteps{};
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedActors{},ownedManagers{};
         // Per owner: a seated or special-idle actor that dies or passes out
         // goes limp (set by Update, read by the drive hook).
@@ -284,7 +283,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // PLANCK's driveToPose policy on FO4VR's tracks. Native full ragdoll
         // (powered only, zero force) and native get-up (computed world from
         // model) are left untouched.
-        Applied apply(void* output,bool snap,float deltaSeconds) noexcept {
+        Applied apply(void* output,float deltaSeconds) noexcept {
             auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
             if(!master||master->numTracks<=static_cast<std::int32_t>(kModeTrack)||master->numTracks>=128||
                 master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return Applied::Rejected;
@@ -306,8 +305,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto& control=*reinterpret_cast<RigidControl*>(data(master,rigid)+i*rigid.elementSize);
                 control.hierarchyGain=hierarchy;control.velocityGain=velocity;control.positionGain=position;
                 control.positionMaxLinearVelocity=kCatchUpLinear;
-                if(snap){control.snapGain=1.0f;control.snapMaxLinearVelocity=control.snapMaxAngularVelocity=100.0f;
-                    control.snapMaxLinearDistance=control.snapMaxAngularDistance=100.0f;}
             }
             const PoweredControl motor{};
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
@@ -535,7 +532,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(mapBackOwner<Runtime::kActorCapacity)if(const auto left=firstSteps[mapBackOwner].load(std::memory_order_relaxed)) {
                 firstSteps[mapBackOwner].store(left-1,std::memory_order_relaxed);
                 float at[3]{};std::memcpy(at,poseA,sizeof(at));const auto& aim=firstAim[mapBackOwner];
-                try{spdlog::info("Ragdoll first steps: owner={} left={} snap={} aim=({:.1f} {:.1f} {:.1f}) reached=({:.1f} {:.1f} {:.1f})",mapBackOwner,left,snapSteps[mapBackOwner*Runtime::kGraphCapacity].load(std::memory_order_relaxed),
+                try{spdlog::info("Ragdoll first steps: owner={} left={} snap=0 aim=({:.1f} {:.1f} {:.1f}) reached=({:.1f} {:.1f} {:.1f})",mapBackOwner,left,
                     aim[0].load(std::memory_order_relaxed),aim[1].load(std::memory_order_relaxed),aim[2].load(std::memory_order_relaxed),at[0],at[1],at[2]);}catch(...){}
             }
             const auto* reached=mapBackOwner<Runtime::kActorCapacity?unscaledReach(mapBackOwner,mapper,poseA):poseA;
@@ -567,19 +564,17 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     if(last&&current-last>traceMaxGap[index].load(std::memory_order_relaxed))traceMaxGap[index].store(current-last,std::memory_order_relaxed);
                     traceDrives[index].fetch_add(1,std::memory_order_relaxed);
                 }
-                auto steps=snapSteps[slot].load(std::memory_order_relaxed);
-                const bool snap=steps&&snapSteps[slot].compare_exchange_strong(steps,steps-1,std::memory_order_relaxed);
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
                 auto* master=tracks(output);
                 restore(slot,key,master);restorePose(slot,key,master);
-                const auto applied=limping?applyLimp(output):apply(output,snap,deltaSeconds);
+                const auto applied=limping?applyLimp(output):apply(output,deltaSeconds);
                 switch(applied) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);
                     if(slot%Runtime::kGraphCapacity==0)traceForced[slot/Runtime::kGraphCapacity].fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
-                if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master,deltaSeconds);
+                if(applied==Applied::Forced&&!limping)loosenBones(slot,key,master,deltaSeconds);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
                 break;
@@ -1437,8 +1432,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 ownerScales[i].store(scale,std::memory_order_relaxed);
                 firstSteps[i].store(tracing.load(std::memory_order_relaxed)?kFirstStepsTraced:0u,std::memory_order_relaxed);
                 for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
-                for(std::uint32_t g=0;g<count;++g){snapSteps[i*Runtime::kGraphCapacity+g].store(kSnapSteps,std::memory_order_relaxed);
-                    ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
+                for(std::uint32_t g=0;g<count;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);
                 return;
             }
         }
