@@ -72,8 +72,7 @@ namespace redux::ragdoll_impacts {
         constexpr std::size_t kQueue=32,kMaxLimbs=active_ragdoll::kMaxRagdollBones,kMaxNodes=512;
         // Detailed shot lines: at most this many per second, in bursts of kDetailBurst.
         constexpr float kDetailPerSecond=4.0f,kDetailBurst=8.0f,kReportSeconds=5.0f;
-        // How long a struck limb is followed after its shot; the loosening
-        // has recovered by then (kLooseRecoverMs).
+        // How long a struck limb is followed after its shot.
         constexpr float kFollowSeconds=0.6f,kCentimetresPerGameUnit=100.0f/69.99f;
 
         std::atomic<bool> enabled{},stumbling{};
@@ -245,7 +244,7 @@ namespace redux::ragdoll_impacts {
         std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
         const auto died=active_ragdoll::takeDeaths(deaths);
         const bool falling=enabled.load(std::memory_order_acquire)&&api.settings.deathFalls;
-        for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form);
+        for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form,deaths[i].rootVelocity);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||

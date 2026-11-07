@@ -44,6 +44,9 @@ namespace redux::death_falls {
         constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
         // Hit this hard, no fight at all; a head shot gets almost none.
         constexpr float kOverwhelmDamage=120.0f,kHeadFallSeconds=0.3f,kHeadSupport=0.3f;
+        // A throw: the whole body this much faster along the hit than he was moving (m/s),
+        // looked for this long into the fall, because it can arrive a few frames after the first.
+        constexpr float kThrowSpeed=1.5f,kThrowSeconds=0.3f;
         constexpr float kWoundReach=0.45f,kTraceSeconds=0.1f;
         std::atomic<bool> tracing{};
 
@@ -86,8 +89,8 @@ namespace redux::death_falls {
         }
         return nullptr;
     }
-    void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {
-        if(auto* fall=claim(handle,form))fall->confirmed=true;
+    void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& rootVelocity) noexcept {
+        if(auto* fall=claim(handle,form)){fall->confirmed=true;fall->walked=rootVelocity;}
     }
     void Runtime::hit(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& point,const RE::NiPoint3& direction,float damage) noexcept {
         auto* fall=claim(handle,form);
@@ -243,15 +246,31 @@ namespace redux::death_falls {
             const auto up=unit(sub(s[Chest].at,s[Pelvis].at),{0.0f,0.0f,1.0f});
             const float lean=std::acos(std::clamp(up.z,-1.0f,1.0f));
             const float t=std::clamp(fall.elapsed/(std::max)(fall.fallSeconds,0.05f),0.0f,1.0f);
+            // The whole body's own speed, and the line of the last hit.
+            Vec momentum{};
+            for(std::size_t part=0;part<kParts;++part)if(s[part].live)momentum=add(momentum,mul(s[part].velocity,fall.bodies[part].mass));
+            const Vec whole=mul(momentum,mass>0.0f?1.0f/mass:0.0f);
+            const Vec hitLine=unit({fall.direction.x,fall.direction.y,0.0f},{});
             // Evidence under telemetry: how the support holds him up.
             if(tracing.load(std::memory_order_relaxed)&&(fall.nextTrace-=delta)<=0.0f) {
                 fall.nextTrace=kTraceSeconds;
-                // The whole body's own speed, and how much of it runs along the last hit.
-                Vec momentum{};
-                for(std::size_t part=0;part<kParts;++part)if(s[part].live)momentum=add(momentum,mul(s[part].velocity,fall.bodies[part].mass));
-                const Vec whole=mul(momentum,mass>0.0f?1.0f/mass:0.0f);
                 if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
-                    std::hypot(whole.x,whole.y),whole.x*fall.direction.x+whole.y*fall.direction.y};
+                    std::hypot(whole.x,whole.y),dot(whole,hitLine)};
+            }
+            // See DeathFalls.h: most of a thrown body's speed goes back, the same on every body.
+            if(!fall.throwTaken&&fall.wound<kParts&&fall.elapsed<kThrowSeconds&&fall.damage<kOverwhelmDamage) {
+                const Vec walked=mul({fall.walked.x,fall.walked.y,0.0f},toHavok);
+                const float thrown=dot(sub(whole,walked),hitLine);
+                if(thrown>kThrowSpeed) {
+                    const float taken=thrown*(1.0f-std::clamp(configuration().tuning(config::Number::DeathThrow),0.0f,1.0f));
+                    for(std::size_t part=0;part<kParts;++part) {
+                        if(!s[part].live)continue;
+                        push(part,mul(hitLine,-taken*fall.bodies[part].mass));
+                        s[part].velocity=add(s[part].velocity,mul(hitLine,-taken));
+                    }
+                    fall.throwTaken=true;
+                    say(fall,"throw taken back",thrown,taken,fall.elapsed);
+                }
             }
 
             if(fall.stage==Stage::Falling) {

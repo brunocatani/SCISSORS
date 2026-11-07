@@ -88,6 +88,7 @@ last valid value.
 | 7 | `DeathSupport` | Developer | `fRagdollDeathSupport` | 1 | 0 to 1.5 | 0.1 |
 | 8 | `DeathClutchChance` | Developer | `fRagdollDeathClutchChance` | 0.75 | 0 to 1 | 0.05 |
 | 9 | `DeathSpasmChance` | Developer | `fRagdollDeathSpasmChance` | 0.75 | 0 to 1 | 0.05 |
+| 10 | `DeathThrow` | Developer | `fRagdollDeathThrow` | 0.2 | 0 to 1 | 0.05 |
 
 ## Records
 

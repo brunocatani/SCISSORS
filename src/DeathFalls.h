@@ -22,6 +22,11 @@ namespace RE { class Actor; class NiAVObject; }
 // A head shot drops him at once. A very heavy hit gets no support. A hand that
 // grabs him ends it, because he is then the player's to move.
 //
+// A killing hit can throw the whole body along the shot, 4 to 6 m/s from a pistol,
+// and no support survives that. The first such throw goes back but for a share
+// (fRagdollDeathThrow) as one change to every body, so it bends nothing and leaves
+// the speed he was already moving at. A very heavy hit keeps its whole throw.
+//
 // Thread model: ROCK's NativeInteraction Update, under the world write lock.
 // Bodies are read back and compared by identity each update; whatever vanished
 // (a severed limb) is left out, and a lost pelvis or chest ends the fall.
@@ -30,8 +35,8 @@ namespace redux::death_falls {
     void trace(bool on) noexcept;
     class Runtime {
     public:
-        // An owner died.
-        void died(RE::ObjectRefHandle handle,std::uint32_t form) noexcept;
+        // An owner died, moving at this root velocity (game units per second).
+        void died(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& rootVelocity) noexcept;
         // A hit on an actor no longer owned: the killing shot usually arrives
         // after the actor has been handed back, and later shots push the fall.
         void hit(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& point,const RE::NiPoint3& direction,float damage) noexcept;
@@ -47,8 +52,9 @@ namespace redux::death_falls {
             std::uint32_t form{},random{};
             std::uintptr_t root{};              // his 3D, gone or swapped ends the fall
             Stage stage{Stage::Free};
-            bool confirmed{},hasHit{},pushed{};
+            bool confirmed{},hasHit{},pushed{},throwTaken{};
             RE::NiPoint3 point{},direction{};   // the last hit, game units and its travel
+            RE::NiPoint3 walked{};              // how he was moving as he died, game units per second
             float damage{};
             std::array<Body,kParts> bodies{};
             std::size_t wound{kParts},grip{kParts};

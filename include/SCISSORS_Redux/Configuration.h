@@ -40,6 +40,7 @@ namespace scissors::configuration {
         DeathSupport = 7,
         DeathClutchChance = 8,
         DeathSpasmChance = 9,
+        DeathThrow = 10,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -120,6 +121,8 @@ namespace scissors::configuration {
             "The chance that a dying NPC's hand goes to the wound. Applies to later deaths."},
         NumberMetadata{Number::DeathSpasmChance, Group::Developer, "fRagdollDeathSpasmChance", 0.75f, 0.0f, 1.0f, 0.05f,
             "The chance that a dying NPC twitches once down. Applies to later deaths."},
+        NumberMetadata{Number::DeathThrow, Group::Developer, "fRagdollDeathThrow", 0.2f, 0.0f, 1.0f, 0.05f,
+            "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths."},
     };
 
     struct Snapshot {
