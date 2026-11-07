@@ -50,6 +50,9 @@ namespace redux::ragdoll_impacts {
         // The impulse acts at the hit, at most this far off the bone axis, so
         // a hit on a capsule edge or loose armour cannot spin a limb wildly.
         constexpr float kMaxLever=0.12f;
+        // And no hit turns a body faster than this (rad/s): the torque's lever counts from the
+        // centre of mass, so a hit at a 2 kg hand's wrist spun it at 343 rad/s, a flick no hit gives.
+        constexpr float kMaxSpin=25.0f;
         // Loosening: full strength from this (unscaled) impulse up, never
         // below the floor; bones one and two joints away take these shares,
         // since their motors otherwise absorb the push; the root (pelvis) at
@@ -107,7 +110,7 @@ namespace redux::ragdoll_impacts {
             std::int32_t bone{-1};
             const char* name{};
             Vec origin{},com{};
-            float mass{};
+            float mass{},inverseInertia{}; // the largest of its three axes
             bool live{};
         };
         // The dynamic Biped bodies of the actor's 3D (its active ragdoll),
@@ -316,7 +319,8 @@ namespace redux::ragdoll_impacts {
                 limb.origin=toVec(body.transform.translation);limb.com=toVec(snapshot.motion.position);
                 const float inverse=unpackHalf(snapshot.motion.packedInverseInertia[3]);
                 limb.mass=std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f;
-                limb.live=limb.mass>0.0f&&std::isfinite(limb.mass)&&std::isfinite(length(limb.origin))&&std::isfinite(length(limb.com));
+                limb.inverseInertia=(std::max)({unpackHalf(snapshot.motion.packedInverseInertia[0]),unpackHalf(snapshot.motion.packedInverseInertia[1]),unpackHalf(snapshot.motion.packedInverseInertia[2])});
+                limb.live=limb.mass>0.0f&&std::isfinite(limb.mass)&&std::isfinite(limb.inverseInertia)&&std::isfinite(length(limb.origin))&&std::isfinite(length(limb.com));
                 if(limb.live)bodyMass+=limb.mass;
             }
             const float toHavok=api.havok.gameToHavok();
@@ -345,7 +349,9 @@ namespace redux::ragdoll_impacts {
                 if(impulse.z<0.0f)impulse.z*=downward(limb);
                 auto lever=sub(hit,closest);
                 if(const float l=length(lever);l>kMaxLever)lever=mul(lever,kMaxLever/l);
-                const auto at=add(closest,lever);
+                auto at=add(closest,lever);
+                if(const float reach=length(sub(at,limb.com)),most=kMaxSpin/(magnitude*limb.inverseInertia);limb.inverseInertia>0.0f&&reach>most)
+                    at=add(limb.com,mul(sub(at,limb.com),most/reach));
                 if(!physicsApi.applyImpulseAt(guard,physics::BodyId{limb.identity.body},{impulse.x,impulse.y,impulse.z,0.0f},{at.x,at.y,at.z,0.0f})) {
                     ++_counts.impulseFailed;continue;
                 }
