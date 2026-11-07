@@ -1773,8 +1773,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         looseCount[owner].store(count,std::memory_order_release);
     }
     void giveWay(const void* actor,std::uint32_t body) noexcept {
-        // Held bone first, then each ring around it along the skeleton.
-        constexpr std::array<float,5> kGive{1.0f,1.0f,0.9f,0.8f,0.6f};
+        // Held bone first, then each ring around it along the skeleton, down to the legs:
+        // a body whose pelvis stayed on its animation anchored the chain, and a hard pull on
+        // the head opened the neck joints 2.6 cm and bent them to their limits, a visible tear.
+        constexpr std::array<float,8> kGive{1.0f,1.0f,0.9f,0.8f,0.7f,0.6f,0.5f,0.3f};
         RagdollSkeleton skeleton{};
         if(!ragdollSkeleton(actor,skeleton))return;
         std::array<std::int8_t,kMaxRagdollBones> hops{};hops.fill(-1);
