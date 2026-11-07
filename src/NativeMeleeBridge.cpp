@@ -268,7 +268,6 @@ namespace redux::native_melee {
         };
         if(!enabled.load(std::memory_order_acquire))return refuse("disabled");
         if(current||!player||!strike.target||strike.target==player)return refuse("invalid-call");
-        if(strike.target->IsDead(false))return refuse("target-dead");
         if(!strike.node||!strike.node->collisionObject)return refuse("node-without-collision");
         if((!strike.unarmed&&strike.weaponSlot>1)||!std::isfinite(strike.damageScale)||strike.damageScale<=0)return refuse("invalid-strike");
         // Native equip index of the strike: the engine default for the primary,

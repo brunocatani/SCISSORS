@@ -17,7 +17,8 @@ namespace redux {
         // Redux's NPC shapes (33, and passive obstacles for its supplements)
         // and ragdoll limbs (8: active ragdolls and native knockdowns, which
         // ROCK reports only while bActiveRagdoll asks for them).
-        bool strikable(std::uint32_t layer){return layer==33||layer==8||layer==ni::kPassiveObstacleLayer;}
+        // 32: a corpse's limbs. A dead actor takes strikes like a live one, for his wounds and severing.
+        bool strikable(std::uint32_t layer){return layer==33||layer==8||layer==32||layer==ni::kPassiveObstacleLayer;}
         std::uint64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
         // A swing stays open this long after its last contact (a blade bouncing
         // off and back within one stroke) and at most this long in all.
@@ -218,7 +219,7 @@ namespace redux {
                 handle=static_cast<RE::Actor*>(ref);
             }
             auto actor=handle.get();auto* root=actor?actor->Get3D():nullptr;
-            if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDead(false)||actor->IsDeleted()||actor->IsDisabled()||!root) {
+            if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDeleted()||actor->IsDisabled()||!root) {
                 emit(frameIndex,contact,Outcome::Unresolved,actor?actor->GetFormID():0u,nullptr);continue;
             }
             auto* node=findNode(root,source.ownerNode);
@@ -313,7 +314,7 @@ namespace redux {
         if(!ref||ref->GetFormType()!=RE::ENUM_FORM_ID::kACHR)return;
         const RE::ActorHandle handle{static_cast<RE::Actor*>(ref)};
         auto actor=handle.get();auto* root=actor?actor->Get3D():nullptr;
-        if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDead(false)||actor->IsDeleted()||actor->IsDisabled()||!root)return;
+        if(!actor||actor.get()==RE::PlayerCharacter::GetSingleton()||actor->IsDeleted()||actor->IsDisabled()||!root)return;
         auto* node=findNode(root,target.ownerNode);
         if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=target.collisionObject||!physics_math::isFiniteTransform(node->world))return;
         if(_pendingCount==_pending.size()){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
@@ -418,7 +419,7 @@ namespace redux {
             const auto& pending=_pending[i];
             if(currentTime<pending.time||currentTime-pending.time>physical_melee::kMaximumContactAgeMs||pending.generation!=_generation)continue;
             auto actor=pending.actor.get();auto* root=actor?actor->Get3D():nullptr;
-            if(!actor||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||reinterpret_cast<std::uintptr_t>(root)!=pending.root)continue;
+            if(!actor||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(root)!=pending.root)continue;
             auto* node=findNode(root,pending.node);
             if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=pending.collision||!physics_math::isFiniteTransform(node->world))continue;
             // Native damage can dismember/detach this node before returning.

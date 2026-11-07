@@ -16,7 +16,8 @@ namespace redux {
         constexpr float kAnchorHalfExtentHavok=0.0125f,kAnchorConvexRadiusHavok=0.001f;
         // NPC bodies a blade enters: native BipedNoCC limb shapes (33) and
         // ragdoll limbs (8 or 33, active ragdolls and native knockdowns).
-        bool penetrable(std::uint32_t layer){return layer==33||layer==8;}
+        // 33 keyframed native limbs, 8 an active ragdoll's limbs, 32 a corpse's.
+        bool penetrable(std::uint32_t layer){return layer==33||layer==8||layer==32;}
         // A stabbed dynamic limb closes this share of its distance from the
         // blade's requested line each physics step, at most this fast: the
         // limb follows the hand with weight instead of snapping to it.

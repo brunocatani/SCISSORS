@@ -114,7 +114,10 @@ namespace redux {
         _world=frame.world;_sourceAge=0;
         // Biped (8) holds the limbs of active ragdolls (and native
         // knockdowns): hands and weapons push them instead of passing through.
-        const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer)|
+        // DeadBip (32) holds corpses. Admitting either takes it off ROCK's
+        // keyframed hand and weapon rows, so its dynamic limbs are pushed with
+        // the tools' real mass instead of being thrown.
+        const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<32)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer)|
             (api.settings.activeRagdoll?std::uint64_t{1}<<8:0):0;
         if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         _logInterval-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
