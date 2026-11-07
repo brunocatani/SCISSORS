@@ -3,6 +3,7 @@
 #include <RE/Fallout.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -43,7 +44,8 @@ namespace redux::death_falls {
         constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
         // Hit this hard, no fight at all; a head shot gets almost none.
         constexpr float kOverwhelmDamage=120.0f,kHeadFallSeconds=0.3f,kHeadSupport=0.3f;
-        constexpr float kWoundReach=0.45f;
+        constexpr float kWoundReach=0.45f,kTraceSeconds=0.1f;
+        std::atomic<bool> tracing{};
 
         Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
         Vec add(const Vec& a,const Vec& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
@@ -69,6 +71,7 @@ namespace redux::death_falls {
         struct Sample {Vec at{},velocity{};bool live{};};
     }
 
+    void trace(bool on) noexcept {tracing.store(on,std::memory_order_relaxed);}
     Runtime::Fall* Runtime::find(std::uint32_t form) noexcept {
         for(auto& fall:_falls)if(fall.stage!=Stage::Free&&fall.form==form)return &fall;
         return nullptr;
@@ -151,6 +154,8 @@ namespace redux::death_falls {
         // Logged after the world lock is released.
         struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
         std::array<Line,8> lines{};std::size_t lineCount=0;
+        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{};};
+        std::array<Trace,8> traces{};std::size_t traceCount=0;
         const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
             if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
         };
@@ -228,6 +233,11 @@ namespace redux::death_falls {
             const auto up=unit(sub(s[Chest].at,s[Pelvis].at),{0.0f,0.0f,1.0f});
             const float lean=std::acos(std::clamp(up.z,-1.0f,1.0f));
             const float t=std::clamp(fall.elapsed/(std::max)(fall.fallSeconds,0.05f),0.0f,1.0f);
+            // Evidence under telemetry: how the support holds him up.
+            if(tracing.load(std::memory_order_relaxed)&&(fall.nextTrace-=delta)<=0.0f) {
+                fall.nextTrace=kTraceSeconds;
+                if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass};
+            }
 
             if(fall.stage==Stage::Falling) {
                 Vec feet{};float feetCount=0.0f;
@@ -306,6 +316,8 @@ namespace redux::death_falls {
             }
         }
         }
+        for(std::size_t i=0;i<traceCount;++i)
+            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s mass={:.0f}kg",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].mass);
         for(std::size_t i=0;i<lineCount;++i)
             spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
     }

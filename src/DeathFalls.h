@@ -25,6 +25,8 @@ namespace RE { class Actor; class NiAVObject; }
 // Bodies are read back and compared by identity each update; whatever vanished
 // (a severed limb) is left out, and a lost pelvis or chest ends the fall.
 namespace redux::death_falls {
+    // Frame thread, from the bench's telemetry setting: while on, falls log their height every 0.1 s.
+    void trace(bool on) noexcept;
     class Runtime {
     public:
         // An owner died.
@@ -51,7 +53,7 @@ namespace redux::death_falls {
             std::size_t wound{kParts},grip{kParts};
             RE::NiPoint3 forward{};             // his facing at death
             float ground{};                     // where his feet stood, Havok units
-            float waited{},elapsed{},downAt{},fallSeconds{},support{},upright{},dyingSeconds{},spasm{},nextSpasm{};
+            float waited{},elapsed{},downAt{},fallSeconds{},support{},upright{},dyingSeconds{},spasm{},nextSpasm{},nextTrace{};
         };
         Fall* find(std::uint32_t form) noexcept;
         Fall* claim(RE::ObjectRefHandle handle,std::uint32_t form) noexcept;

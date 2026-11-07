@@ -91,6 +91,7 @@ namespace redux {
             const profile::Scope scope{profile::Section::Frame};
             telemetry::sync(_services.settings.telemetry);
             active_ragdoll::trace(_services.settings.telemetry);
+            death_falls::trace(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
