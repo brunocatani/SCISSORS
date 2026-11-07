@@ -373,6 +373,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // graph ran, the longest pause between drives, and his attack starts
         // passed and refused.
         std::atomic<bool> tracing{};
+        // The first physics steps of each owner's ragdoll under tracing: the pelvis aimed
+        // and reached, model space. A body that flies on being added shows when and how.
+        constexpr std::uint32_t kFirstStepsTraced=30;
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> firstSteps{};
+        std::array<std::array<std::atomic<float>,3>,Runtime::kActorCapacity> firstAim{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceDrives{},traceMaps{},traceAttacks{},traceRefused{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceLastDrive{},traceMaxGap{};
         // Why a postPhysics of his first graph found no full pose (no output,
@@ -527,6 +532,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         thread_local std::uintptr_t mapBackDriver{};
         // The ragdoll-to-animation calls of postPhysics: pose A is the ragdoll in model space.
         void mapPoseHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
+            if(mapBackOwner<Runtime::kActorCapacity)if(const auto left=firstSteps[mapBackOwner].load(std::memory_order_relaxed)) {
+                firstSteps[mapBackOwner].store(left-1,std::memory_order_relaxed);
+                float at[3]{};std::memcpy(at,poseA,sizeof(at));const auto& aim=firstAim[mapBackOwner];
+                try{spdlog::info("Ragdoll first steps: owner={} left={} snap={} aim=({:.1f} {:.1f} {:.1f}) reached=({:.1f} {:.1f} {:.1f})",mapBackOwner,left,snapSteps[mapBackOwner*Runtime::kGraphCapacity].load(std::memory_order_relaxed),
+                    aim[0].load(std::memory_order_relaxed),aim[1].load(std::memory_order_relaxed),aim[2].load(std::memory_order_relaxed),at[0],at[1],at[2]);}catch(...){}
+            }
             const auto* reached=mapBackOwner<Runtime::kActorCapacity?unscaledReach(mapBackOwner,mapper,poseA):poseA;
             mapPose(mapper,reached,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
             if(mapBackOwner<Runtime::kActorCapacity)publishChestTurn(mapBackOwner,mapBackDriver,static_cast<const std::byte*>(poseA),static_cast<const std::byte*>(poseB));
@@ -537,6 +548,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(driveOwner>=Runtime::kActorCapacity)return;
             scaleAim(driveOwner,mapper,static_cast<std::byte*>(poseB));
             followPose(driveOwner,static_cast<const std::byte*>(poseB));
+            if(firstSteps[driveOwner].load(std::memory_order_relaxed)) {
+                float at[3]{};std::memcpy(at,poseB,sizeof(at));
+                for(std::size_t i=0;i<3;++i)firstAim[driveOwner][i].store(at[i],std::memory_order_relaxed);
+            }
         }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
@@ -1420,6 +1435,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,kTurnBones>& turned,float scale) {
             for(std::size_t i=0;i<ownedManagers.size();++i)if(ownedManagers[i].load(std::memory_order_relaxed)==manager) {
                 ownerScales[i].store(scale,std::memory_order_relaxed);
+                firstSteps[i].store(tracing.load(std::memory_order_relaxed)?kFirstStepsTraced:0u,std::memory_order_relaxed);
                 for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
                 for(std::uint32_t g=0;g<count;++g){snapSteps[i*Runtime::kGraphCapacity+g].store(kSnapSteps,std::memory_order_relaxed);
                     ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
