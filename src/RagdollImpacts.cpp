@@ -28,6 +28,12 @@ namespace redux::ragdoll_impacts {
         float damage{};
         RE::ObjectRefHandle handle{};
         bool close{}; // no projectile: a blow, whose reported point may lie well off any limb
+        // What the engine's own impact push does with this round's projectile record
+        // (Projectile 0x141050CE0, 0x14105A780): the record's force, or nothing when the
+        // projectile has an explosion without its bit 7 and the record lacks alt trigger.
+        float recordForce{-1.0f};
+        std::uint32_t explosion{};
+        bool enginePushes{};
     };
     namespace {
         namespace physics=havok::physics;
@@ -109,6 +115,7 @@ namespace redux::ragdoll_impacts {
             const char* name{};
             Vec origin{},com{};
             float mass{},inverseInertia{}; // the largest of its three axes
+            float speedBefore{};
             bool live{};
         };
         // The dynamic bodies of the actor's 3D that are his ragdoll's limbs, each
@@ -195,6 +202,12 @@ namespace redux::ragdoll_impacts {
             if(!(shot.damage>0.0f))return;
             shot.handle=target->GetHandle();
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);
+            if(const auto* projectile=data.ammo?data.ammo->data.projectile:nullptr) {
+                const auto* explosion=projectile->data.explosionType;
+                shot.recordForce=projectile->data.force;
+                shot.explosion=explosion?explosion->GetFormID():0u;
+                shot.enginePushes=!explosion||(explosion->data.flags&0x80u)||(projectile->data.flags&0x4u);
+            }
             if(!unit({impact.velocity.x,impact.velocity.y,impact.velocity.z},shot.direction)) {
                 // No travel published: the shot came from the shooter.
                 const auto aggressor=data.aggressor.get();
@@ -305,7 +318,8 @@ namespace redux::ragdoll_impacts {
         }
         // Logged after the world lock is released.
         // speed/spin: the body right after the impulse (Havok units/s, rad/s).
-        struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{},speed{},spin{};};
+        // before: the body as this shot reached it, the engine's own push already on it.
+        struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{},speed{},spin{},before{};};
         std::array<Detail,kQueue> details{};std::size_t detailCount=0;
         // Applied shots, for the balance pushes after the lock.
         std::array<std::pair<const Shot*,const Limb*>,kQueue> pushed{};std::size_t pushCount=0;
@@ -321,6 +335,7 @@ namespace redux::ragdoll_impacts {
                     body.shapeAddress==limb.identity.shape&&body.userDataAddress==limb.identity.collisionObject&&(body.flags&6)==2;
                 if(!limb.live)continue;
                 limb.origin=toVec(body.transform.translation);limb.com=toVec(snapshot.motion.position);
+                limb.speedBefore=length(toVec(snapshot.motion.linearVelocity));
                 const float inverse=unpackHalf(snapshot.motion.packedInverseInertia[3]);
                 limb.mass=std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f;
                 limb.inverseInertia=(std::max)({unpackHalf(snapshot.motion.packedInverseInertia[0]),unpackHalf(snapshot.motion.packedInverseInertia[1]),unpackHalf(snapshot.motion.packedInverseInertia[2])});
@@ -394,15 +409,19 @@ namespace redux::ragdoll_impacts {
                     _detailBudget-=1.0f;
                     const auto after=physics::snapshotBodyDuringSafeEpoch(api.havok.world(),physics::BodyId{limb.identity.body});
                     const auto& motion=after.motion;
-                    details[detailCount++]={&shot,&limb,engineBody,magnitude,distance,loosened,length(toVec(motion.linearVelocity)),length(toVec(motion.angularVelocity))};
+                    details[detailCount++]={&shot,&limb,engineBody,magnitude,distance,loosened,length(toVec(motion.linearVelocity)),length(toVec(motion.angularVelocity)),limb.speedBefore};
                 }
             }
         }
         for(std::size_t i=0;i<detailCount;++i) {
             const auto& d=details[i];
-            spdlog::info("Ragdoll shot: actor={:08X} limb={} bone={} by={} mass={:.1f}kg impulse={:.1f} deltaV={:.2f}m/s speed={:.2f} spin={:.1f} offAxis={:.3f} damage={:.1f} ammo={:08X} loosened={:.2f} limbs={} mapped={}",
-                d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.speed,d.spin,
-                d.distance,d.shot->damage,d.shot->ammo,d.loosened,limbCount,matched);
+            // The engine's push on a body of this mass: its gameplay settings times the record's force.
+            const auto setting=[](std::uintptr_t rva){return *reinterpret_cast<const float*>(REL::Offset(rva).address());};
+            const float minMass=setting(0x3754190),share=setting(0x3754148)*(d.limb->mass<minMass?d.limb->mass/minMass:1.0f);
+            const float enginePush=d.shot->enginePushes?setting(0x3754118)*share*d.shot->recordForce:0.0f;
+            spdlog::info("Ragdoll shot: actor={:08X} limb={} bone={} by={} mass={:.1f}kg impulse={:.1f} deltaV={:.2f}m/s before={:.2f} speed={:.2f} spin={:.1f} offAxis={:.3f} damage={:.1f} ammo={:08X} recordForce={:.1f} explosion={:08X} enginePush={:.1f} loosened={:.2f} limbs={} mapped={}",
+                d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.before,d.speed,d.spin,
+                d.distance,d.shot->damage,d.shot->ammo,d.shot->recordForce,d.shot->explosion,enginePush,d.loosened,limbCount,matched);
         }
         for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i)
             _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass,pushed[i].first->point);
