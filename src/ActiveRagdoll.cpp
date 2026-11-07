@@ -1772,11 +1772,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         entry.store(packLoose(strength,now),std::memory_order_relaxed);
         looseCount[owner].store(count,std::memory_order_release);
     }
-    void giveWay(const void* actor,std::uint32_t body) noexcept {
-        // Held bone first, then each ring around it along the skeleton, down to the legs:
-        // a body whose pelvis stayed on its animation anchored the chain, and a hard pull on
-        // the head opened the neck joints 2.6 cm and bent them to their limits, a visible tear.
-        constexpr std::array<float,8> kGive{1.0f,1.0f,0.9f,0.8f,0.7f,0.6f,0.5f,0.3f};
+    void giveWay(const void* actor,std::uint32_t body,float pull) noexcept {
+        // Held bone first, then each ring around it along the skeleton. A hand resting on him
+        // leaves the rest of his body to its animation; a hard pull reaches the pelvis and legs,
+        // whose gains otherwise anchor the chain like springs against the hold.
+        constexpr std::array<float,8> kResting{1.0f,1.0f,0.6f,0.3f,0.15f,0.0f,0.0f,0.0f},kPulled{1.0f,1.0f,1.0f,1.0f,1.0f,0.8f,0.6f,0.4f};
+        std::array<float,8> kGive{};
+        for(std::size_t ring=0;ring<kGive.size();++ring)kGive[ring]=kResting[ring]+(kPulled[ring]-kResting[ring])*std::clamp(pull,0.0f,1.0f);
         RagdollSkeleton skeleton{};
         if(!ragdollSkeleton(actor,skeleton))return;
         std::array<std::int8_t,kMaxRagdollBones> hops{};hops.fill(-1);

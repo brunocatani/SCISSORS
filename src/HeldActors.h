@@ -53,7 +53,7 @@ namespace redux::held_actors {
             bool dialogue{};
             bool steerRefused{};            // logged once per hold
         };
-        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{};};
+        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{};float gripDistance{};};
         Held* find(std::uint32_t form) noexcept;
         void steer(Services& api,Held& held,RE::Actor* actor) noexcept;
         void release(Held& held,RE::Actor* actor) noexcept;

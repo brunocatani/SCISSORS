@@ -54,9 +54,10 @@ namespace redux::active_ragdoll {
     inline constexpr std::uint32_t kLooseRecoverMs=450;
     void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength) noexcept;
     // The limb on this body gives way to the hand holding it, its neighbours
-    // less: called every update of the hold, it lapses kLooseRecoverMs after it
-    // stops. At full strength the drive beats the hold and the hand slides off.
-    void giveWay(const void* actor,std::uint32_t body) noexcept;
+    // less, and the whole body as pull (0..1, how hard the hand is drawing the
+    // limb away) rises: called every update of the hold, it lapses
+    // kLooseRecoverMs after it stops.
+    void giveWay(const void* actor,std::uint32_t body,float pull) noexcept;
     // Impacts evidence, Update thread: postPhysics measures how far the
     // simulation turns the owner's animation bone of this name away from the
     // animation (angle between its animated and mapped-back local rotation).

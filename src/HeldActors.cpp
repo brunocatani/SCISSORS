@@ -54,6 +54,8 @@ namespace redux::held_actors {
         // measured against the standing pose.
         constexpr float kFootYankGame=50.0f,kFootYankCooldownSeconds=2.0f,kPendingKnockSeconds=0.3f;
         constexpr std::string_view kFootBones[]{"LLeg_Foot"sv,"RLeg_Foot"sv,"LLeg_Calf"sv,"RLeg_Calf"sv};
+        // The hand this far from where it took hold (14 cm) pulls with the whole body's give.
+        constexpr float kFullPullGame=10.0f;
 
         constexpr rock::api::Hand handOf(std::size_t index){return index==0?rock::api::Hand::Right:rock::api::Hand::Left;}
         float length(const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
@@ -198,7 +200,14 @@ namespace redux::held_actors {
                     // The first hand on him steers; a new limb sets a new rest.
                     if(!held->hands&&held->body!=state.primaryBodyId){release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;}
                     held->hands|=1u<<i;
-                    active_ragdoll::giveWay(actor,state.primaryBodyId);
+                    // How far the hand has drawn away from the limb since it took hold.
+                    RE::NiPoint3 limb{};float pull=0.0f;
+                    if(motion.valid&&bodyPosition(api,state.primaryBodyId,limb)) {
+                        const float apart=length(limb-(motion.local+origin));
+                        if(motion.gripBody!=state.primaryBodyId){motion.gripBody=state.primaryBodyId;motion.gripDistance=apart;}
+                        pull=(apart-motion.gripDistance)/kFullPullGame;
+                    }
+                    active_ragdoll::giveWay(actor,state.primaryBodyId,pull);
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {
                         RE::NiPoint3 foot{};const auto root=actor->GetPosition();
                         if(bodyPosition(api,state.primaryBodyId,foot)&&(foot.x-root.x)*(foot.x-root.x)+(foot.y-root.y)*(foot.y-root.y)>kFootYankGame*kFootYankGame) {
@@ -216,7 +225,7 @@ namespace redux::held_actors {
                 auto* released=liveActor(motion.heldForm);
                 if(released&&speed>kYankMetresPerSecond)
                     knockDown(released,motion.velocity,std::clamp((speed-kYankMetresPerSecond)*2.0f,0.0f,4.0f),"yanked on release");
-                motion.heldForm=0;
+                motion.heldForm=0;motion.gripBody=0;
             }
         }
 
