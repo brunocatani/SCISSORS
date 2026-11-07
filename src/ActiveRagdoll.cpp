@@ -1141,9 +1141,25 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // those motions, so whoever retires an owner puts it back before anything
         // else: a corpse left at zero would float. Per owner and ragdoll bone: the
         // body Update made weightless (0: none, body 0 is the world's) and the
-        // factor it had (float bits).
+        // library entry to restore.
+        //
+        // A factor lives in an entry of the world's motion properties library, which the
+        // native's setter adds to and never trims, without searching when the entry is
+        // exclusive. Sessions went wrong after about 114 acquires, what a new entry on each
+        // of 36 calls per acquire gives: past id 4096 a body could be made weightless but
+        // neither read back nor restored, and the death fall's support then lifted it like
+        // reverse gravity. So the native makes each entry's weightless twin once, and from
+        // then on a body only switches between the two ids, which also puts back exactly
+        // what it had. The scan report's motionEntries shows the library staying level.
         constexpr std::uint32_t kLiftTries=90;
-        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> weightlessBodies{},weightlessFactors{};
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> weightlessBodies{},weightlessEntries{};
+        // Library ids are 16 bits and per world. weightlessTwin: 0 is none (a twin is always
+        // added after the engine's first entry). normalTwin holds id + 1, 0 is none, because
+        // a body can start on entry 0. Update thread only.
+        std::array<std::uint16_t,0x10000> weightlessTwin{};
+        std::array<std::uint32_t,0x10000> normalTwin{};
+        void* twinsWorld{};
+        havok::physics::BodyGravityWriteStatus lastLiftRefusal{};
         // The world and module those bodies live in; null world once it is gone.
         std::atomic<const RPS::Runtime::RuntimeModule*> gravityModule{};
         std::atomic<void*> gravityWorld{};
@@ -1154,29 +1170,45 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             RagdollSkeleton skeleton{};
             if(!physicsWorld.ready()||!ragdollSkeleton(actor,skeleton))return false;
             const havok::physics::BodyGravityApi gravity{physicsWorld.module(),physicsWorld.world()};
+            if(twinsWorld!=physicsWorld.world()){weightlessTwin.fill(0);normalTwin.fill(0);twinsWorld=physicsWorld.world();}
             bool all=true;
             for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
                 const auto id=skeleton.bodies[bone];auto& listed=weightlessBodies[owner*kMaxRagdollBones+bone];
                 if(id==kNoRagdollBody||!id||listed.load(std::memory_order_relaxed)==id)continue;
-                const auto result=gravity.setBodyFactor(havok::physics::BodyId{id},0.0f);
-                if(!result.applied()){all=false;continue;}
-                weightlessFactors[owner*kMaxRagdollBones+bone].store(floatBits(result.before.gravityFactor!=0.0f?result.before.gravityFactor:1.0f),std::memory_order_relaxed);
+                const havok::physics::BodyId body{id};
+                havok::physics::BodyGravitySnapshot now{};
+                {
+                    const havok::physics::WorldReadGuard guard{physicsWorld.module(),physicsWorld.world()};
+                    if(guard.active())now=gravity.read(guard,body);
+                }
+                if(!now.valid){lastLiftRefusal=havok::physics::BodyGravityWriteStatus::BodyUnavailable;all=false;continue;}
+                const auto entry=now.motionPropertiesId;
+                std::uint16_t restore=entry;
+                if(const auto normal=normalTwin[entry])restore=static_cast<std::uint16_t>(normal-1); // Still on a twin: a restore never got through.
+                else if(const auto twin=weightlessTwin[entry]) {
+                    const auto result=gravity.setBodyProperties(body,twin);
+                    if(!result.applied()){lastLiftRefusal=result.status;all=false;continue;}
+                }
+                else if(now.gravityFactor!=0.0f) {
+                    const auto result=gravity.setBodyFactor(body,0.0f);
+                    if(!result.applied()){lastLiftRefusal=result.status;all=false;continue;}
+                    weightlessTwin[entry]=result.after.motionPropertiesId;normalTwin[result.after.motionPropertiesId]=std::uint32_t{entry}+1;
+                }
+                weightlessEntries[owner*kMaxRagdollBones+bone].store(restore,std::memory_order_relaxed);
                 listed.store(id,std::memory_order_release);
             }
             return all;
         }
-        // A retired owner's bodies the native refused to restore (an actor placed
-        // before his graph first ran has them keyframed), retried by Update until
-        // they turn dynamic again, which the engine's own ragdoll does: until then
-        // gravity does nothing to them. Update thread only.
-        struct LateWeight {RE::ActorHandle actor{};std::uintptr_t root{};std::uint32_t form{},body{},factor{};};
+        // A retired owner's bodies whose restore was refused, retried by Update.
+        // Update thread only.
+        struct LateWeight {RE::ActorHandle actor{};std::uintptr_t root{};std::uint32_t form{},body{},entry{};};
         std::array<LateWeight,kMaxRagdollBones*2> lateWeights{};
         void retryLateWeights(const havok::physics::BodyGravityApi& gravity) noexcept {
             for(auto& late:lateWeights) {
                 if(!late.form)continue;
                 auto actor=late.actor.get();
                 if(!actor||actor->GetFormID()!=late.form||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=late.root){late={};continue;}
-                if(gravity.setBodyFactor(havok::physics::BodyId{late.body},bitsFloat(late.factor)).applied())late={};
+                if(gravity.setBodyProperties(havok::physics::BodyId{late.body},static_cast<std::uint16_t>(late.entry)).applied())late={};
             }
         }
         // Owning him again takes these bodies back.
@@ -1192,13 +1224,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto& listed=weightlessBodies[owner*kMaxRagdollBones+bone];
                 auto id=listed.load(std::memory_order_acquire);
                 if(!id)continue;
-                const auto factor=weightlessFactors[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
+                const auto entry=weightlessEntries[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
                 if(module&&world) {
                     const havok::physics::BodyGravityApi gravity{*module,world};
-                    if(!gravity.setBodyFactor(havok::physics::BodyId{id},bitsFloat(factor)).applied()) {
+                    if(!gravity.setBodyProperties(havok::physics::BodyId{id},static_cast<std::uint16_t>(entry)).applied()) {
                         if(!actor)continue;
                         bool kept=false;
-                        for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),actor->GetFormID(),id,factor};kept=true;break;}
+                        for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),actor->GetFormID(),id,entry};kept=true;break;}
                         if(!kept)spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: no room to retry",id);
                     }
                 }
@@ -2293,7 +2325,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(distanceSquared(position,frame.hmdPosition)>retain*retain){release(slot,true,"out of range");continue;}
             if(!slot.weightless&&slot.liftTries<kLiftTries&&havokHere) {
                 slot.weightless=liftWeight(api.havok,actor.get(),ownerSlot);
-                if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates",form,kLiftTries);
+                if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates: {}",form,kLiftTries,havok::physics::toString(lastLiftRefusal));
             }
             if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,frame.havokToGame,ownerSlot);
             if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
@@ -2318,8 +2350,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
         if((_scanReport-=delta)<=0) {
-            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units",
-                _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f);
+            std::int32_t motionEntries=-1;
+            if(havokHere) {
+                const havok::physics::WorldReadGuard guard{api.havok.module(),api.havok.world()};
+                motionEntries=havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()}.motionPropertiesCount(guard);
+            }
+            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units motionEntries={}",
+                _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f,motionEntries);
             _scan={};_scanReport=5.0f;
         }
         _logInterval-=delta;
