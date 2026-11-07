@@ -68,7 +68,6 @@ namespace redux::ragdoll_impacts {
         constexpr float kMaxShoveSpeed=4.0f;
         // A body this low over his root is on the floor: nothing presses it down (game units).
         constexpr float kFloorBodyGame=25.0f;
-        constexpr std::uint32_t kBipedLayer=8; // active ragdoll limbs
         constexpr std::size_t kQueue=32,kMaxLimbs=active_ragdoll::kMaxRagdollBones,kMaxNodes=512;
         // Detailed shot lines: at most this many per second, in bursts of kDetailBurst.
         constexpr float kDetailPerSecond=4.0f,kDetailBurst=8.0f,kReportSeconds=5.0f;
@@ -112,8 +111,9 @@ namespace redux::ragdoll_impacts {
             float mass{},inverseInertia{}; // the largest of its three axes
             bool live{};
         };
-        // The dynamic Biped bodies of the actor's 3D (its active ragdoll),
-        // each matched to its ragdoll bone through the ragdoll's own body map.
+        // The dynamic bodies of the actor's 3D that are his ragdoll's limbs, each
+        // matched to its bone through the ragdoll's own body map. Without the map
+        // every dynamic body counts and a shot pushes without loosening.
         std::size_t collect(Services& api,RE::NiAVObject* root,const active_ragdoll::RagdollSkeleton* skeleton,std::array<Limb,kMaxLimbs>& out) {
             std::array<RE::NiAVObject*,kMaxNodes> nodes{};nodes[0]=root;
             std::size_t cursor=0,pending=1,count=0;
@@ -123,10 +123,13 @@ namespace redux::ragdoll_impacts {
                     havok::BodySample sample{};
                     const auto id=api.havok.resolve(collision);
                     // hknp body flags: 2 dynamic, 4 keyframed.
-                    if(id!=havok::kInvalidBody&&api.read(id,sample)&&(sample.flags&6)==2&&(sample.filter&0x7F)==kBipedLayer) {
-                        auto& limb=out[count++];limb={};limb.identity=sample.identity;limb.name=node->name.c_str();
+                    if(id!=havok::kInvalidBody&&api.read(id,sample)&&(sample.flags&6)==2) {
+                        std::int32_t bone=-1;
                         for(std::uint32_t b=0;skeleton&&b<skeleton->count;++b)
-                            if(skeleton->bodies[b]==sample.identity.body){limb.bone=static_cast<std::int32_t>(b);break;}
+                            if(skeleton->bodies[b]==sample.identity.body){bone=static_cast<std::int32_t>(b);break;}
+                        if(!skeleton||bone>=0) {
+                            auto& limb=out[count++];limb={};limb.identity=sample.identity;limb.name=node->name.c_str();limb.bone=bone;
+                        }
                     }
                 }
                 if(auto* branch=node->IsNode()) {
@@ -297,8 +300,8 @@ namespace redux::ragdoll_impacts {
         std::size_t bodied=0;for(std::uint32_t b=0;mapped&&b<skeleton.count;++b)bodied+=skeleton.bodies[b]!=active_ragdoll::kNoRagdollBody;
         if(mapped&&matched!=bodied&&!_mappingReported) {
             _mappingReported=true;
-            spdlog::warn("Ragdoll shots: the ragdoll's bone map names {} bodies but {} of {} limb bodies match (actor={:08X} bone0={} limb0={}); unmatched limbs push without loosening",
-                bodied,matched,limbCount,first->form,skeleton.bodies[0],limbs[0].identity.body);
+            spdlog::warn("Ragdoll shots: the ragdoll's bone map names {} bodies but his 3D holds {} of them (actor={:08X} bone0={} limb0={})",
+                bodied,matched,first->form,skeleton.bodies[0],limbs[0].identity.body);
         }
         // Logged after the world lock is released.
         // speed/spin: the body right after the impulse (Havok units/s, rad/s).

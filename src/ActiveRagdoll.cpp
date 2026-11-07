@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <intrin.h>
 
 namespace redux::active_ragdoll {
     namespace {
@@ -228,6 +229,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The manager entry is the claim: whoever exchanges it to 0 (Update's
         // release or a native add) retires the owner, exactly once.
         std::array<std::atomic<std::uintptr_t>,kDriverSlots> ownedDrivers{};
+        std::array<std::atomic<std::uintptr_t>,kDriverSlots> ownedGraphs{}; // the drivers' graphs
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedActors{},ownedManagers{};
         // Per owner: a seated or special-idle actor that dies or passes out
         // goes limp (set by Update, read by the drive hook).
@@ -508,6 +510,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Pose authority (defined with the skeleton readers below).
         void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
         void applyPose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
+        void restoreFootIk(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
+        void applyFootIk(std::size_t slot,std::uintptr_t driver,void* context,void* output,TrackMaster* master) noexcept;
         // True on this thread while an owned driver's native driveToPose or
         // postPhysics runs: both call mapPose synchronously.
         thread_local bool freeBoneLengths{};
@@ -551,7 +555,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
                 auto* master=tracks(output);
-                restore(slot,key,master);restorePose(slot,key,master);
+                restore(slot,key,master);restorePose(slot,key,master);restoreFootIk(slot,key,master);
                 const auto applied=limping?applyLimp(output):apply(output,deltaSeconds);
                 switch(applied) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);
@@ -560,6 +564,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
                 }
                 if(applied==Applied::Forced&&!limping)loosenBones(slot,key,master,deltaSeconds);
+                if(applied==Applied::Forced&&!limping)applyFootIk(slot,key,context,output,master);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
                 break;
@@ -973,6 +978,75 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto* at=pose+static_cast<std::size_t>(done.bones[i])*kPoseBoneBytes;
                 if(done.bones[i]<bones&&std::memcmp(at,done.written[i].data(),kPoseBoneBytes)==0)std::memcpy(at,done.original[i].data(),kPoseBoneBytes);
             }
+        }
+        // Foot placement (bActiveRagdollFootIk). Only the graph's no-ragdoll update
+        // (1416A5360, both sites of 1416B0060) runs the engine's foot IK; the update of
+        // a graph with a world and an owned ragdoll (1416A40B0) never does, so an owner's
+        // feet would aim at the animation's flat ground. So it runs here, on the pose the
+        // drive reads, as 1416A5360 runs it: under the world's read lock unless this
+        // thread already holds the step (thread-local byte +0x1529), on the same
+        // conditions. Its world-from-model correction is not kept, because the ragdoll
+        // aims from the actor's own root. The legs are put back before each drive, so
+        // substeps never compound it, as for the pose below.
+        constexpr std::uintptr_t kFootIk=0x16B0060,kFootIkCallA=0x16A56E5,kFootIkCallB=0x16A595E,kWorldReadLock=0x1DF5FF0,kWorldReadUnlock=0x1DF6010,kFootIkEnable=0x38673D0,kTlsIndex=0x689CACC;
+        constexpr std::uintptr_t kGraphFootIkDriver=0x220,kGraphData=0x240,kGraphFootIkArgs=0x2A0,kGraphFootIkLast=0x388,kGraphDoFootIk=0x3C9,kDataSetup=0x40,kSetupFootIkInfo=0x98,kBhkHknpWorld=0x60;
+        constexpr std::size_t kTlsInStep=0x1529,kFootEditBones=6;
+        using FootIkCall=void(*)(void*,void*,void*,void*,void*);
+        using WorldLockCall=void(*)(void*);
+        std::atomic<bool> footIkOn{};bool footIkReady{};
+        std::atomic<std::uint64_t> footIkRuns{},footIkMoved{};
+        struct FootEdit {
+            std::uintptr_t driver{};TrackMaster* master{};
+            std::array<std::int16_t,kFootEditBones> bones{};
+            std::array<std::array<std::byte,kPoseBoneBytes>,kFootEditBones> original{},written{};
+        };
+        std::array<FootEdit,kDriverSlots> footEdits{};
+        void restoreFootIk(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept {
+            auto& edit=footEdits[slot];
+            if(!edit.master)return;
+            const auto done=edit;edit={};
+            std::int32_t bones=0;auto* pose=done.driver==driver&&done.master==master?poseTrack(master,bones):nullptr;
+            for(std::size_t i=0;pose&&i<kFootEditBones;++i) {
+                auto* at=pose+static_cast<std::size_t>(done.bones[i])*kPoseBoneBytes;
+                if(done.bones[i]<bones&&std::memcmp(at,done.written[i].data(),kPoseBoneBytes)==0)std::memcpy(at,done.original[i].data(),kPoseBoneBytes);
+            }
+        }
+        // What the game's own update asks before it runs foot IK on this graph.
+        bool footIkWanted(std::uintptr_t graph) noexcept {
+            if(!graph||!read<std::uint8_t>(REL::Module::get().base()+kFootIkEnable)||!read<std::uint8_t>(graph+kGraphDoFootIk))return false;
+            if(!read<std::uintptr_t>(graph+kGraphFootIkDriver)||!read<std::uintptr_t>(graph+kGraphFootIkLast))return false;
+            const auto data=read<std::uintptr_t>(graph+kGraphData);const auto setup=data?read<std::uintptr_t>(data+kDataSetup):0;
+            return setup&&read<std::uintptr_t>(setup+kSetupFootIkInfo);
+        }
+        void applyFootIk(std::size_t slot,std::uintptr_t driver,void* context,void* output,TrackMaster* master) noexcept {
+            if(!footIkReady||!footIkOn.load(std::memory_order_relaxed)||slot%Runtime::kGraphCapacity||!master)return;
+            const auto graph=ownedGraphs[slot].load(std::memory_order_acquire);
+            if(!footIkWanted(graph))return;
+            std::int32_t bones=0;auto* pose=poseTrack(master,bones);
+            const auto* map=pose?legMap(driver,bones):nullptr;
+            if(!map||master->numTracks<=0)return;
+            const std::array<std::int16_t,kFootEditBones> legs{map->thigh[0],map->thigh[1],map->calf[0],map->calf[1],map->foot[0],map->foot[1]};
+            for(const auto bone:legs)if(bone<0||bone>=bones)return;
+            auto& rootHeader=reinterpret_cast<TrackHeader*>(master+1)[0];
+            std::array<std::byte,kPoseBoneBytes> root{};std::memcpy(root.data(),data(master,rootHeader),root.size());
+            FootEdit edit{driver,master,legs};
+            for(std::size_t i=0;i<legs.size();++i)std::memcpy(edit.original[i].data(),pose+static_cast<std::size_t>(legs[i])*kPoseBoneBytes,kPoseBoneBytes);
+            const auto base=REL::Module::get().base();
+            const auto bhk=read<std::uintptr_t>(graph+kGraphWorld);
+            const auto* inStep=*reinterpret_cast<std::byte**>(__readgsqword(0x58)+static_cast<std::uintptr_t>(read<std::uint32_t>(base+kTlsIndex))*8)+kTlsInStep;
+            const auto lock=bhk&&*inStep==std::byte{0}?read<std::uintptr_t>(bhk+kBhkHknpWorld):0;
+            if(lock)reinterpret_cast<WorldLockCall>(base+kWorldReadLock)(reinterpret_cast<void*>(lock));
+            reinterpret_cast<FootIkCall>(base+kFootIk)(reinterpret_cast<void*>(read<std::uintptr_t>(graph+kGraphFootIkDriver)),context,output,reinterpret_cast<void*>(graph+kGraphFootIkArgs),reinterpret_cast<void*>(read<std::uintptr_t>(graph+kGraphFootIkLast)));
+            if(lock)reinterpret_cast<WorldLockCall>(base+kWorldReadUnlock)(reinterpret_cast<void*>(lock));
+            std::memcpy(data(master,rootHeader),root.data(),root.size());
+            bool moved=false;
+            for(std::size_t i=0;i<legs.size();++i) {
+                std::memcpy(edit.written[i].data(),pose+static_cast<std::size_t>(legs[i])*kPoseBoneBytes,kPoseBoneBytes);
+                moved|=std::memcmp(edit.written[i].data(),edit.original[i].data(),kPoseBoneBytes)!=0;
+            }
+            footIkRuns.fetch_add(1,std::memory_order_relaxed);
+            if(moved)footIkMoved.fetch_add(1,std::memory_order_relaxed);
+            footEdits[slot]=edit;
         }
         void writeRotation(std::byte* pose,std::int32_t bone,const pose_math::Quat& q) {
             const float v[4]{q.x,q.y,q.z,q.w};std::memcpy(pose+static_cast<std::size_t>(bone)*kPoseBoneBytes+kPoseRotation,v,sizeof(v));
@@ -1461,14 +1535,17 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const float scale=root?root->world.scale:1.0f;
             return std::isfinite(scale)&&scale>0.1f?scale:1.0f;
         }
-        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,kTurnBones>& turned,float scale) {
+        void publishDrivers(std::uintptr_t manager,const std::uintptr_t* graphs,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,kTurnBones>& turned,float scale) {
             for(std::size_t i=0;i<ownedManagers.size();++i)if(ownedManagers[i].load(std::memory_order_relaxed)==manager) {
                 ownerScales[i].store(scale,std::memory_order_relaxed);
                 for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
-                for(std::uint32_t g=0;g<count;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);
+                for(std::uint32_t g=0;g<count;++g){ownedGraphs[i*Runtime::kGraphCapacity+g].store(graphs[g],std::memory_order_release);ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
                 return;
             }
         }
+        // Per owner: his ragdoll's limb bodies (0: none), published by Update from
+        // the validated bone map, so a question about a body touches no engine memory.
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> limbBodies{};
         // True for the one caller that retired the owner; a native caller
         // records its call site for Update's release report.
         bool claimOwner(std::uintptr_t manager,std::uint32_t site=0,std::size_t* claimed=nullptr) {
@@ -1479,8 +1556,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
                 limp[i].store(false,std::memory_order_relaxed);clearInputs(i);
+                for(std::uint32_t b=0;b<kMaxRagdollBones;++b)limbBodies[i*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
                 for(std::size_t b=0;b<kTurnBones;++b)nodeTurns[i*kTurnBones+b].node.store(0,std::memory_order_release);
-                for(std::size_t g=0;g<Runtime::kGraphCapacity;++g)ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);
+                for(std::size_t g=0;g<Runtime::kGraphCapacity;++g){ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);ownedGraphs[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);}
                 return true;
             }
             return false;
@@ -1867,6 +1945,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         return false;
     }
+    bool isLimb(const void* actor,std::uint32_t body) noexcept {
+        const auto key=reinterpret_cast<std::uintptr_t>(actor);
+        if(!key||!body||body==kNoRagdollBody)return false;
+        for(std::size_t owner=0;owner<ownedActors.size();++owner) {
+            if(ownedActors[owner].load(std::memory_order_acquire)!=key)continue;
+            for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone)if(limbBodies[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed)==body)return true;
+            return false;
+        }
+        return false;
+    }
     void loosen(std::size_t owner,std::uint32_t count,std::uint32_t bone,float strength,std::uint32_t recoverMs) noexcept {
         if(owner>=Runtime::kActorCapacity||!count||count>kMaxRagdollBones||bone>=count||!(strength>0.0f))return;
         strength=(std::min)(strength,1.0f);
@@ -1998,6 +2086,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         skeletonReady=read<std::uintptr_t>(base+kRagdollInterfaceVtable+kSkeletonGetterSlot)==base+kSkeletonGetter&&
             std::memcmp(reinterpret_cast<void*>(base+kSkeletonGetter),"\x48\x8b\x41\x18\x48\x8b\x40\x40\xc3",9)==0;
         if(!skeletonReady)spdlog::warn("Active ragdoll skeleton getter preflight failed; shots push limbs without loosening them");
+        // Optional: foot placement on the drive's pose, through the game's two call
+        // sites of its foot IK and its world read lock (ADD RCX,0x6D8; JMP).
+        footIkReady=callTargets(base,kFootIkCallA,kFootIk)&&callTargets(base,kFootIkCallB,kFootIk)&&
+            std::memcmp(reinterpret_cast<void*>(base+kWorldReadLock),"\x48\x81\xc1\xd8\x06\x00\x00\xe9",8)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+kWorldReadUnlock),"\x48\x81\xc1\xd8\x06\x00\x00\xe9",8)==0;
+        if(!footIkReady)spdlog::warn("Active ragdoll foot IK preflight failed; feet follow the animation's flat ground");
         // Optional: shot stumbles steer the root only through the verified
         // move call (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
         steeringReady=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
@@ -2056,6 +2150,41 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add, set-world and driver-reset sites verified");return true;
     }
 
+    // Update, while the owner's graphs are validated: his limb bodies from his
+    // ragdoll's bone map, and which of them are arms, by their nodes' names.
+    void Runtime::publishLimbs(Services& api,Owned& owned,const RE::Actor* actor) {
+        RagdollSkeleton skeleton{};
+        if(owned.limbsKnown||!api.havok.ready()||!ragdollSkeleton(actor,skeleton))return;
+        std::uint32_t biped=0,noCc=0,other=0;
+        const auto index=static_cast<std::size_t>(&owned-_owned.data());
+        for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
+            const auto id=skeleton.bodies[bone];
+            if(id==kNoRagdollBody||!id)continue;
+            havok::BodySample sample{};
+            if(!api.read(id,sample))return; // Retried next update.
+            const auto layer=sample.filter&0x7F;
+            (layer==8?biped:layer==33?noCc:other)++;
+            const auto* node=reinterpret_cast<RE::NiAVObject*>(sample.identity.ownerNode);
+            const auto* name=node?node->name.c_str():nullptr;
+            if(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
+            limbBodies[index*kMaxRagdollBones+bone].store(id,std::memory_order_relaxed);
+        }
+        owned.limbsKnown=true;
+        spdlog::info("Active ragdoll limbs: actor={:08X} bones={} arms={} onBiped={} onBipedNoCC={} onOtherLayers={} footIk={}",owned.form,skeleton.count,owned.armCount,biped,noCc,other,footIkWanted(owned.graphs[0]));
+    }
+    void Runtime::publishArmPass(Services& api,bool allowed) {
+        std::array<std::uint32_t,kActorCapacity*kMaxArmBodies> bodies{};std::uint32_t count=0;
+        if(allowed)for(std::size_t i=0;i<_owned.size();++i) {
+            const auto& slot=_owned[i];
+            // A limp ragdoll (he died or passed out) gets the world back.
+            if(!slot.form||!slot.limbsKnown||limp[i].load(std::memory_order_relaxed))continue;
+            for(std::uint32_t arm=0;arm<slot.armCount;++arm)bodies[count++]=slot.arms[arm];
+        }
+        if(count==_armPassCount&&std::equal(bodies.begin(),bodies.begin()+count,_armPass.begin()))return;
+        const auto status=api.native->setStaticContactPass(api.owner,bodies.data(),count);
+        if(status!=Status::Ok){spdlog::warn("Active ragdoll: ROCK refused {} arm bodies passing static bodies: status {}",count,static_cast<std::uint32_t>(status));return;}
+        _armPass=bodies;_armPassCount=count;
+    }
     void Runtime::block(std::uint32_t form,float seconds) {
         for(auto& entry:_cooldowns)if(entry.form==form||!entry.form){entry={form,seconds};return;}
     }
@@ -2090,14 +2219,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: refused {} writes to joint blocks the engine had freed or replaced",owned.form,reason,gone);
         owned={};
     }
+    void Runtime::retire(const ni::Frame& frame) {
+        // ROCK drops an owner's static pass list as it retires him.
+        _armPassCount=0;
+        clear(frame.world&&frame.bhkWorld&&frame.world==_world,"cleared: ROCK retired the frame");
+    }
     void Runtime::clear(bool worldLive,const char* why) {
         profile::ragdolls.store(0,std::memory_order_relaxed);
         if(!worldLive){gravityWorld.store(nullptr,std::memory_order_release);jointWorld.store(0,std::memory_order_release);}
         for(auto& owned:_owned)release(owned,worldLive,why);
         _world=0;_discovery=0;
-    }
-    void Runtime::retire(const ni::Frame& frame) {
-        clear(frame.world&&frame.bhkWorld&&frame.world==_world,"cleared: ROCK retired the frame");
     }
     // A ragdoll comes back into the world with its bodies where they were when
     // it was last removed, however far the actor has walked since, and the
@@ -2189,7 +2320,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         slot->heading=actor->data.angle.z;
         dropLateWeights(actor->GetFormID());
         const auto turned=turnNodesOf(actor->Get3D());
-        publishDrivers(manager,graphs.drivers.data(),graphs.count,turned,usableScale(actor->Get3D()));
+        publishDrivers(manager,graphs.graphs.data(),graphs.drivers.data(),graphs.count,turned,usableScale(actor->Get3D()));
         // Before the first physics step: the engine's narrow limits fling whatever pose the
         // animation holds, and a flung limb can end under the floor.
         slot->jointsWide=widenJoints(actor,graphs.drivers[0],frame.world,frame.havokToGame,static_cast<std::size_t>(slot-_owned.data()));
@@ -2253,6 +2384,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld) {
             clear(frame.worldReady&&frame.world==_world,!installed||!api.settings.activeRagdoll?"cleared: active ragdoll off":
                 !frame.worldReady?"cleared: world not ready":"cleared: no physics world");
+            publishArmPass(api,false);
             return;
         }
         // Menus freeze graph updates; owned actors are held, not released.
@@ -2264,6 +2396,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
         if(havokHere)retryLateWeights(havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()});
         jointHavokToGame.store(frame.havokToGame,std::memory_order_relaxed);
+        footIkOn.store(api.settings.footIk,std::memory_order_relaxed);
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
@@ -2295,7 +2428,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             // release() empties the slot: the form is kept for the block.
             const auto form=slot.form;
-            if(knocked(actor.get())||!published(slot.manager)){release(slot,false,"native ragdoll");block(form,kBlockSeconds);continue;}
+            if(knocked(actor.get())||!published(slot.manager)) {
+                // A driver reset (the actor waking up, leaving a sit) leaves no native ragdoll
+                // in the world: the next scan can take him again, or his limbs stay keyframed
+                // and ungrabbable for the whole block, right after the blow that woke him.
+                const auto site=handBackSite[static_cast<std::size_t>(&slot-_owned.data())].load(std::memory_order_relaxed);
+                const bool reset=!knocked(actor.get())&&std::find(std::begin(kNativeResetCalls),std::end(kNativeResetCalls),static_cast<std::uintptr_t>(site))!=std::end(kNativeResetCalls);
+                release(slot,false,"native ragdoll");block(form,reset?kDiscoverySeconds:kBlockSeconds);continue;
+            }
             RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
             const auto graphs=actor->GetAnimationGraphManagerImpl(holder)&&holder&&reinterpret_cast<std::uintptr_t>(holder.get())==slot.manager?graphsOf(holder.get()):Graphs{};
             bool same=!graphs.unsupported&&graphs.count==slot.graphCount;
@@ -2328,6 +2468,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates: {}",form,kLiftTries,havok::physics::toString(lastLiftRefusal));
             }
             if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,frame.havokToGame,ownerSlot);
+            publishLimbs(api,slot,actor.get());
             if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
             // A body that got under the floor cannot climb back through it, and the drive
             // only knots its joints trying (a market NPC stayed 76 cm off for 80 seconds), so
@@ -2349,6 +2490,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
+        for(auto& slot:_owned)if(slot.form&&!slot.limbsKnown)if(auto actor=slot.handle.get())publishLimbs(api,slot,actor.get());
+        publishArmPass(api,api.settings.armsPassStatics);
         if((_scanReport-=delta)<=0) {
             std::int32_t motionEntries=-1;
             if(havokHere) {
@@ -2370,6 +2513,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
             const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
             if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
+            const auto footRuns=footIkRuns.exchange(0,std::memory_order_relaxed),footMoved=footIkMoved.exchange(0,std::memory_order_relaxed);
+            if(footRuns&&tracing.load(std::memory_order_relaxed))spdlog::info("Active ragdoll foot IK: runs={} moved={}",footRuns,footMoved);
             const auto moves=steeredMoves.exchange(0,std::memory_order_relaxed),posed=poseSteps.exchange(0,std::memory_order_relaxed),
                 rejected=poseRejected.exchange(0,std::memory_order_relaxed),attacks=refusedAttacks.exchange(0,std::memory_order_relaxed),
                 passed=passedAttacks.exchange(0,std::memory_order_relaxed);

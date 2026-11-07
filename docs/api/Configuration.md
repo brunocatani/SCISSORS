@@ -68,6 +68,9 @@ optional `SCISSORS_Redux_Developer.ini`.
 | 14 | `ShotImpacts` | Developer | `bActiveRagdollShotImpacts` | on |
 | 15 | `ShotStumbles` | Developer | `bActiveRagdollShotStumbles` | on |
 | 16 | `DeathFalls` | Developer | `bActiveRagdollDeathFalls` | on |
+| 17 | `HeldNpcFacesPlayer` | Developer | `bHeldNpcFacesPlayer` | off |
+| 18 | `ArmsPassStatics` | Developer | `bActiveRagdollArmsPassStatics` | on |
+| 19 | `FootIk` | Developer | `bActiveRagdollFootIk` | on |
 
 ## Numbers
 

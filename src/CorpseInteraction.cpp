@@ -31,8 +31,7 @@ namespace redux::corpse_interaction {
                 // A limb of an active ragdoll is a physical body driven toward
                 // the animation: the hand holds it against the actor's motors.
                 havok::BodySample limb{};
-                if(!query.farSelection&&active_ragdoll::owns(reference)&&api.read(query.body,limb)&&dynamic(limb)&&(limb.filter&0x7F)==8&&
-                    limb.identity.ownerNode&&corpse_equipment::nodeContainsNode(api,root,reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode),64)) {
+                if(!query.farSelection&&active_ragdoll::isLimb(reference,query.body)&&api.read(query.body,limb)&&dynamic(limb)) {
                     reply(output,ni::SelectionKind::DirectLiveLimb,"live-active-ragdoll-limb");return;
                 }
                 reply(output,ni::SelectionKind::Blocked,"live-actor-not-supported");return;

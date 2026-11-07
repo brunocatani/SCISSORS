@@ -9,7 +9,7 @@
 namespace redux {
     namespace config = scissors::configuration;
     struct Settings {
-        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{};
+        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{}, heldNpcFacesPlayer{}, armsPassStatics{}, footIk{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // All file access belongs to startup, explicit configuration calls and the

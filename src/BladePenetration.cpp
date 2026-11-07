@@ -15,10 +15,9 @@ namespace redux {
         constexpr std::uint32_t kAnchorFilter=(0x000Bu<<16)|15u|0x4000u;
         constexpr float kAnchorHalfExtentHavok=0.0125f,kAnchorConvexRadiusHavok=0.001f;
         // NPC bodies a blade enters: native BipedNoCC limb shapes (33) and
-        // ragdoll limbs (8, active ragdolls and native knockdowns).
+        // ragdoll limbs (8 or 33, active ragdolls and native knockdowns).
         bool penetrable(std::uint32_t layer){return layer==33||layer==8;}
-        constexpr std::uint32_t kRagdollLayer=8;
-        // A stabbed ragdoll limb closes this share of its distance from the
+        // A stabbed dynamic limb closes this share of its distance from the
         // blade's requested line each physics step, at most this fast: the
         // limb follows the hand with weight instead of snapping to it.
         constexpr float kDragGain=0.35f,kDragMaxSpeedHavok=3.0f;
@@ -248,7 +247,7 @@ namespace redux {
         const bool axial=blade::axisWorld(_blade,actual.weaponWorld,axis);
         // The limb does not hold the blade: the hand carries the entry point
         // and the next physics steps pull the limb after it.
-        _drag=axial&&_contact.layer==kRagdollLayer;
+        _drag=axial;
         if(_drag){_dragTarget=math::localPointToWorld(requested,_entryWeaponLocal);_dragAxis=axis;}
         const float speed=timed?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
         const auto penetration=blade::penetration(_part);
@@ -283,7 +282,8 @@ namespace redux {
         if(physics_math::rotationDeltaDegrees(_lastTarget,body.world)>90)return fail(StepFailure::Rotation);
         if(!_anchor.drive(api.havok,body.raw,frame.substepSeconds))return fail(StepFailure::Anchor);
         _lastTarget=body.world;
-        if(_drag&&!drag(api,body,frame.substepSeconds))_drag=false;
+        // hknp body flags: 2 dynamic, 4 keyframed. A keyframed shape follows its bone.
+        if(_drag&&(body.flags&6)==2&&!drag(api,body,frame.substepSeconds))_drag=false;
         return true;
     }
     bool BladePenetration::drag(Services& api,const havok::BodySample& body,float seconds) {

@@ -22,6 +22,10 @@ namespace redux::active_ragdoll {
     // Any thread: the actor's ragdoll is in the world, driven by Redux.
     // Compares the address only.
     bool owns(const void* actor) noexcept;
+    // Update and selection (frame thread): the owner's ragdoll names this body as
+    // a limb in its bone map. This is what makes a body a limb, never its layer:
+    // the same limbs can be on Biped (8) or BipedNoCC (33).
+    bool isLimb(const void* actor,std::uint32_t body) noexcept;
     // The actor's sit/sleep state is set (sitting, sleeping, furniture):
     // Actor+0x134 bits 19-20, as ActorState slot 0x25 reads them.
     bool seated(const RE::Actor* actor) noexcept;
@@ -123,7 +127,7 @@ namespace redux::active_ragdoll {
 
     class Runtime {
     public:
-        static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4;
+        static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4,kMaxArmBodies=12;
         // ROCK NativeInteraction Update: game frame thread, outside the physics step.
         void update(Services&,const ni::Frame&);
         // Releases every owned actor, logging why. Native removal runs only
@@ -146,6 +150,8 @@ namespace redux::active_ragdoll {
             std::uint32_t liftTries{};bool weightless{}; // his bodies' gravity is off (see liftWeight)
             bool jointsWide{}; // his joints have room for the animation's poses (see widenJoints)
             float lostCheck{},lostSeconds{}; // how long his pelvis has been off his root
+            // His arm bodies, once his bone map has been read (see publishLimbs).
+            bool limbsKnown{};std::array<std::uint32_t,kMaxArmBodies> arms{};std::uint32_t armCount{};
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
@@ -162,6 +168,11 @@ namespace redux::active_ragdoll {
         struct Placed {float gap{};std::uint32_t count{};};
         Placed placeBodies(Services&,const RE::Actor*,RE::NiAVObject* root);
         void release(Owned&,bool removeNative,const char* reason);
+        void publishLimbs(Services&,Owned&,const RE::Actor*);
+        // Tells ROCK which arms pass static bodies: the living owners' and only
+        // while settings allow it. Update only (ROCK refuses it elsewhere).
+        void publishArmPass(Services&,bool allowed);
+        std::array<std::uint32_t,kActorCapacity*kMaxArmBodies> _armPass{};std::uint32_t _armPassCount{};
         void discover(Services&,const ni::Frame&);
         void block(std::uint32_t form,float seconds);
         void reportTracking(const ni::Frame&,float delta);

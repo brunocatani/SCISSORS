@@ -105,7 +105,7 @@ namespace redux::held_actors {
         for(auto& held:_held)if(held.form==form)return &held;
         return nullptr;
     }
-    void Runtime::steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player) noexcept {
+    void Runtime::steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept {
         if(!actor||!held.hands||!held.wantedValid) {
             if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: no hand position for body {}",held.form,held.body);}
             release(held,actor);return;
@@ -125,10 +125,10 @@ namespace redux::held_actors {
             offset.y-held.rest.y+(held.wantedVelocity.y-velocity.y)*kSteerLookAheadSeconds,0.0f};
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
-        // He keeps facing whoever holds him and steps whichever way the hand
-        // takes him: turning his back to walk would wring his neck in the hand.
+        // bHeldNpcFacesPlayer: he keeps facing whoever holds him and steps whichever
+        // way the hand takes him. Otherwise he turns toward where he walks.
         const float face=std::atan2(player.x-root.x,player.y-root.y);
-        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):actor->data.angle.z,speed,&face)) {
+        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):actor->data.angle.z,speed,facesPlayer?&face:nullptr)) {
             if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: the movement lead refused him",held.form);}
             release(held,actor);return;
         }
@@ -264,7 +264,7 @@ namespace redux::held_actors {
             const bool teammate=RE::IsPlayerTeammate(*actor);
             const bool hostile=actor->GetHostileToActor(player);
             // Hostile actors fight instead of being led.
-            if(touched&&!hostile)steer(held,actor,origin);else release(held,actor);
+            if(touched&&!hostile)steer(held,actor,origin,api.settings.heldNpcFacesPlayer);else release(held,actor);
             if(!teammate) {
                 const auto previous=held.mood;
                 switch(held.mood) {

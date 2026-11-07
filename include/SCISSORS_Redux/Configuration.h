@@ -28,6 +28,9 @@ namespace scissors::configuration {
         ShotImpacts = 14,
         ShotStumbles = 15,
         DeathFalls = 16,
+        HeldNpcFacesPlayer = 17,
+        ArmsPassStatics = 18,
+        FootIk = 19,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -97,6 +100,12 @@ namespace scissors::configuration {
             "With bActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the hit, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off keeps only the push of the struck limb. Applies live."},
         Metadata{Setting::DeathFalls, Group::Developer, "bActiveRagdollDeathFalls", true,
             "With bActiveRagdollShotImpacts: a dying NPC fights the fall for about a second: his knees give way under him, a hand may go to the wound or reach out toward the fall, and he may twitch for a few seconds once down. Off leaves the game's own dead ragdoll alone. Applies live."},
+        Metadata{Setting::HeldNpcFacesPlayer, Group::Developer, "bHeldNpcFacesPlayer", false,
+            "A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. Applies live."},
+        Metadata{Setting::ArmsPassStatics, Group::Developer, "bActiveRagdollArmsPassStatics", true,
+            "With bActiveRagdoll: the arms of a living NPC whose ragdoll is active pass through walls, furniture and other fixed objects, so they never catch on them. They still hit you, your hands, your weapons, other actors and loose or moving objects. His legs and body keep every collision, and a dead or limp NPC gets all of them back. Applies live."},
+        Metadata{Setting::FootIk, Group::Developer, "bActiveRagdollFootIk", true,
+            "With bActiveRagdoll: the game's foot placement also shapes the pose the ragdoll aims at, so an NPC's feet follow stairs and slopes instead of the flat ground of the animation. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

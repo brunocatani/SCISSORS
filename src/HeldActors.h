@@ -60,7 +60,7 @@ namespace redux::held_actors {
         };
         struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{};RE::NiPoint3 gripOffset{};float gripDistance{};};
         Held* find(std::uint32_t form) noexcept;
-        void steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player) noexcept;
+        void steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept;
         void release(Held& held,RE::Actor* actor) noexcept;
         void knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept;
         void releaseHand(Services& api,const rock::api::grab::HandInteractionState& state) noexcept;
