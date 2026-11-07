@@ -511,6 +511,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void mapPoseHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
             mapPose(mapper,poseA,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
         }
+        // The owner whose first graph this thread is driving (kActorCapacity: none).
+        thread_local std::size_t driveOwner{Runtime::kActorCapacity};
+        // Defined with the joints below.
+        void followPose(std::size_t owner,const std::byte* pose) noexcept;
+        // The animation-to-ragdoll call of driveToPose: pose B is the ragdoll's aim in model space.
+        void mapPoseDriveHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
+            mapPose(mapper,poseA,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
+            if(driveOwner<Runtime::kActorCapacity)followPose(driveOwner,static_cast<const std::byte*>(poseB));
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -539,11 +548,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
                 if(applied==Applied::Forced&&!limping&&!snap)loosenBones(slot,key,master,deltaSeconds);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
+                if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
                 break;
             }
             freeBoneLengths=owned;
             driveToPose(driver,deltaSeconds,context,output);
-            freeBoneLengths=false;
+            freeBoneLengths=false;driveOwner=Runtime::kActorCapacity;
         }
 
         // The human ragdoll holds each hand on a limited hinge off the forearm,
@@ -1069,8 +1079,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // cone maximum +0x15C, plane range +0x178, twist range +0x138; type 2 hinge: range
         // +0xFC. All radians.
         constexpr std::uintptr_t kJointCone=0x15C,kJointPlanes=0x178,kJointTwist=0x138,kHingeRange=0xFC;
-        struct SavedJoint {std::atomic<std::uintptr_t> data{};bool hinge{};std::array<float,5> limits{};};
+        constexpr std::uintptr_t kJointPivotChild=0x60,kJointPivotParent=0xA0;
+        // follows: pivot moves with the pose (see followPose); child and parent are ragdoll bones.
+        struct SavedJoint {std::atomic<std::uintptr_t> data{};bool hinge{},follows{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
         std::array<SavedJoint,Runtime::kActorCapacity*kMaxRagdollBones> savedJoints{};
+        // Game units per Havok unit, for the drive thread.
+        std::atomic<float> jointHavokToGame{};
+        // Most a pivot may wander from where the engine put it, in Havok units (metres).
+        constexpr float kMaxPivotMove=0.15f;
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
         void restoreJoints(std::size_t owner) noexcept {
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
@@ -1080,6 +1096,34 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(saved.hinge){writeFloat(data+kHingeRange,saved.limits[0]);writeFloat(data+kHingeRange+4,saved.limits[1]);continue;}
                 writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
                 writeFloat(data+kJointTwist,saved.limits[3]);writeFloat(data+kJointTwist+4,saved.limits[4]);
+                if(saved.follows){writeFloat(data+kJointPivotParent,saved.pivot.x);writeFloat(data+kJointPivotParent+4,saved.pivot.y);writeFloat(data+kJointPivotParent+8,saved.pivot.z);}
+            }
+        }
+        // A shoulder moves with its collarbone in the animation, and the ragdoll has no
+        // collarbone: the joint's pivot is fixed to the chest, so wherever the animation
+        // raises or drops the shoulder the upper arm can reach only one of its aim's two
+        // ends (a T pose held the shoulder end 5 cm low, turned 7-11 degrees, with the
+        // limits wide open and the pivots together). Each drive the parent's pivot goes
+        // where the child's sits in the aim, in the parent's space, so the aim is one the
+        // joint allows: PLANCK's loosenRagdollConstraintPivots. The native writes motor
+        // targets into these same blocks at this point of the drive.
+        void followPose(std::size_t owner,const std::byte* pose) noexcept {
+            const float toGame=jointHavokToGame.load(std::memory_order_relaxed);
+            if(!(toGame>0.0f))return;
+            for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
+                const auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
+                const auto data=saved.data.load(std::memory_order_acquire);
+                if(!data||!saved.follows)continue;
+                pose_math::Vec childAt{},parentAt{};pose_math::Quat childTurn{},parentTurn{};
+                std::memcpy(&childAt,pose+saved.child*kPoseBoneBytes,sizeof(childAt));std::memcpy(&childTurn,pose+saved.child*kPoseBoneBytes+kPoseRotation,sizeof(childTurn));
+                std::memcpy(&parentAt,pose+saved.parent*kPoseBoneBytes,sizeof(parentAt));std::memcpy(&parentTurn,pose+saved.parent*kPoseBoneBytes+kPoseRotation,sizeof(parentTurn));
+                pose_math::Vec pivot{};std::memcpy(&pivot,reinterpret_cast<const void*>(data+kJointPivotChild),sizeof(pivot));
+                const auto model=childAt+pose_math::rotate(childTurn,pivot*toGame);
+                auto local=pose_math::rotate(pose_math::conjugate(parentTurn),model-parentAt)*(1.0f/toGame);
+                const auto moved=local-saved.pivot;const float size=pose_math::length(moved);
+                if(!std::isfinite(size))continue;
+                if(size>kMaxPivotMove)local=saved.pivot+moved*(kMaxPivotMove/size);
+                std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&local,sizeof(local));
             }
         }
         // The bodies went with the old 3D, and the joint data with them.
@@ -1377,6 +1421,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             {"LLeg_Calf",-150.0f,15.0f},{"RLeg_Calf",-150.0f,15.0f},{"LLeg_Foot",-60.0f,60.0f},{"RLeg_Foot",-60.0f,60.0f},
             {"LArm_ForeArm1",-90.0f,160.0f},{"RArm_ForeArm1",-90.0f,160.0f},{"LArm_Hand",-90.0f,90.0f},{"RArm_Hand",-90.0f,90.0f}};
         constexpr float kRadiansPerDegree=0.017453293f;
+        constexpr float kPivotRestGapCm=1.5f;
+        std::int16_t boneOfBody(const RagdollSkeleton& skeleton,std::uint32_t body) noexcept {
+            for(std::uint32_t bone=0;bone<skeleton.count;++bone)if(skeleton.bodies[bone]==body)return static_cast<std::int16_t>(bone);
+            return -1;
+        }
         // The animation bone name of a ragdoll body, through the ragdoll-to-animation mappings.
         const char* jointBoneName(const RagdollSkeleton& skeleton,std::uintptr_t mapper,std::uintptr_t animation,std::uint32_t body) noexcept {
             const auto names=read<std::uintptr_t>(animation+kSkeletonBones),table=read<std::uintptr_t>(mapper+kMapperSimple);const auto mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
@@ -1390,7 +1439,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             return nullptr;
         }
         // Update thread, once per owner: false until the ragdoll's joints can be read.
-        bool widenJoints(const void* actor,std::uintptr_t driver,std::uintptr_t world,std::size_t owner) noexcept {
+        bool widenJoints(const void* actor,std::uintptr_t driver,std::uintptr_t world,float toGame,std::size_t owner) noexcept {
             RagdollSkeleton skeleton{};
             if(!ragdollSkeleton(actor,skeleton)||!world)return false;
             const auto face=read<std::uintptr_t>(driver+kDriverInterface);const auto ragdoll=face?read<std::uintptr_t>(face+kInterfaceRagdoll):0;
@@ -1401,7 +1450,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto entries=read<std::uintptr_t>(world+kWorldConstraintEntries);const auto capacity=read<std::uint32_t>(world+kWorldConstraintCapacity)&0x3FFFFFFF;
             if(!ids||!entries||count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones))return false;
             const auto base=REL::Module::get().base();
-            std::uint32_t saved=0;
+            std::uint32_t saved=0,follows=0;float worstRestGap=0.0f;
+            const auto restSkeleton=read<std::uintptr_t>(ragdoll+kRagdollSkeleton);
+            const auto restAddress=restSkeleton?read<std::uintptr_t>(restSkeleton+kSkeletonReferencePose):0;
+            const auto* rest=reinterpret_cast<const std::byte*>(restAddress);
+            const auto restParents=restSkeleton?read<std::uintptr_t>(restSkeleton+kSkeletonParents):0;
+            const auto restCount=restSkeleton?read<std::int32_t>(restSkeleton+kSkeletonBoneCount):0;
             for(std::int32_t c=0;c<count;++c) {
                 const auto id=read<std::uint32_t>(ids+static_cast<std::uintptr_t>(c)*4);
                 if(id>=capacity)continue;
@@ -1416,6 +1470,20 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     if(room==std::end(kJointRooms))continue;
                     slot.hinge=false;
                     slot.limits={read<float>(data+kJointCone),read<float>(data+kJointPlanes),read<float>(data+kJointPlanes+4),read<float>(data+kJointTwist),read<float>(data+kJointTwist+4)};
+                    // The pivot follows the pose only if bodies sit on their bones: the two
+                    // pivots must meet at the skeleton's rest pose, and a joint that does not
+                    // keeps the engine's pivot (fails closed, reported below).
+                    const auto childBone=boneOfBody(skeleton,read<std::uint32_t>(entry)),parentBone=boneOfBody(skeleton,read<std::uint32_t>(entry+4));
+                    slot.child=childBone;slot.parent=parentBone;slot.follows=false;
+                    std::memcpy(&slot.pivot,reinterpret_cast<const void*>(data+kJointPivotParent),sizeof(slot.pivot));
+                    pose_math::Transform childRest{},parentRest{};
+                    if(childBone>=0&&parentBone>=0&&toGame>0.0f&&rest&&restParents&&modelAt(rest,restParents,restCount,childBone,childRest)&&modelAt(rest,restParents,restCount,parentBone,parentRest)) {
+                        pose_math::Vec childPivot{};std::memcpy(&childPivot,reinterpret_cast<const void*>(data+kJointPivotChild),sizeof(childPivot));
+                        const auto atChild=childRest.t+pose_math::rotate(childRest.q,childPivot*toGame),atParent=parentRest.t+pose_math::rotate(parentRest.q,slot.pivot*toGame);
+                        const float gap=pose_math::length(atChild-atParent)*kCentimetresPerGame;
+                        worstRestGap=(std::max)(worstRestGap,gap);
+                        slot.follows=gap<kPivotRestGapCm;follows+=slot.follows?1:0;
+                    }
                     slot.data.store(data,std::memory_order_release);++saved;
                     writeFloat(data+kJointCone,(std::max)(slot.limits[0],room->cone*kRadiansPerDegree));
                     writeFloat(data+kJointPlanes,(std::min)(slot.limits[1],room->planesMin*kRadiansPerDegree));writeFloat(data+kJointPlanes+4,(std::max)(slot.limits[2],room->planesMax*kRadiansPerDegree));
@@ -1432,6 +1500,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             // A native add that took him meanwhile restored what it saw.
             if(!owns(actor))restoreJoints(owner);
+            spdlog::info("Active ragdoll joints widened: owner={} joints={} pivots following the pose={} worst pivot gap at rest={:.2f}cm",owner,saved,follows,worstRestGap);
             return true;
         }
         void reportJoints(Services& api,const ni::Frame& frame,const void* actor,std::uintptr_t driver,std::uint32_t form) {
@@ -1563,7 +1632,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     }
     void giveWay(const void* actor,std::uint32_t body) noexcept {
         // Held bone first, then each ring around it along the skeleton.
-        constexpr std::array<float,3> kGive{1.0f,0.85f,0.5f};
+        constexpr std::array<float,5> kGive{1.0f,1.0f,0.9f,0.8f,0.6f};
         RagdollSkeleton skeleton{};
         if(!ragdollSkeleton(actor,skeleton))return;
         std::array<std::int8_t,kMaxRagdollBones> hops{};hops.fill(-1);
@@ -1694,7 +1763,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         else spdlog::warn("Active ragdoll animation update preflight failed; the bone LOD can empty an owned NPC's pose");
         bool mapSites=true;
         for(const auto call:kMapPoseCalls)mapSites=mapSites&&callTargets(base,call,kMapPose)&&std::memcmp(reinterpret_cast<void*>(base+call-8),"\xc7\x44\x24\x20\x02\x00\x00\x00",8)==0;
-        if(mapSites)for(const auto call:kMapPoseCalls)mapPose=reinterpret_cast<MapPose>(F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&mapPoseHook)));
+        if(mapSites)for(const auto call:kMapPoseCalls)mapPose=reinterpret_cast<MapPose>(F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(call==kMapPoseCalls[0]?&mapPoseDriveHook:&mapPoseHook)));
         else spdlog::warn("Active ragdoll mapper preflight failed; owned NPCs keep the engine's bone length constraint");
         // Optional: steered actors attack on unless both routes into the
         // action processor, the default-object accessor and every attack
@@ -1935,6 +2004,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         gravityModule.store(&api.havok.module(),std::memory_order_release);
         gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
         if(havokHere)retryLateWeights(havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()});
+        jointHavokToGame.store(frame.havokToGame,std::memory_order_relaxed);
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
@@ -1993,7 +2063,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 slot.weightless=liftWeight(api.havok,actor.get(),ownerSlot);
                 if(!slot.weightless&&++slot.liftTries==kLiftTries)spdlog::warn("Active ragdoll: actor={:08X} still has bodies that would not go weightless after {} updates",form,kLiftTries);
             }
-            if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,ownerSlot);
+            if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,frame.havokToGame,ownerSlot);
             if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
         }
         _discovery-=delta;
