@@ -31,6 +31,7 @@ namespace scissors::configuration {
         HeldNpcFacesPlayer = 17,
         ArmsPassStatics = 18,
         FootIk = 19,
+        CaliberForce = 20,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -106,6 +107,8 @@ namespace scissors::configuration {
             "With bActiveRagdoll: the arms of a living NPC whose ragdoll is active pass through walls, furniture and other fixed objects, so they never catch on them. They still hit you, your hands, your weapons, other actors and loose or moving objects. His legs and body keep every collision, and a dead or limp NPC gets all of them back. Applies live."},
         Metadata{Setting::FootIk, Group::Developer, "bActiveRagdollFootIk", true,
             "With bActiveRagdoll: the game's foot placement also shapes the pose the ragdoll aims at, so an NPC's feet follow stairs and slopes instead of the flat ground of the animation. Applies live."},
+        Metadata{Setting::CaliberForce, Group::Developer, "bCaliberBulletForce", true,
+            "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

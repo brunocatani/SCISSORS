@@ -1,5 +1,6 @@
 #include "RagdollImpacts.h"
 #include "ActiveRagdoll.h"
+#include "BulletForce.h"
 #include "Decals.h"
 #include "ThrownHits.h"
 #include <RE/Bethesda/Actor.h>
@@ -28,9 +29,9 @@ namespace redux::ragdoll_impacts {
         float damage{};
         RE::ObjectRefHandle handle{};
         bool close{}; // no projectile: a blow, whose reported point may lie well off any limb
-        // What the engine's own impact push does with this round's projectile record
-        // (Projectile 0x141050CE0, 0x14105A780): the record's force, or nothing when the
-        // projectile has an explosion without its bit 7 and the record lacks alt trigger.
+        // What the engine's own impact push does with this round (Projectile 0x141050CE0,
+        // 0x14105A780): the force it uses (BulletForce), or nothing when the projectile has
+        // an explosion without its bit 7 and the record lacks alt trigger.
         float recordForce{-1.0f};
         std::uint32_t explosion{};
         bool enginePushes{};
@@ -204,7 +205,7 @@ namespace redux::ragdoll_impacts {
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);
             if(const auto* projectile=data.ammo?data.ammo->data.projectile:nullptr) {
                 const auto* explosion=projectile->data.explosionType;
-                shot.recordForce=projectile->data.force;
+                shot.recordForce=bullet_force::effectiveForce(data.ammo,projectile);
                 shot.explosion=explosion?explosion->GetFormID():0u;
                 shot.enginePushes=!explosion||(explosion->data.flags&0x80u)||(projectile->data.flags&0x4u);
             }

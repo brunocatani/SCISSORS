@@ -1,4 +1,5 @@
 #include "Services.h"
+#include "BulletForce.h"
 #include "NpcCollision.h"
 #include "BladePenetration.h"
 #include "CorpseInteraction.h"
@@ -94,6 +95,7 @@ namespace redux {
             death_falls::trace(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
+            bullet_force::enable(_services.settings.caliberForce);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
             // The wound test mode promises hits never push NPCs.
             ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::steering());
@@ -258,7 +260,7 @@ namespace redux {
         case F4SE::MessagingInterface::kGameDataReady:
             // Before connect() can find a version mismatch.
             if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS Redux: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
-            blood::bindArt();movement::bindNames();active_ragdoll::bindActions();runtime().connect();break;
+            blood::bindArt();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
         case F4SE::MessagingInterface::kPostLoadGame:
@@ -292,6 +294,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(!redux::native_melee::install())return false;
         // Optional: a failed preflight leaves throws with the engine.
         (void)redux::thrown_hits::install();
+        // Optional: a failed preflight leaves every round its record's force.
+        (void)redux::bullet_force::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=redux::actor_hits::install();

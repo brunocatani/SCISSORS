@@ -92,6 +92,7 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | `bActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
 | `bActiveRagdollArmsPassStatics` | `true` | With active ragdoll, a living NPC's arms pass through walls, furniture and other fixed objects so they never catch on them. They still hit you, your hands and weapons, other actors and loose or moving objects. |
 | `bActiveRagdollFootIk` | `true` | With active ragdoll, the game's foot placement shapes the pose the ragdoll aims at, so feet follow stairs and slopes. |
+| `bCaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
 | `bHeldNpcFacesPlayer` | `false` | A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. |
 | `fRagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
 | `fRagdollStumbleForce` | `1.0` | How hard a hit pushes an NPC off balance (0 to 3). |

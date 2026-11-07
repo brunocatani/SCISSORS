@@ -71,6 +71,7 @@ optional `SCISSORS_Redux_Developer.ini`.
 | 17 | `HeldNpcFacesPlayer` | Developer | `bHeldNpcFacesPlayer` | off |
 | 18 | `ArmsPassStatics` | Developer | `bActiveRagdollArmsPassStatics` | on |
 | 19 | `FootIk` | Developer | `bActiveRagdollFootIk` | on |
+| 20 | `CaliberForce` | Developer | `bCaliberBulletForce` | on |
 
 ## Numbers
 
