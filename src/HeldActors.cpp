@@ -114,8 +114,8 @@ namespace redux::held_actors {
         // him, and a seated actor stays in his furniture.
         if(held.footHeld||active_ragdoll::seated(actor)){release(held,actor);return;}
         const auto root=actor->GetPosition();
-        // The hand's wanted place, not the limb's: a live limb gives little
-        // under ROCK's capped hold, so it would hardly report a pull at all.
+        // The hand's wanted place, not the limb's: the limb's joints and the
+        // rest of his body decide where it ends up, so it reports a pull late.
         // The rest stays in the world because he turns while led, and a rest
         // turning with him would throw the limb around and walk him for it.
         const RE::NiPoint3 offset{held.wanted.x-root.x,held.wanted.y-root.y,0.0f};
