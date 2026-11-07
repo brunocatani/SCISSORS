@@ -607,6 +607,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     if(parent==map.hands[0]||parent==map.hands[1]){map.below[i]=true;break;}
                     parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(parent)*2);
                 }
+                // A collarbone has no body and only links the chest to the upper arm, whose node
+                // is written from its body: the animation's stands, where the mapper turned the
+                // left one 3-8 degrees off it.
+                if(const auto* name=boneName(bones,i);name&&(std::strcmp(name,"RArm_Collarbone")==0||std::strcmp(name,"LArm_Collarbone")==0))map.below[i]=true;
             }
             map.skeleton=skeleton;map.parents=parents;map.bones=bones;map.count=count;return present();
         }
