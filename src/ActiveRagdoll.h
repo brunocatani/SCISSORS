@@ -135,6 +135,7 @@ namespace redux::active_ragdoll {
             float travelled{},turned{},heading{}; // tracking report: since the last one
             std::uint32_t liftTries{};bool weightless{}; // his bodies' gravity is off (see liftWeight)
             bool jointsWide{}; // his joints have room for the animation's poses (see widenJoints)
+            float lostCheck{},lostSeconds{}; // how long his pelvis has been off his root
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};

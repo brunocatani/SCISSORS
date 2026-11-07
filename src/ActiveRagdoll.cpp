@@ -171,6 +171,7 @@ namespace redux::active_ragdoll {
         // units, ~50 m), measured here from the HMD; the kActorCapacity
         // nearest take it.
         constexpr float kReachGame=3500.0f,kRetainGame=4200.0f,kDiscoverySeconds=0.25f,kBlockSeconds=2.0f;
+        constexpr float kLostCheckSeconds=0.25f,kLostSeconds=1.0f,kLostBelowGame=-5.0f,kLostAwayGame=80.0f,kReseatSeconds=0.5f;
         // Seated and special-idle actors (graphs the engine keeps out of the
         // physics world) only this close: posed actors fill a 50 m reach.
         // A far one is passed over quietly and looked at again after
@@ -2088,6 +2089,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         dropLateWeights(actor->GetFormID());
         const auto turned=turnNodesOf(actor->Get3D());
         publishDrivers(manager,graphs.drivers.data(),graphs.count,turned,usableScale(actor->Get3D()));
+        // Before the first physics step: the engine's narrow limits fling whatever pose the
+        // animation holds, and a flung limb can end under the floor.
+        slot->jointsWide=widenJoints(actor,graphs.drivers[0],frame.world,frame.havokToGame,static_cast<std::size_t>(slot-_owned.data()));
         const auto placed=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world?placeBodies(api,actor,actor->Get3D()):Placed{};
         spdlog::info("Active ragdoll acquired: actor={:08X} graphs={} worldAssigned={} limpWhenDown={} driverRemovesWhenIdle={} turnedNodes={} bodiesPlaced={} gap={:.0f}cm",
             slot->form,graphs.count,needsWorld,limpWhenDown,removeWhenIdle,std::count_if(turned.begin(),turned.end(),[](std::uintptr_t node){return node!=0;}),placed.count,placed.gap*kCentimetresPerGame);
@@ -2220,6 +2224,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             if(!slot.jointsWide&&!limp[ownerSlot].load(std::memory_order_relaxed))slot.jointsWide=widenJoints(actor.get(),slot.drivers[0],frame.world,frame.havokToGame,ownerSlot);
             if(tracing.load(std::memory_order_relaxed))reportMappers(slot.drivers[0]);
+            // A body that got under the floor cannot climb back through it, and the drive
+            // only knots its joints trying (a market NPC stayed 76 cm off for 80 seconds), so
+            // he is taken out and seated again on his animation. Logged: each one is a fault
+            // to find the cause of, never the plan.
+            if(havokHere&&(slot.lostCheck-=delta)<=0.0f) {
+                slot.lostCheck=kLostCheckSeconds;
+                RagdollSkeleton skeleton{};havok::BodySample pelvis{};
+                if(ragdollSkeleton(actor.get(),skeleton)&&skeleton.count&&api.havok.read(skeleton.bodies[0],pelvis)) {
+                    const auto apart=pelvis.world.translate-position;
+                    const float away=std::sqrt(apart.x*apart.x+apart.y*apart.y);
+                    slot.lostSeconds=apart.z<kLostBelowGame||away>kLostAwayGame?slot.lostSeconds+kLostCheckSeconds:0.0f;
+                    if(slot.lostSeconds>=kLostSeconds) {
+                        spdlog::warn("Active ragdoll: actor={:08X} lost his body, pelvis {:.0f} units over his root and {:.0f} from it: seating it again",form,apart.z,away);
+                        release(slot,true,"body lost");block(form,kReseatSeconds);continue;
+                    }
+                }
+            }
         }
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
