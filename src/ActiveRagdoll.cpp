@@ -1219,18 +1219,40 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::uintptr_t kJointCone=0x15C,kJointPlanes=0x178,kJointTwist=0x138,kHingeRange=0xFC;
         constexpr std::uintptr_t kJointPivotChild=0x60,kJointPivotParent=0xA0;
         // follows: pivot moves with the pose (see followPose); child and parent are ragdoll bones.
-        struct SavedJoint {std::atomic<std::uintptr_t> data{};bool hinge{},follows{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
+        // id and bodies: the world's constraint entry the block was read from, see jointAlive.
+        struct SavedJoint {std::atomic<std::uintptr_t> data{};std::uint32_t id{},bodyA{},bodyB{};bool hinge{},follows{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
         std::array<SavedJoint,Runtime::kActorCapacity*kMaxRagdollBones> savedJoints{};
+        constexpr std::uintptr_t kWorldConstraintEntries=0x128,kWorldConstraintCapacity=0x130,kConstraintEntryBytes=0x38;
+        constexpr std::uintptr_t kRagdollJointVtable=0x2E18298,kHingeJointVtable=0x2E16DF8;
+        // The world the saved entries were read from; 0 once it is gone (Runtime::clear).
+        std::atomic<std::uintptr_t> jointWorld{};
+        // Per owner: writes refused by jointAlive, reported as the owner is released.
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> goneJoints{};
+        // A saved block is written only while the world's entry still names it for the same
+        // two bodies and it still has its joint's vtable. The engine can free a ragdoll's
+        // joint data while Redux still lists it, and the allocator hands the block to whatever
+        // asks next: restored limits once landed on a live hkbBehaviorGraph, on its variable
+        // map at +0x178, and the next graph update crashed. The pointer alone proves nothing.
+        bool jointAlive(const SavedJoint& saved,std::uintptr_t data,std::uintptr_t world,std::uintptr_t base) noexcept {
+            if(!world)return false;
+            const auto entries=read<std::uintptr_t>(world+kWorldConstraintEntries);const auto capacity=read<std::uint32_t>(world+kWorldConstraintCapacity)&0x3FFFFFFF;
+            if(!entries||saved.id>=capacity)return false;
+            const auto entry=entries+static_cast<std::uintptr_t>(saved.id)*kConstraintEntryBytes;
+            if(read<std::uintptr_t>(entry+8)!=data||read<std::uint32_t>(entry)!=saved.bodyA||read<std::uint32_t>(entry+4)!=saved.bodyB)return false;
+            return read<std::uintptr_t>(data)-base==(saved.hinge?kHingeJointVtable:kRagdollJointVtable);
+        }
         // Game units per Havok unit, for the drive thread.
         std::atomic<float> jointHavokToGame{};
         // Most a pivot may wander from where the engine put it, in Havok units (metres).
         constexpr float kMaxPivotMove=0.15f;
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
         void restoreJoints(std::size_t owner) noexcept {
+            const auto world=jointWorld.load(std::memory_order_acquire);const auto base=REL::Module::get().base();
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
                 auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
                 const auto data=saved.data.exchange(0,std::memory_order_acq_rel);
                 if(!data)continue;
+                if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);continue;}
                 if(saved.follows)std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&saved.pivot,sizeof(saved.pivot));
                 if(saved.hinge){writeFloat(data+kHingeRange,saved.limits[0]);writeFloat(data+kHingeRange+4,saved.limits[1]);continue;}
                 writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
@@ -1288,10 +1310,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void followPose(std::size_t owner,const std::byte* pose) noexcept {
             const float toGame=jointHavokToGame.load(std::memory_order_relaxed);
             if(!(toGame>0.0f))return;
+            const auto world=jointWorld.load(std::memory_order_acquire);const auto base=REL::Module::get().base();
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
                 const auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
                 const auto data=saved.data.load(std::memory_order_acquire);
                 if(!data||!saved.follows)continue;
+                if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);continue;}
                 pose_math::Vec childAt{},parentAt{};pose_math::Quat childTurn{},parentTurn{};
                 std::memcpy(&childAt,pose+saved.child*kPoseBoneBytes,sizeof(childAt));std::memcpy(&childTurn,pose+saved.child*kPoseBoneBytes+kPoseRotation,sizeof(childTurn));
                 std::memcpy(&parentAt,pose+saved.parent*kPoseBoneBytes,sizeof(parentAt));std::memcpy(&parentTurn,pose+saved.parent*kPoseBoneBytes+kPoseRotation,sizeof(parentTurn));
@@ -1585,8 +1609,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // pivots +0x60 and +0xA0 in each body's space, joint axes as columns from
         // +0x30 and +0x70, twist limit +0x130 (axes +0x133, range +0x138), cone limit
         // +0x150 (axes +0x153, maximum +0x15C), plane limit +0x170 (range +0x178).
-        constexpr std::uintptr_t kWorldConstraintEntries=0x128,kWorldConstraintCapacity=0x130,kConstraintEntryBytes=0x38,kRagdollConstraintIds=0x30;
-        constexpr std::uintptr_t kRagdollJointVtable=0x2E18298,kHingeJointVtable=0x2E16DF8;
+        constexpr std::uintptr_t kRagdollConstraintIds=0x30;
         RE::NiPoint3 onBody(const RE::NiTransform& world,const RE::NiPoint3& v) {
             const auto& e=world.rotate.entry;
             return {v.x*e[0][0]+v.y*e[1][0]+v.z*e[2][0],v.x*e[0][1]+v.y*e[1][1]+v.z*e[2][1],v.x*e[0][2]+v.y*e[1][2]+v.z*e[2][2]};
@@ -1636,6 +1659,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto entries=read<std::uintptr_t>(world+kWorldConstraintEntries);const auto capacity=read<std::uint32_t>(world+kWorldConstraintCapacity)&0x3FFFFFFF;
             if(!ids||!entries||count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones))return false;
             const auto base=REL::Module::get().base();
+            jointWorld.store(world,std::memory_order_release);
             std::uint32_t saved=0,follows=0;float worstRestGap=0.0f;
             const auto restSkeleton=read<std::uintptr_t>(ragdoll+kRagdollSkeleton);
             const auto restAddress=restSkeleton?read<std::uintptr_t>(restSkeleton+kSkeletonReferencePose):0;
@@ -1645,7 +1669,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // The pivot follows the pose only if bodies sit on their bones: the two pivots
             // must meet at the skeleton's rest pose. One that does not keeps the engine's pivot.
             const auto prepareFollow=[&](SavedJoint& slot,std::uintptr_t entry,std::uintptr_t data) {
-                const auto childBone=boneOfBody(skeleton,read<std::uint32_t>(entry)),parentBone=boneOfBody(skeleton,read<std::uint32_t>(entry+4));
+                slot.bodyA=read<std::uint32_t>(entry);slot.bodyB=read<std::uint32_t>(entry+4);
+                const auto childBone=boneOfBody(skeleton,slot.bodyA),parentBone=boneOfBody(skeleton,slot.bodyB);
                 slot.child=childBone;slot.parent=parentBone;slot.follows=false;
                 std::memcpy(&slot.pivot,reinterpret_cast<const void*>(data+kJointPivotParent),sizeof(slot.pivot));
                 pose_math::Transform childRest{},parentRest{};
@@ -1668,7 +1693,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(vtable==kRagdollJointVtable) {
                     const auto room=std::find_if(std::begin(kJointRooms),std::end(kJointRooms),[bone](const JointRoom& r){return std::strcmp(r.bone,bone)==0;});
                     if(room==std::end(kJointRooms))continue;
-                    slot.hinge=false;
+                    slot.hinge=false;slot.id=id;
                     slot.limits={read<float>(data+kJointCone),read<float>(data+kJointPlanes),read<float>(data+kJointPlanes+4),read<float>(data+kJointTwist),read<float>(data+kJointTwist+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
@@ -1678,7 +1703,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 } else if(vtable==kHingeJointVtable) {
                     const auto room=std::find_if(std::begin(kHingeRooms),std::end(kHingeRooms),[bone](const HingeRoom& r){return std::strcmp(r.bone,bone)==0;});
                     if(room==std::end(kHingeRooms))continue;
-                    slot.hinge=true;
+                    slot.hinge=true;slot.id=id;
                     slot.limits={read<float>(data+kHingeRange),read<float>(data+kHingeRange+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
@@ -2029,11 +2054,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(const auto site=claimed?0u:handBackSite[index].load(std::memory_order_relaxed))
             spdlog::info("Active ragdoll released: actor={:08X} reason={} handedBackAt={:X}",owned.form,reason,0x140000000ull+site);
         else spdlog::info("Active ragdoll released: actor={:08X} reason={} nativeRemove={} removed={}",owned.form,reason,removeNative,removed);
+        if(const auto gone=goneJoints[index].exchange(0,std::memory_order_relaxed))
+            spdlog::warn("Active ragdoll: actor={:08X} reason={}: refused {} writes to joint blocks the engine had freed or replaced",owned.form,reason,gone);
         owned={};
     }
     void Runtime::clear(bool worldLive,const char* why) {
         profile::ragdolls.store(0,std::memory_order_relaxed);
-        if(!worldLive)gravityWorld.store(nullptr,std::memory_order_release);
+        if(!worldLive){gravityWorld.store(nullptr,std::memory_order_release);jointWorld.store(0,std::memory_order_release);}
         for(auto& owned:_owned)release(owned,worldLive,why);
         _world=0;_discovery=0;
     }
