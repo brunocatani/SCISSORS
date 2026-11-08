@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+namespace RE { class Actor; }
+
 // How a death sounds and how hard the body fights it, judged from the blow
 // that killed: head or overkill is silent, neck and chest quiet, belly, pelvis
 // and limbs loud, and a lost arm or leg makes any other death loud. Death
@@ -31,4 +33,7 @@ namespace redux::death_voices {
     Voice verdict(std::uint32_t form) noexcept;
     // An NPC lost an arm or a leg (Redux's sever). Any thread.
     void maimed(std::uint32_t form) noexcept;
+    // The bleed of a lost limb is about to take his last health (bleed_outs): a loud death.
+    // The thread that applies the bleed, before the damage call.
+    void bledOut(RE::Actor* target) noexcept;
 }

@@ -136,6 +136,13 @@ namespace redux::death_voices {
         maimedList[nextMaimed]={form,Voice::Loud,GetTickCount64()};nextMaimed=(nextMaimed+1)%maimedList.size();
     }
 
+    void bledOut(RE::Actor* target) noexcept {
+        if(!target||target->IsDead(false))return;
+        if(value&&target->GetActorValue(*value)!=static_cast<float>(Voice::Loud))target->SetBaseActorValue(*value,static_cast<float>(Voice::Loud));
+        record(target->GetFormID(),Voice::Loud);
+        spdlog::info("Death voice: actor={:08X} bled out -> loud",target->GetFormID());
+    }
+
     namespace {
         // FO4VR 1.2.72 raw disassembly: the hit queue at 140DB176D calls the
         // hit handling 140E526D0 (actor in RCX, HitData in RDX; R8 and R9 pass

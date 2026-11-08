@@ -1,6 +1,7 @@
 #include "NativeMeleeBridge.h"
 #include "HookSites.h"
 #include "BladePolicy.h"
+#include "BleedOuts.h"
 #include "DeathVoices.h"
 #include "PhysicalMeleePolicy.h"
 #include <F4SE/F4SE.h>
@@ -312,6 +313,7 @@ namespace redux::native_melee {
         if(severs&&context.applied) {
             if(!context.lethal)death_voices::maimed(strike.target->GetFormID());
             sever(strike.target,struck);
+            if(!context.lethal)bleed_outs::severed(strike.target,struck);
             spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={} lethal={}",strike.target->GetFormID(),struck,context.lethal);
         }else if(strike.sever&&struck!=0)spdlog::info("PHYSICAL_MELEE sever stopped by armor: target={:08X} limb={}",strike.target->GetFormID(),struck);
         return context.applied;

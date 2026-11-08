@@ -13,6 +13,7 @@
 #include "Blood.h"
 #include "BloodPools.h"
 #include "ActorHits.h"
+#include "BleedOuts.h"
 #include "DeathVoices.h"
 #include "ActiveRagdoll.h"
 #include "RagdollImpacts.h"
@@ -108,6 +109,7 @@ namespace redux {
             for(auto& melee:_melee)melee.dispatch(_services,frame);
             for(auto& fist:_fists)fist.dispatch(_services,frame);
             native_melee::report();
+            bleed_outs::update(_services,frame);
             _npcs.draw(_services);
             _services.draw.flush();
             if(!_registered)registerExtension();
@@ -247,7 +249,7 @@ namespace redux {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();
+                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();bleed_outs::clear();
                 thrown_hits::clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
@@ -306,6 +308,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)redux::test_targets::install();
         // Optional: a failed preflight leaves death lines as the voice mod picks them.
         (void)redux::death_voices::install();
+        // Optional: a failed preflight leaves a severed limb without a bleed.
+        (void)redux::bleed_outs::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.
         (void)redux::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
