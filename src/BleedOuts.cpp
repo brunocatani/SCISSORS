@@ -9,7 +9,7 @@
 #include <cmath>
 #include <mutex>
 
-namespace redux::bleed_outs {
+namespace scissors::bleed_outs {
     namespace {
         // FO4VR 1.2.72 raw disassembly: the actor value modifier call that
         // DoDamage (140DCA920) makes for every hit's health, (actor, modifier,

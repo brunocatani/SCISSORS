@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace redux::decals {
+namespace scissors::decals {
     namespace {
         // FO4VR 1.2.72 raw disassembly, checked 29 Oct 2026.
         constexpr std::uintptr_t kConstruct=0x18D2D0;   // decal record constructor (writes +0x00..+0xE1)
@@ -77,11 +77,11 @@ namespace redux::decals {
             if(!rolled){rolled=true;rolledSpin=value;}
             return value;
         }
-        // Redux's own placement while its AddDecal runs on this thread.
+        // SCISSORS' own placement while its AddDecal runs on this thread.
         thread_local const Placement* placing{};
         // Blood on (keepAll): skinned decals cover faces.
         std::atomic<bool> coverFaces{};
-        // Native bytes, or another plugin's detour there: Redux only reads these.
+        // Native bytes, or another plugin's detour there: SCISSORS only reads these.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             return hook_sites::callable(base+rva,expected);
         }
@@ -366,7 +366,7 @@ namespace redux::decals {
             void* rendererData{};
             {
                 std::vector<std::byte> copy(static_cast<std::size_t>(vertices)*copyStride);
-                const float lift=configuration().tuning(config::Number::FaceWoundLift);
+                const float lift=Configuration::instance().tuning(config::Number::FaceWoundLift);
                 const bool normals=(desc&kHasNormal)!=0&&lift>0.0f;
                 const std::uint32_t normalOffset=static_cast<std::uint32_t>((desc>>16)&0xF)*4;
                 const auto* positions=engine.lock(part);
@@ -553,7 +553,7 @@ namespace redux::decals {
             for(std::uint16_t i=0;children&&i<count;++i)if(void* head=findHead(children[i],depth+1))return head;
             return nullptr;
         }
-        // Every skinned decal, vanilla or Redux's, takes its face share in the
+        // Every skinned decal, vanilla or SCISSORS', takes its face share in the
         // subtree walk AddDecal (140186D60) calls for a skinned record:
         // 14018BE70(root, args) at 140186E78, args on AddDecal's stack (the
         // record pointer, then the walk's counter and flags). After the walk
@@ -578,7 +578,7 @@ namespace redux::decals {
             RE::NiPointer<RE::NiAVObject> head{static_cast<RE::NiAVObject*>(findHead(root,0))};
             if(!head)return;
             Cover cover{};cover.into=into;cover.side=side;cover.surface=position;
-            cover.seam=configuration().tuning(config::Number::FaceWoundSeam);
+            cover.seam=Configuration::instance().tuning(config::Number::FaceWoundSeam);
             if(!(placing&&placing->onSurface)) {
                 // The skin under the decal's centre: where its projection line
                 // first meets the actor's skin. A contact on a collision capsule
@@ -649,7 +649,7 @@ namespace redux::decals {
             // hit direction; bench record dump, 30 Oct 2026): on skin facing the
             // shot the texture runs edge-on and lands as sideways streaks cut by
             // triangle edges. While blood is on they take the upright frame
-            // along their projection that Redux's marks use, keeping the
+            // along their projection that SCISSORS' marks use, keeping the
             // engine's random spin, so they land as splats on body and face.
             if(faced&&!placing) {
                 RE::NiPoint3 projection{},up{},across{};

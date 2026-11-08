@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-namespace redux {
+namespace scissors {
     // Live NPC collision shapes decoded with the hknp layouts ROCK's collider
     // view uses: spheres, capsules, convex hulls (cached faces), compounds and
     // scaled convex shapes. add() draws wire views for RPS UI; contains()

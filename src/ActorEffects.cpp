@@ -3,7 +3,7 @@
 #include <spdlog/spdlog.h>
 #include <cmath>
 
-namespace redux::actor_effects {
+namespace scissors::actor_effects {
     namespace {
         constexpr std::uint32_t kMaximumProximityActorHandlesScanned=2048;
     [[nodiscard]] inline bool within(

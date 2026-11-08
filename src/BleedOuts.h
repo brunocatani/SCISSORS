@@ -5,7 +5,7 @@
 
 namespace RE { class Actor; }
 
-// An NPC who loses an arm or a leg to Redux's sever bleeds out: his health
+// An NPC who loses an arm or a leg to SCISSORS' sever bleeds out: his health
 // drains to nothing over seconds (a leg's artery faster than an arm), through
 // the engine's own damage call with the player as attacker, so his death,
 // essential protection, kill credit and aggression stay the engine's. Each
@@ -14,10 +14,10 @@ namespace RE { class Actor; }
 // for long. Hits meanwhile still take their health and only shorten it.
 //
 // Thread model: severed may be called from any thread (a locked list). update
-// runs on the frame callback's thread, where Redux's native hits run, outside
+// runs on the frame callback's thread, where SCISSORS' native hits run, outside
 // any physics lock. Bleeds pause while the wound test mode (bDebugInvincibleNpcs)
 // promises that NPCs take no damage, and end with disconnect.
-namespace redux::bleed_outs {
+namespace scissors::bleed_outs {
     // Load time: checks the engine's damage function.
     bool install();
     // A living NPC lost this limb (the engine's body-part type).

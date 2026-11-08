@@ -5,7 +5,7 @@
 #include <RE/Bethesda/BSPointerHandle.h>
 #include <array>
 
-namespace redux {
+namespace scissors {
     class NpcCollision {
         struct Limb {
             ni::BodyIdentity source{};

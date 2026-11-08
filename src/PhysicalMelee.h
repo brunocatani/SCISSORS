@@ -7,7 +7,7 @@
 #include "Telemetry.h"
 #include <atomic>
 
-namespace redux {
+namespace scissors {
     // Contact-only melee for one striker: a ROCK weapon slot (0 primary,
     // 1 second weapon) or a hand (0 right, 1 left) that holds no weapon grip.
     // Damage needs the striker's own manifold with an NPC plus tracked motion;

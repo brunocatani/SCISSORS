@@ -3,7 +3,7 @@
 #include "HookSites.h"
 #include <Windows.h>
 
-namespace redux::bullet_force {
+namespace scissors::bullet_force {
     namespace {
         constexpr std::uintptr_t kPush=0x105A780,kPushSite=0x105181C;
         // The push reads exactly these: the projectile's cell (0x14105A795) and record
@@ -94,7 +94,7 @@ namespace redux::bullet_force {
     void bindAmmunition() {
         if(!installed||bound.load(std::memory_order_acquire))return;
         if(GetModuleHandleW(L"Flying_BRICKS.dll")) {
-            spdlog::info("Bullet force: Flying BRICKS is loaded and sets each caliber's force itself; Redux leaves rounds alone");return;
+            spdlog::info("Bullet force: Flying BRICKS is loaded and sets each caliber's force itself; SCISSORS leaves rounds alone");return;
         }
         try {
             auto* data=RE::TESDataHandler::GetSingleton();

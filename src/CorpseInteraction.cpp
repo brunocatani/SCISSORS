@@ -4,7 +4,7 @@
 #include <RE/Bethesda/Actor.h>
 #include <cstdio>
 
-namespace redux::corpse_interaction {
+namespace scissors::corpse_interaction {
     namespace {
         bool dynamic(const havok::BodySample& body) {
             if(body.flags&1)return false;

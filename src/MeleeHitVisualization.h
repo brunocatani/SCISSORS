@@ -4,7 +4,7 @@
 #include <ROCK/TransformMath.h>
 #include <array>
 
-namespace redux::melee_visualization {
+namespace scissors::melee_visualization {
     inline constexpr std::uint64_t kLifetimeMs=4000;
     inline constexpr float kMarkerRadiusGame=1.5f;
     inline constexpr float kNormalLengthGame=8.0f;

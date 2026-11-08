@@ -4,7 +4,7 @@
 #include "BladePolicy.h"
 #include <cstdint>
 
-namespace redux::native_melee {
+namespace scissors::native_melee {
     // How a player weapon form strikes physically. Native keeps the game's
     // own hits: automatic melee (continuous damage) and thrown weapons.
     // Blade: knife/sword families with a profiled blade surface. Body: every

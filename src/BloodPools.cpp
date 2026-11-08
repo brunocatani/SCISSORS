@@ -18,7 +18,7 @@
 #include <vector>
 #include <spdlog/spdlog.h>
 
-namespace redux::blood_pools {
+namespace scissors::blood_pools {
     namespace {
         namespace collision=rock::api::collision;
         using Vec=RE::NiPoint3;
@@ -226,17 +226,17 @@ namespace redux::blood_pools {
         std::uint64_t steps{},builds{},refused{},frames{};
         double simulationMicroseconds{},buildMicroseconds{},meshMicroseconds{},frameMicroseconds{},worstFrameMicroseconds{},lastReport{};
 
-        // The template shape: its material (Materials/SCISSORS_Redux/BloodPool.bgsm)
+        // The template shape: its material (Materials/SCISSORS/BloodPool.bgsm)
         // is the vanilla blood puddle's (wet, screen-space reflections, a
-        // decal's depth bias) with Redux's surface texture. It gains vertex
+        // decal's depth bias) with SCISSORS' surface texture. It gains vertex
         // colours and alpha, and an alpha property that blends, once.
         bool prepareBlueprint() {
             if(blueprint)return true;
             if(blueprintFailed)return false;
             blueprintFailed=true;
             const std::uint64_t flags[2]{0,0x2D};
-            if(engine.loadModel("Data/Meshes/SCISSORS_Redux/BloodPool.nif",&model,flags)!=0||!model){
-                spdlog::error("Blood pools disabled: Meshes/SCISSORS_Redux/BloodPool.nif did not load");return false;
+            if(engine.loadModel("Data/Meshes/SCISSORS/BloodPool.nif",&model,flags)!=0||!model){
+                spdlog::error("Blood pools disabled: Meshes/SCISSORS/BloodPool.nif did not load");return false;
             }
             void* shape{};
             auto** children=at<void**>(model.get(),kChildren);

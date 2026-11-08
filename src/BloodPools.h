@@ -11,11 +11,11 @@ namespace RE { class Actor; }
 // with ROCK's Surfaces raycasts, and the blood is a film on that heightfield
 // that runs to lower neighbours: it spreads, slows as it thins, runs downhill,
 // gathers in hollows and drips off edges. Each pool is drawn as one mesh of
-// its outline, a copy of Meshes/SCISSORS_Redux/BloodPool.nif whose geometry
+// its outline, a copy of Meshes/SCISSORS/BloodPool.nif whose geometry
 // is rebuilt while the blood moves.
 //
 // Thread model: game thread only (the blood update in ROCK's frame callback).
-namespace redux::blood_pools {
+namespace scissors::blood_pools {
     bool install() noexcept; // load time: checks every engine function the pools call
     // kGameDataReady, main thread: loads the pool template once, so no pool
     // reads a file in a frame (the first load took 16 ms on the bench).

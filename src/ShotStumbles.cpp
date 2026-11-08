@@ -8,7 +8,7 @@
 #include <cmath>
 #include <string_view>
 
-namespace redux::stumbles {
+namespace scissors::stumbles {
     namespace {
         using namespace std::string_view_literals;
         constexpr float kUnitsPerMetre=70.0f;
@@ -198,7 +198,7 @@ namespace redux::stumbles {
         const bool head=name.starts_with("Head"sv)||name.starts_with("Neck"sv);
         const bool leg=name.starts_with("LLeg_"sv)||name.starts_with("RLeg_"sv);
         const float bend=rightArm||leftArm?0.0f:head?kHunchHeadShare:leg?kHunchLegShare:1.0f;
-        const float give=configuration().tuning(config::Number::Hunch);
+        const float give=Configuration::instance().tuning(config::Number::Hunch);
         body.hunchWanted=(std::min)(kMaxHunch,body.hunchWanted+damage*kHunchPerDamage*bend*give);
         if(leg)body.buckle=(std::min)(kMaxBuckleGame,body.buckle+damage*kBucklePerDamage*give);
         if(rightArm||leftArm) {
@@ -209,7 +209,7 @@ namespace redux::stumbles {
         // The free hand: a wound on that arm, or low on the leg, is out of its reach.
         if(leftArm||body.clutchArm>=0||name.ends_with("_Calf"sv)||name.ends_with("_Foot"sv)||name.empty())return;
         const auto roll=((body.form*2654435761u)>>8)^(body.pushes*2246822519u);
-        if(static_cast<float>(roll%100u)>=configuration().tuning(config::Number::ClutchChance)*100.0f)return;
+        if(static_cast<float>(roll%100u)>=Configuration::instance().tuning(config::Number::ClutchChance)*100.0f)return;
         auto* root=actor->Get3D();
         auto* node=boneNamed(root,name);
         if(!node)return;
@@ -226,7 +226,7 @@ namespace redux::stumbles {
         if(!actor||!(length(along)>0.5f)||!(damage>0.0f))return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
-        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*configuration().tuning(config::Number::StumbleForce);
+        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*Configuration::instance().tuning(config::Number::StumbleForce);
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
             if(added<kMinPushGame||active_ragdoll::seated(actor)||movement::leads(actor->GetFormID()))return;

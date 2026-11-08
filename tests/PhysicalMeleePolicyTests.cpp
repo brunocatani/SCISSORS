@@ -2,7 +2,7 @@
 #include <cassert>
 #include <limits>
 int main() {
-    using namespace redux::physical_melee;
+    using namespace scissors::physical_melee;
     const Admission actual{true,true,true,true,2.0f,20,Kind::Melee,2.0f};
     assert(accepts(actual));
     auto near=actual;near.contact=false;near.closingSpeedMeters=20;assert(!accepts(near));

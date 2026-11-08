@@ -7,7 +7,7 @@
 #include <cstring>
 #include <spdlog/spdlog.h>
 
-namespace redux::passive_npcs {
+namespace scissors::passive_npcs {
     namespace {
         // Console command execute functions (FO4VR 1.2.72 command table, raw
         // disassembly 30 Oct 2026). Only the reference argument is read, and

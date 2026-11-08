@@ -7,7 +7,7 @@
 #include <cstring>
 #include <spdlog/spdlog.h>
 
-namespace redux::test_targets {
+namespace scissors::test_targets {
     namespace {
         std::atomic<bool> enabled{};
         bool installed{};

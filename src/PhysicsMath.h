@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace redux::physics_math {
+namespace scissors::physics_math {
     inline constexpr float kDivergenceTeleportDistanceGameUnits=80.0f;
     inline bool isFinitePoint(const RE::NiPoint3& p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);}
     inline bool isFiniteTransform(const RE::NiTransform& t) {

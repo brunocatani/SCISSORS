@@ -7,15 +7,15 @@
 #include <future>
 #include <thread>
 
-extern "C" const scissors::configuration::Api* SCISSORS_Redux_GetConfiguration(
+extern "C" const scissors::configuration::Api* SCISSORS_GetConfiguration(
     std::uint32_t,std::uint32_t,std::uint32_t) noexcept;
 namespace {
     namespace fs=std::filesystem;
     namespace config=scissors::configuration;
     void write(const fs::path& path,const std::string& text) {std::ofstream file(path,std::ios::binary);file<<text;file.close();assert(file);}
     std::string read(const fs::path& path) {std::ifstream file(path,std::ios::binary);return {std::istreambuf_iterator<char>(file),{}};}
-    config::Snapshot snapshot(redux::Configuration& owner) {config::Snapshot value;assert(owner.snapshot(&value)==config::Status::Ok);return value;}
-    void waitFor(redux::Configuration& owner,std::uint32_t expected) {
+    config::Snapshot snapshot(scissors::Configuration& owner) {config::Snapshot value;assert(owner.snapshot(&value)==config::Status::Ok);return value;}
+    void waitFor(scissors::Configuration& owner,std::uint32_t expected) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(snapshot(owner).values!=expected&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(5));
         assert(snapshot(owner).values==expected);
@@ -24,11 +24,11 @@ namespace {
 int main(int argc,char** argv) {
     assert(argc==2);
     // Major 1 (1.0 and 1.1) is retired and refused; major 2 needs its full table.
-    assert(!SCISSORS_Redux_GetConfiguration(1,0,32));
-    assert(!SCISSORS_Redux_GetConfiguration(1,1,32));
-    assert(!SCISSORS_Redux_GetConfiguration(config::kMajor,config::kMinor+1,sizeof(config::Api)));
-    assert(!SCISSORS_Redux_GetConfiguration(config::kMajor,0,sizeof(config::Api)-1));
-    const auto* api=SCISSORS_Redux_GetConfiguration(config::kMajor,0,sizeof(config::Api));
+    assert(!SCISSORS_GetConfiguration(1,0,32));
+    assert(!SCISSORS_GetConfiguration(1,1,32));
+    assert(!SCISSORS_GetConfiguration(config::kMajor,config::kMinor+1,sizeof(config::Api)));
+    assert(!SCISSORS_GetConfiguration(config::kMajor,0,sizeof(config::Api)-1));
+    const auto* api=SCISSORS_GetConfiguration(config::kMajor,0,sizeof(config::Api));
     assert(api&&api->major==config::kMajor&&api->minor==config::kMinor&&api->size==sizeof(config::Api));
     config::Snapshot missing;assert(api->snapshot(&missing)==config::Status::NotReady);
     assert(api->snapshot(nullptr)==config::Status::InvalidArgument);
@@ -43,10 +43,10 @@ int main(int argc,char** argv) {
 
     // Fixtures stay with the test build, never in the system temporary directory.
     const auto root=fs::current_path();
-    const auto directory=root/("Redux-config-"+std::to_string(GetCurrentProcessId()));
+    const auto directory=root/("SCISSORS-config-"+std::to_string(GetCurrentProcessId()));
     assert(!fs::exists(directory));fs::create_directories(directory);
-    const auto consumer=directory/"SCISSORS_Redux.ini",developer=directory/"SCISSORS_Redux_Developer.ini";
-    assert(redux::configuration().initialize(directory/"provider",false));
+    const auto consumer=directory/"SCISSORS.ini",developer=directory/"SCISSORS_Developer.ini";
+    assert(scissors::Configuration::instance().initialize(directory/"provider",false));
     assert(api->setValue(config::Setting::PhysicalMelee,1,nullptr,0)==config::Status::Ok);
     // Every default comes from the catalog, so the snapshots below follow it:
     // these settings are set unless a file turns them off.
@@ -62,7 +62,7 @@ int main(int argc,char** argv) {
     assert(api->snapshot(&view)==config::Status::Ok&&view.values==kMeleeOff);
 
     {
-        redux::Configuration owner;assert(owner.initialize(directory,false));
+        scissors::Configuration owner;assert(owner.initialize(directory,false));
         assert(snapshot(owner).values==(1|kDefaultsOn));assert(fs::exists(consumer));assert(!fs::exists(developer));
         const auto initial=read(consumer);std::string error;
         assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
@@ -101,7 +101,7 @@ int main(int argc,char** argv) {
         // Human references cover the whole disjoint compiled catalog; runtime
         // startup above created defaults without reading these files.
         const auto examples=fs::path(argv[1]);
-        const auto c=read(examples/"SCISSORS_Redux_example.ini"),d=read(examples/"SCISSORS_Redux_Developer_example.ini");
+        const auto c=read(examples/"SCISSORS_example.ini"),d=read(examples/"SCISSORS_Developer_example.ini");
         for(const auto& setting:config::kSettings) {
             const std::string key=std::string(setting.key)+" = ";
             const auto& own=setting.group==config::Group::Consumer?c:d;
@@ -124,7 +124,7 @@ int main(int argc,char** argv) {
         // A number lives in its file like a switch: written in place, clamped when read,
         // a malformed one keeps the last valid values, and its default removes the override.
         fs::remove(developer);
-        redux::Configuration owner;assert(owner.initialize(directory,false));std::string error;
+        scissors::Configuration owner;assert(owner.initialize(directory,false));std::string error;
         const auto revision=snapshot(owner).revision;
         assert(owner.setNumber(config::Number::Hunch,2.0f,error)==config::Status::Ok);
         assert(owner.tuning(config::Number::Hunch)==2.0f&&snapshot(owner).revision==revision+1);
@@ -139,7 +139,7 @@ int main(int argc,char** argv) {
         fs::remove(developer);assert(owner.reload()&&owner.tuning(config::Number::Hunch)==1.0f);
     }
     {
-        redux::Configuration owner;assert(owner.initialize(directory,true));
+        scissors::Configuration owner;assert(owner.initialize(directory,true));
         // Real directory notifications, including replacement/removal. No frame
         // polling or explicit reload is used to make these observations pass.
         write(developer,"bDebugShowColliders=true\nbDebugDrawNpcNativeColliders=true\n");waitFor(owner,13|kDefaultsOn);
@@ -150,6 +150,6 @@ int main(int argc,char** argv) {
         fs::remove(developer);waitFor(owner,1|kDefaultsOn);
         assert(!fs::exists(developer));
     } // Joins watcher before fixtures are removed.
-    assert(fs::equivalent(directory.parent_path(),root)&&directory.filename().string().starts_with("Redux-config-"));
+    assert(fs::equivalent(directory.parent_path(),root)&&directory.filename().string().starts_with("SCISSORS-config-"));
     fs::remove_all(directory);
 }

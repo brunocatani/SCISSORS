@@ -1,7 +1,7 @@
 #pragma once
 #include <ROCK/NativeInteraction.h>
 
-namespace redux::npc {
+namespace scissors::npc {
     namespace ni=rock::api::native_interaction;
     inline constexpr std::size_t kActorCapacity=8,kBodyCapacity=64;
     using SourceIdentity=ni::BodyIdentity;

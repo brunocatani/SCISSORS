@@ -11,7 +11,7 @@
 
 int main() {
     namespace ni=rock::api::native_interaction;
-    namespace havok=redux::havok;
+    namespace havok=scissors::havok;
     namespace math=rock::transform_math;
     static_assert(sizeof(RE::NiMatrix3)==48);
     auto native=math::makeIdentityTransform<RE::NiTransform>();
@@ -53,7 +53,7 @@ int main() {
         sourcePose.translate={123,-47,81};
         for(int r=0;r<3;++r)for(int c=0;c<3;++c)sourcePose.rotate.entry[r][c]=axes[r][c];
         // The native body as Havok stores it: axes as rotation columns,
-        // translation in Havok units. Redux copies this raw transform verbatim
+        // translation in Havok units. SCISSORS copies this raw transform verbatim
         // and converts it for geometry with toGame.
         constexpr float havokToGame=69.99125f;
         havok::physics::Transform raw{};
@@ -84,7 +84,7 @@ int main() {
     // Hit glyphs must follow the struck bone, including its scale and the
     // engine's stored-axis convention. The normal has direction, not position
     // or bone scale, and the arrow begins at the unshifted damage point.
-    namespace hit=redux::melee_visualization;
+    namespace hit=scissors::melee_visualization;
     hit::Lines lines{};
     native.scale=2;
     assert(hit::build(native,local,{0,1,0},lines));

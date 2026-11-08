@@ -5,7 +5,7 @@
 #include <array>
 #include <vector>
 
-namespace redux::blade_visualization {
+namespace scissors::blade_visualization {
     // The blade test as PhysicalMelee runs it, on the live weapon body: the
     // profiled blade box, its contact margin, the tip zone at the blade's
     // current speed along itself, and where recent contacts landed on the

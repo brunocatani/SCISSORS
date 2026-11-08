@@ -6,7 +6,7 @@
 
 // The game's own decal placement (BGSDecalManager), driven with an explicit
 // frame instead of the vanilla random roll.
-namespace redux::decals {
+namespace scissors::decals {
     // Load time. Verifies every native entry point and installs the skinned
     // decal rotation override; place() refuses to run without it.
     bool install();

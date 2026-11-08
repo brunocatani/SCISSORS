@@ -4,7 +4,7 @@
 
 namespace RE { class Actor; }
 
-// Redux's control of where a held NPC walks, through the engine's own
+// SCISSORS' control of where a held NPC walks, through the engine's own
 // movement: the planner direct control of his MovementControllerNPC
 // (Skyrim's ForceMovement machinery, unused by vanilla FO4), which replaces
 // path following while held and keeps his standard locomotion animation, and
@@ -19,7 +19,7 @@ namespace RE { class Actor; }
 // message, never physics callbacks. The graph's AnimationDrivenHandler,
 // hooked here, runs on animation worker threads and only reads the led form
 // IDs published as atomics.
-namespace redux::movement {
+namespace scissors::movement {
     // Load time: verifies the functions and vtables and hooks the
     // animation-driven handler. False leaves held NPCs off.
     bool install();

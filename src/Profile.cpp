@@ -2,7 +2,7 @@
 #include <spdlog/spdlog.h>
 #include <string>
 
-namespace redux::profile {
+namespace scissors::profile {
     void report(bool on) {
         static std::uint64_t windowStart{},frames{};
         if(!on) {

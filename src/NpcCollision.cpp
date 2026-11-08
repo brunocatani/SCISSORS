@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 
-namespace redux {
+namespace scissors {
     bool NpcCollision::resolveSupplement(Services& api,std::uint32_t body,RE::ActorHandle& actor,ni::BodyIdentity& source) const {
         for(const auto& slot:_actors)for(const auto& limb:slot.limbs)if(slot.form&&limb.enabled&&limb.body.id()==body) {
             havok::BodySample live{};
@@ -146,7 +146,7 @@ namespace redux {
                 // material, placed at the native BODY transform, collision off
                 // until the substep drive confirms it can follow the source.
                 const auto* shape=api.havok.retainShape(live.identity);
-                const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,"SCISSORS_Redux_Limb");
+                const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,"SCISSORS_Limb");
                 havok::Runtime::releaseShape(shape);
                 if(!created){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);}
             }

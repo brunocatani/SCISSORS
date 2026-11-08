@@ -1,0 +1,18 @@
+FormKey: 000903:SCISSORS.esp
+EditorID: ScissorsBloodRoundDrop04
+Diffuse: SCISSORS/Blood/round_drop_04_d.dds
+NormalOrGloss: SCISSORS/Blood/round_drop_04_n.dds
+SmoothSpec: SCISSORS/Blood/round_drop_04_s.dds
+Decal:
+  MinWidth: 1.33731
+  MaxWidth: 4.01194
+  MinHeight: 1.33731
+  MaxHeight: 4.01194
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

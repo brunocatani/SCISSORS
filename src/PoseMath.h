@@ -6,7 +6,7 @@
 // the conventions of Havok's hkQsTransform: quaternions are (x, y, z, w) and
 // a bone's model transform is its parent's model transform times its local
 // one (translation in the parent's frame, rotation parent * local).
-namespace redux::pose_math {
+namespace scissors::pose_math {
     struct Vec {float x{},y{},z{};};
     struct Quat {float x{},y{},z{},w{1.0f};};
     struct Transform {Vec t{};Quat q{};};

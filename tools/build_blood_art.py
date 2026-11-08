@@ -1,4 +1,4 @@
-"""Imports decal libraries' single-texture blood art into Redux.
+"""Imports decal libraries' single-texture blood art into SCISSORS.
 
 Usage: python tools/build_blood_art.py <catalogue> [<catalogue> ...] <wound PNG folder>
 (needs Pillow, NumPy, and DirectXTex texconv on PATH or in the TEXCONV environment variable)
@@ -15,11 +15,11 @@ Wounds (WOUNDS) come from the folder of Qwen's processed RGBA PNGs named
 its visible size is measured from the alpha, and its normal and specular maps
 are derived from the colour.
 Writes:
-  data/Textures/SCISSORS_Redux/Blood/<family>_<nn>_<d|n|s>.dds
-  data/plugin/SCISSORS_Redux/TextureSets/ReduxBlood*.yaml (one TXST per variant,
+  data/Textures/SCISSORS/Blood/<family>_<nn>_<d|n|s>.dds
+  data/plugin/SCISSORS/TextureSets/ScissorsBlood*.yaml (one TXST per variant,
       No Subtextures, decal size range = the whole canvas)
   src/BloodArtCatalogue.h (family table and per-variant canvas ratios)
-Then rebuild data/SCISSORS_Redux.esp from data/plugin with Spriggit.
+Then rebuild data/SCISSORS.esp from data/plugin with Spriggit.
 """
 import json
 import math
@@ -279,12 +279,12 @@ def pad(source, target, factor, work):
 
 
 def record(records, form, editor, stem, canvas):
-    (records / f"{editor} - {form}_SCISSORS_Redux.esp.yaml").write_text(
-        f"FormKey: {form}:SCISSORS_Redux.esp\n"
+    (records / f"{editor} - {form}_SCISSORS.esp.yaml").write_text(
+        f"FormKey: {form}:SCISSORS.esp\n"
         f"EditorID: {editor}\n"
-        f"Diffuse: SCISSORS_Redux/Blood/{stem}_d.dds\n"
-        f"NormalOrGloss: SCISSORS_Redux/Blood/{stem}_n.dds\n"
-        f"SmoothSpec: SCISSORS_Redux/Blood/{stem}_s.dds\n"
+        f"Diffuse: SCISSORS/Blood/{stem}_d.dds\n"
+        f"NormalOrGloss: SCISSORS/Blood/{stem}_n.dds\n"
+        f"SmoothSpec: SCISSORS/Blood/{stem}_s.dds\n"
         "Decal:\n"
         f"  MinWidth: {canvas['width'][0]:g}\n  MaxWidth: {canvas['width'][1]:g}\n"
         f"  MinHeight: {canvas['height'][0]:g}\n  MaxHeight: {canvas['height'][1]:g}\n"
@@ -308,11 +308,11 @@ def main():
                 grouped[family].append((root, mark))
     for family, mark in wound_marks(folders[0]):
         grouped.setdefault(family, []).append((None, mark))
-    textures = repo / "data" / "Textures" / "SCISSORS_Redux" / "Blood"
-    records = repo / "data" / "plugin" / "SCISSORS_Redux" / "TextureSets"
+    textures = repo / "data" / "Textures" / "SCISSORS" / "Blood"
+    records = repo / "data" / "plugin" / "SCISSORS" / "TextureSets"
     for old in textures.glob("*.dds"):
         old.unlink()
-    for old in records.glob("ReduxBlood*.yaml"):
+    for old in records.glob("ScissorsBlood*.yaml"):
         old.unlink()
     textures.mkdir(parents=True, exist_ok=True)
 
@@ -365,7 +365,7 @@ def main():
                     else:
                         shutil.copyfile(sources[kind], target)
             canvas = {axis: [value * factor for value in canvas[axis]] for axis in canvas}
-            editor = f"ReduxBlood{pascal(family)}{offset + 1:02d}"
+            editor = f"ScissorsBlood{pascal(family)}{offset + 1:02d}"
             record(records, f"{first + offset:06X}", editor, stem, canvas)
             variants.append((canvas["width"][0] / visible["width"][0], canvas["height"][0] / visible["height"][0], editor))
         families.append((pascal(family), first, len(group), len(variants) - len(group), motions.pop(),
@@ -377,10 +377,10 @@ def main():
         "#include <array>",
         "#include <cstdint>",
         "",
-        "namespace redux::blood::art {",
+        "namespace scissors::blood::art {",
         "    enum class Family : std::uint8_t {" + ",".join(f[0] for f in families) + ",Count};",
         "    enum class Motion : std::uint8_t {None,Up,Down};",
-        "    // Records first..first+variants-1 in SCISSORS_Redux.esp, with canvas",
+        "    // Records first..first+variants-1 in SCISSORS.esp, with canvas",
         "    // ratios kVariants[firstVariant..]. Visible sizes are the family's mark",
         "    // extent in game units (width across, height along).",
         "    struct FamilyInfo {std::uint32_t first;std::uint8_t variants;std::uint16_t firstVariant;Motion motion;",

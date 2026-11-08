@@ -1,0 +1,18 @@
+FormKey: 000922:SCISSORS.esp
+EditorID: ScissorsBloodGrazingStreak03
+Diffuse: SCISSORS/Blood/grazing_streak_03_d.dds
+NormalOrGloss: SCISSORS/Blood/grazing_streak_03_n.dds
+SmoothSpec: SCISSORS/Blood/grazing_streak_03_s.dds
+Decal:
+  MinWidth: 2.98667
+  MaxWidth: 9.95556
+  MinHeight: 2.5971
+  MaxHeight: 12.9855
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

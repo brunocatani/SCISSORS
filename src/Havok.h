@@ -9,10 +9,10 @@
 
 namespace RE { class NiCollisionObject; class TESObjectREFR; }
 
-// Redux's own Havok access (ROCK 1.0 stopped proxying body work). Bodies and
+// SCISSORS' own Havok access (ROCK 1.0 stopped proxying body work). Bodies and
 // constraints are created and retired only on the thread that runs ROCK's
 // NativeInteraction update callback, which owns both framework services.
-namespace redux::havok {
+namespace scissors::havok {
     namespace ni = rock::api::native_interaction;
     namespace physics = RPS::Runtime::Physics;
     inline constexpr std::uint32_t kInvalidBody = ni::kInvalidBody;
@@ -103,7 +103,7 @@ namespace redux::havok {
         bool _initialized{}, _bound{};
     };
 
-    // A keyframed body Redux owns. Retirement goes through the framework's
+    // A keyframed body SCISSORS owns. Retirement goes through the framework's
     // grace window, so no physics reader sees freed native objects.
     class OwnedBody {
     public:

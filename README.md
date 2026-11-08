@@ -1,4 +1,4 @@
-# SCISSORS Redux
+# SCISSORS
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=flat-square)](LICENSE)
 
@@ -11,20 +11,20 @@
 - [Background](#background)
 - [Install](#install)
 - [Configuration](#configuration)
-- [Building mods with SCISSORS Redux](#building-mods-with-scissors-redux)
-- [Building SCISSORS Redux from source](#building-scissors-redux-from-source)
+- [Building mods with SCISSORS](#building-mods-with-scissors)
+- [Building SCISSORS from source](#building-scissors-from-source)
 - [License](#license)
 
 ## Background
 
-[ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS Redux decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS_Redux.dll`) with a small plugin file that holds its wound art. It replaces the NPC features that used to live inside ROCK, and the older SCISSORS mod.
+[ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS.dll`) with a small plugin file that holds its wound art. It replaces the NPC features that used to live inside ROCK, and the original SCISSORS mod of the same name.
 
 What it provides:
 
-- **NPC collision** - hands and held weapons stop against NPCs within 240 game units of you, including animated limbs the game leaves without collision. Redux adds a passive copy of such a limb's shape, and removes it when the limb's own collision returns.
-- **Blood and wounds** - every hit on an NPC leaves a wound shaped by its cause (a cut along the swing, a puncture, a blunt split, a bullet wound, a burn) and throws blood that flies, falls and stains the surfaces it lands on. These go on top of the game's own blood. Machines and Gen 1-2 synths take none. While this is on, Redux overrides the game's decal lifetime and count settings so wounds stay, and restores them when it is turned off.
+- **NPC collision** - hands and held weapons stop against NPCs within 240 game units of you, including animated limbs the game leaves without collision. SCISSORS adds a passive copy of such a limb's shape, and removes it when the limb's own collision returns.
+- **Blood and wounds** - every hit on an NPC leaves a wound shaped by its cause (a cut along the swing, a puncture, a blunt split, a bullet wound, a burn) and throws blood that flies, falls and stains the surfaces it lands on. These go on top of the game's own blood. Machines and Gen 1-2 synths take none. While this is on, SCISSORS overrides the game's decal lifetime and count settings so wounds stay, and restores them when it is turned off.
 - **Corpses** - take worn equipment from a dead NPC with ROCK's far grab, and hold a corpse's dynamic bodies and detached parts.
-- **Grenades** - ROCK owns the fuse and the detonation. Redux picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
+- **Grenades** - ROCK owns the fuse and the detonation. SCISSORS picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
 - **Blade penetration** - a supported blade enters an NPC tip-first, slides along its own axis against friction, deals one deep hit and one skewer hit if the tip leaves the far side, and comes out when withdrawn. It stops 3 cm ahead of your grip.
 - **Physical melee** (experimental) - only a moving weapon or free hand that touches an NPC damages them, scaled by how fast it closes in. Supported blades cut or stab with the blade, other weapons strike with their whole body, guns only bash when the hit is hard, and a hand holding no weapon punches. A stroke is judged as contact begins, so touching, resting or pushing afterwards never strikes. A fast edge slash can sever a limb or the head through the game's own dismemberment; the torso never severs. An NPC who loses an arm or a leg bleeds to death within seconds (a leg faster than an arm) and dies screaming. This replaces your native swing hits. Automatic melee, thrown weapons and NPC attacks stay native.
 - **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A hit pushes the limb it struck, the whole body flinches, and the NPC can stumble back a few steps, never fall. Where it landed shapes the pose: a torso hit bends them over and a free hand may go to the wound, a hit leg sinks them, a struck arm hangs. A dying NPC fights the fall for about a second as their knees give way, and may twitch once down. Knockdown and get-up ragdolls stay the game's, and the death ragdoll is the game's own, nudged by impulses.
@@ -32,48 +32,48 @@ What it provides:
 
 ## Install
 
-SCISSORS Redux has no release yet. This README describes current source.
+SCISSORS has no release yet. This README describes current source.
 
 ### Requirements
 
-- Fallout 4 VR `1.2.72.0` and [F4SEVR](https://f4se.silverlock.org/). Redux refuses any other game version.
+- Fallout 4 VR `1.2.72.0` and [F4SEVR](https://f4se.silverlock.org/). SCISSORS refuses any other game version.
 - [ROCK](https://github.com/brunocatani/ROCK) 1.0 with its requirements. Without it the NPC features stay off.
-- `SCISSORS_Redux.esp`, included with the mod, active in your load order. Without it wounds and stains stay off and the game's own blood remains.
+- `SCISSORS.esp`, included with the mod, active in your load order. Without it wounds and stains stay off and the game's own blood remains.
 - Optional: [RobCo PALM](https://github.com/brunocatani/RobCo_PALM), for in-game settings pages.
-- Optional: [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework), only for Redux's diagnostic drawing.
+- Optional: [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework), only for SCISSORS' diagnostic drawing.
 
 ### Files
 
 A mod manager installs these into `Data`:
 
 ```text
-F4SE/Plugins/SCISSORS_Redux.dll
-SCISSORS_Redux.esp
-Textures/SCISSORS_Redux/
+F4SE/Plugins/SCISSORS.dll
+SCISSORS.esp
+Textures/SCISSORS/
 ```
 
 ### Compatibility
 
-- **The older SCISSORS mod** is replaced by Redux; disable it.
-- **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API Redux was built for) stops the game: at the main menu an error box says ROCK and SCISSORS Redux do not match, and the game closes when the box is closed. Install matching versions.
-- **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and Redux never reads `ROCK.ini`. Set them in `SCISSORS_Redux.ini`.
-- **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With `SCISSORS_Redux_BrutalDeath.esp` (in [data/patches/BrutalDeath](data/patches/BrutalDeath/); install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death Redux did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
+- **The original SCISSORS mod** is a different, retired mod that this one replaces under the same name and DLL; remove it before installing.
+- **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API SCISSORS was built for) stops the game: at the main menu an error box says ROCK and SCISSORS do not match, and the game closes when the box is closed. Install matching versions.
+- **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and SCISSORS never reads `ROCK.ini`. Set them in `SCISSORS.ini`.
+- **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With `SCISSORS_BrutalDeath.esp` (in [data/patches/BrutalDeath](data/patches/BrutalDeath/); install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
 ## Configuration
 
-Redux reads two files under your Windows Documents folder:
+SCISSORS reads two files under your Windows Documents folder:
 
 ```text
-My Games/Fallout4VR/Mods_Config/SCISSORS_Redux/SCISSORS_Redux.ini
-My Games/Fallout4VR/Mods_Config/SCISSORS_Redux/SCISSORS_Redux_Developer.ini
+My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS.ini
+My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS_Developer.ini
 ```
 
-Redux creates `SCISSORS_Redux.ini` from its compiled defaults only when it is missing. The developer file is optional and holds only overrides. Both reload while the game runs, and changes apply on the next frame. Section labels are decorative: each key belongs to one file.
+SCISSORS creates `SCISSORS.ini` from its compiled defaults only when it is missing. The developer file is optional and holds only overrides. Both reload while the game runs, and changes apply on the next frame. Section labels are decorative: each key belongs to one file.
 
-RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these through Redux, which rewrites only the changed key and removes a developer override set back to its default.
+RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS, which rewrites only the changed key and removes a developer override set back to its default.
 
-`SCISSORS_Redux.ini`:
+`SCISSORS.ini`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | `bBloodEffects` | `true` | Blood and wounds. |
 | `bHeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
 
-`SCISSORS_Redux_Developer.ini`:
+`SCISSORS_Developer.ini`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -104,9 +104,9 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | `fRagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
 | `fRagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
 | `fRagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
-| `bDebugShowColliders` | `false` | Master switch for Redux's diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
+| `bDebugShowColliders` | `false` | Master switch for SCISSORS' diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
 | `bDebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
-| `bDebugDrawNpcSupplementColliders` | `false` | Redux's copies: magenta enabled, grey disabled. |
+| `bDebugDrawNpcSupplementColliders` | `false` | SCISSORS' copies: magenta enabled, grey disabled. |
 | `bDebugDrawNpcColliderLabels` | `false` | NPC, bone and body labels with dimensions in game units. |
 | `bDebugInvincibleNpcs` | `false` | Testing wounds: hits deal no damage and never stagger or push. |
 | `bDebugPassiveNpcs` | `false` | No NPC notices you or fights. Sets the game's AI detection and combat AI off. |
@@ -115,33 +115,33 @@ RobCo PALM's **SCISSORS Redux** and **SCISSORS Redux Dev** pages edit these thro
 | `fFaceWoundLift` | `0.1` | How far a face wound stands off the skin, in game units (0 to 4). |
 | `fFaceWoundSeam` | `8.0` | How close to the neck seam, in game units (0 to 20), a body wound must be to run onto the head. |
 
-[SCISSORS_Redux_example.ini](data/config/SCISSORS_Redux_example.ini) and [SCISSORS_Redux_Developer_example.ini](data/config/SCISSORS_Redux_Developer_example.ini) document every option. They are references only, never files to install.
+[SCISSORS_example.ini](data/config/SCISSORS_example.ini) and [SCISSORS_Developer_example.ini](data/config/SCISSORS_Developer_example.ini) document every option. They are references only, never files to install.
 
-The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS_Redux.log`. When reporting a problem, include the weapon, the kind of NPC, the action that failed and the log from that game session.
+The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS.log`. When reporting a problem, include the weapon, the kind of NPC, the action that failed and the log from that game session.
 
-## Building mods with SCISSORS Redux
+## Building mods with SCISSORS
 
-Redux publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings and its numbers. The header is [include/SCISSORS_Redux/Configuration.h](include/SCISSORS_Redux/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
+SCISSORS publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings and its numbers. The header is [include/SCISSORS/Configuration.h](include/SCISSORS/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
 
 ```cpp
-#include <SCISSORS_Redux/Configuration.h>
+#include <SCISSORS/Configuration.h>
 namespace cfg = scissors::configuration;
 
-const cfg::Api* redux{};
-if (auto* module = GetModuleHandleW(L"SCISSORS_Redux.dll")) {
+const cfg::Api* scissors{};
+if (auto* module = GetModuleHandleW(L"SCISSORS.dll")) {
     if (auto query = reinterpret_cast<cfg::Query>(GetProcAddress(module, cfg::kQueryExport)))
-        redux = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
+        scissors = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
 }
 ```
 
-- The query returns null for anything but a matching major 2 request; major 1 is refused. If Redux is not loaded or returns null, skip its settings.
+- The query returns null for anything but a matching major 2 request; major 1 is refused. If SCISSORS is not loaded or returns null, skip its settings.
 - `snapshot` runs on any thread and does no file I/O. `setValue` writes the file synchronously, so never call it from a physics or render callback.
 - `kSettings` lists every setting with its group, INI key, default and description. Read it rather than copying the list.
-- Change settings through this interface. Never write Redux's INIs yourself.
+- Change settings through this interface. Never write SCISSORS' INIs yourself.
 
 The [Configuration page](docs/api/Configuration.md) has the full reference.
 
-## Building SCISSORS Redux from source
+## Building SCISSORS from source
 
 ### Prerequisites
 
@@ -150,11 +150,11 @@ The [Configuration page](docs/api/Configuration.md) has the full reference.
 - [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable pointing to it.
 - Checkouts of [CommonLibF4VR](https://github.com/ArthurHub/CommonLibF4VR), [ROCK](https://github.com/brunocatani/ROCK) (branch `1.0`), [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework) and [RPS Framework](https://github.com/brunocatani/RPS_Framework).
 
-Redux uses C++23. vcpkg installs the other libraries from `vcpkg.json`.
+SCISSORS uses C++23. vcpkg installs the other libraries from `vcpkg.json`.
 
 ### Build
 
-First build RPS Framework from its own checkout. Its `custom-fast` preset stages the package Redux links:
+First build RPS Framework from its own checkout. Its `custom-fast` preset stages the package SCISSORS links:
 
 ```powershell
 cmake --preset custom-fast
@@ -172,10 +172,10 @@ From this repository's root:
 
 ```powershell
 cmake --preset custom-fast
-cmake --build build-fast --config Release --target SCISSORS_Redux
+cmake --build build-fast --config Release --target SCISSORS
 ```
 
-The build copies `SCISSORS_Redux.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS_Redux.esp` and `Textures/SCISSORS_Redux` to its root. It copies but never deletes, so remove renamed textures by hand.
+The build copies `SCISSORS.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS.esp` and `Textures/SCISSORS` to its root. It copies but never deletes, so remove renamed textures by hand.
 
 ### Tests
 
@@ -194,25 +194,25 @@ Your `CMakeUserPresets.json` also has a `custom-release` preset:
 
 ```powershell
 cmake --preset custom-release
-cmake --build build-release --config Release --target SCISSORS_Redux
+cmake --build build-release --config Release --target SCISSORS
 ```
 
-This writes a release's two files to `build-release/package`: a `.zip` that installs as it is, holding only `F4SE/Plugins/SCISSORS_Redux.dll`, `SCISSORS_Redux.esp` and `Textures/SCISSORS_Redux/`, and this readme beside it. It publishes nothing.
+This writes a release's two files to `build-release/package`: a `.zip` that installs as it is, holding only `F4SE/Plugins/SCISSORS.dll`, `SCISSORS.esp` and `Textures/SCISSORS/`, and this readme beside it. It publishes nothing.
 
 ### Blood art
 
-`data/plugin` is the Spriggit source of `SCISSORS_Redux.esp`; rebuild the plugin from it with Spriggit. [tools/build_blood_art.py](tools/build_blood_art.py) generates the texture sets and needs Pillow, NumPy and DirectXTex `texconv`.
+`data/plugin` is the Spriggit source of `SCISSORS.esp`; rebuild the plugin from it with Spriggit. [tools/build_blood_art.py](tools/build_blood_art.py) generates the texture sets and needs Pillow, NumPy and DirectXTex `texconv`.
 
 ### Source layout
 
 | Path | Contents |
 | --- | --- |
-| [include/SCISSORS_Redux](include/SCISSORS_Redux/) | Public Configuration header |
+| [include/SCISSORS](include/SCISSORS/) | Public Configuration header |
 | [docs/api](docs/api/) | Configuration interface page |
 | [data/config](data/config/) | Example INIs, references only |
-| [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS_Redux.esp` | Plugin source, blood art and the built plugin |
+| [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS.esp` | Plugin source, blood art and the built plugin |
 | `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
-| `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and Redux's own collision bodies |
+| `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and SCISSORS' own collision bodies |
 | `src/PhysicalMelee.cpp`, `src/NativeMeleeBridge.cpp` | Physical melee and its native hit hooks |
 | `src/BladePenetration.cpp`, `src/BladePolicy.h` | Blade profiles and penetration |
 | `src/ActiveRagdoll.cpp`, `src/RagdollImpacts.cpp`, `src/ShotStumbles.cpp` | Active ragdoll and shot reactions |

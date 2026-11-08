@@ -19,7 +19,7 @@
 #include <cstring>
 #include <intrin.h>
 
-namespace redux::active_ragdoll {
+namespace scissors::active_ragdoll {
     namespace {
         // FO4VR 1.2.72, ghidra_fo4vr raw disassembly.
         // 1416A3EE0 (GraphPhysicsStepListener, before the whole physics update)
@@ -109,7 +109,7 @@ namespace redux::active_ragdoll {
             {113,"Action Fire Single"},{114,"Action Fire Charge"},{115,"Action Fire Charge Hold"},{116,"Action Fire Auto"},{118,"Action Throw"},{148,"Action Flip-Throw"}};
         // Every native caller of the graph manager's add (knock and push
         // 140ED7E20, death, get-up and the other ragdoll entries) wants the
-        // ragdoll for the engine. On an owned manager Redux hands it back
+        // ragdoll for the engine. On an owned manager SCISSORS hands it back
         // there: it stops driving, removes its ragdoll and lets the native add
         // run with the engine's own flags.
         constexpr std::uintptr_t kNativeAddCalls[]{0xED817B,0xEC8143,0xDB4DC9,0xDF1874,0xDC0A89,0xDC757E,0xE04B56,0x1486645};
@@ -120,14 +120,14 @@ namespace redux::active_ragdoll {
         // the ragdoll there, undriven and impossible to remove, and the limbs
         // collapse onto the root. Actor vfunc 172 (140DC7710, at 140DC7B03)
         // passes null whenever the sit/sleep state is set, which takes the
-        // world Redux assigned to a seated actor. Redux hands the actor back
+        // world SCISSORS assigned to a seated actor. SCISSORS hands the actor back
         // first, as for a native add.
         constexpr std::uintptr_t kNativeSetWorldCalls[]{0xEC9486,0xECEEDE,0xED80ED,0xEC807F,0xDB4EF9,0xDC7B03,0xE04A48,0xE1502D,0xFF215D,0x1486606};
         // The graph manager's driver reset (140EDECE0: per graph, vfunc +0x30
         // 1416AEB50 -> hkbRagdollDriver reset 14177FEE0) rebinds the driver's
         // ragdoll and frees its pose buffers and frame state while the ragdoll
         // stays in the world: an owned ragdoll then falls in a heap although
-        // Redux still forces its controls. Callers: the sit/sleep state change
+        // SCISSORS still forces its controls. Callers: the sit/sleep state change
         // to normal (140EC8D80 at 140EC943D, after it re-adds the character
         // controller), AddRagdollHandler (140FF1BB8) and 140EDEDC0 (140EDEDE9).
         constexpr std::uintptr_t kResetDrivers=0xEDECE0,kResetDriversFunctor=0x8119C0; // functor call at +0x8F as for the others
@@ -236,7 +236,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // goes limp (set by Update, read by the drive hook).
         std::array<std::atomic<bool>,Runtime::kActorCapacity> limp{};
         // Per owner: the world its graphs hold while owned; whether the engine
-        // has since set that world itself (it then stays when Redux lets go);
+        // has since set that world itself (it then stays when SCISSORS lets go);
         // and the native call site that handed the actor back (RVA, 0 = none).
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedWorlds{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> engineWorld{};
@@ -1349,7 +1349,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> goneJoints{};
         // A saved block is written only while the world's entry still names it for the same
         // two bodies and it still has its joint's vtable. The engine can free a ragdoll's
-        // joint data while Redux still lists it, and the allocator hands the block to whatever
+        // joint data while SCISSORS still lists it, and the allocator hands the block to whatever
         // asks next: restored limits once landed on a live hkbBehaviorGraph, on its variable
         // map at +0x178, and the next graph update crashed. The pointer alone proves nothing.
         bool jointAlive(const SavedJoint& saved,std::uintptr_t data,std::uintptr_t world,std::uintptr_t base) noexcept {
@@ -1490,10 +1490,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The engine gives an actor's graphs the physics world only while this
         // is clear (0x140DC7760 asks slot 0x25 and passes null otherwise): a
         // seated actor is posed outside the physics step, and its graph world
-        // is the one Redux assigned. When such an actor dies or passes out,
-        // removing Redux's ragdoll and clearing that world leaves the engine's
+        // is the one SCISSORS assigned. When such an actor dies or passes out,
+        // removing SCISSORS' ragdoll and clearing that world leaves the engine's
         // own ragdoll on a graph without a world: the limbs collapse onto the
-        // root. Redux keeps the ragdoll and world and makes it limp instead.
+        // root. SCISSORS keeps the ragdoll and world and makes it limp instead.
         // (seated() is public, defined after this namespace.)
         bool knocked(RE::Actor* actor) {
             std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kKnockFlags,sizeof(flags));
@@ -1587,7 +1587,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::uint32_t callSite(const void* returnAddress) {
             return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(returnAddress)-5-REL::Module::get().base());
         }
-        // Retire the owner and remove Redux's ragdoll while the graph still
+        // Retire the owner and remove SCISSORS' ragdoll while the graph still
         // has its world (the native call has not changed anything yet).
         void handBack(void* manager,std::uint32_t site) {
             std::size_t owner=0;
@@ -1607,7 +1607,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             return addSites.at(_ReturnAddress(),addRagdoll)(manager,args);
         }
         GraphManagerCall resetDrivers{};
-        // The engine's own driver reset on an owned manager: Redux's ragdoll
+        // The engine's own driver reset on an owned manager: SCISSORS' ragdoll
         // goes first, so the reset only ever meets a ragdoll out of the world.
         std::uint64_t nativeResetDrivers(void* manager,void* args) noexcept {
             handBack(manager,callSite(_ReturnAddress()));
@@ -2324,7 +2324,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         if((needsWorld||seated(actor))&&distance2>kNearReachGame*kNearReachGame){block(actor->GetFormID(),kFarIdleSeconds);return Acquired::FarIdle;}
         // The graph's world must be set for its physics step listener and for
-        // add-to-world; Redux clears it again only if it set it (PLANCK's rule).
+        // add-to-world; SCISSORS clears it again only if it set it (PLANCK's rule).
         // The engine withholds it from seated actors and special idles, whose
         // ragdolls go limp when they die or pass out (see seated()).
         if(needsWorld){SetWorldArgs args{reinterpret_cast<void*>(frame.bhkWorld),false};(void)setWorld(holder.get(),&args);}
@@ -2431,7 +2431,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             auto actor=slot.handle.get();
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root){release(slot,false,"unloaded");continue;}
             // A seated or special-idle actor that dies or passes out keeps
-            // Redux's ragdoll and world, limp like a dead one (see seated()).
+            // SCISSORS' ragdoll and world, limp like a dead one (see seated()).
             // A native add claims it as for any owner; it is let go without
             // removal out of range, and removed if the actor recovers.
             if(slot.limpWhenDown) {
@@ -2447,8 +2447,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             // Native death and knockdown ragdolls belong to the engine, which
             // also removes the ragdoll after get-up. Death is seen here before
-            // the engine's death ragdoll is added: Redux's own is removed now
-            // (release removes only while Redux still holds the owner), never
+            // the engine's death ragdoll is added: SCISSORS' own is removed now
+            // (release removes only while SCISSORS still holds the owner), never
             // left in the world undriven for the native add to find.
             if(actor->IsDead(false)) {
                 const auto moving=rootVelocities[static_cast<std::size_t>(&slot-_owned.data())].load(std::memory_order_relaxed);

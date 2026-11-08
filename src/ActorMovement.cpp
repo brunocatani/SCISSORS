@@ -9,7 +9,7 @@
 #include <cstring>
 #include <string_view>
 
-namespace redux::movement {
+namespace scissors::movement {
     namespace {
         using namespace std::string_view_literals;
         // FO4VR 1.2.72 engine functions (ghidra_fo4vr, raw disassembly); the
@@ -81,7 +81,7 @@ namespace redux::movement {
         // handler, actor, tag; runs on animation worker threads) forces the
         // controller animation-driven when an idle starts, ignoring direct
         // control. His own package restarts its idle a couple of seconds
-        // after any bump, so while Redux leads an actor the request is not
+        // after any bump, so while SCISSORS leads an actor the request is not
         // applied and he stays under direct control. Led actors are
         // published as form IDs for those threads; an idle asks every frame,
         // so held-off requests are only counted, per lead.
@@ -124,12 +124,12 @@ namespace redux::movement {
     bool install() {
         if(ready)return true;
         const auto base=REL::Module::get().base();
-        // Functions Redux calls: their prologues, or another plugin's detour at the entry.
+        // Functions SCISSORS calls: their prologues, or another plugin's detour at the entry.
         for(const auto& function:kFunctions)
             if(!hook_sites::callable(base+function.rva,{reinterpret_cast<const std::uint8_t*>(function.prologue.data()),function.prologue.size()})) {
                 spdlog::error("NPC movement preflight failed at {} (0x{:X}); held NPCs stay off",function.name,function.rva);return false;
             }
-        // The interface vtables witness the verified functions. Redux calls those
+        // The interface vtables witness the verified functions. SCISSORS calls those
         // directly, so another plugin's function in a slot changes nothing here.
         const auto plannerSlot=[&](std::size_t index){return base+kPlannerDirectVtable+index*sizeof(std::uintptr_t);};
         const auto handlerCallee=hook_sites::slotCallee(base+kAnimationDrivenHandlerSlot,base+kAnimationDrivenHandle,"NPC movement");

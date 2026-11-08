@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace redux::death_falls {
+namespace scissors::death_falls {
     namespace {
         namespace physics=havok::physics;
         using Vec=RE::NiPoint3;
@@ -159,12 +159,12 @@ namespace redux::death_falls {
             if(!fall.confirmed||!root||!actor->IsDead(false)||!collect(api,fall,root))continue;
             fall.root=reinterpret_cast<std::uintptr_t>(root);
             const float heading=actor->data.angle.z;fall.forward={std::sin(heading),std::cos(heading),0.0f};
-            const float hold=configuration().tuning(config::Number::DeathSupport);
+            const float hold=Configuration::instance().tuning(config::Number::DeathSupport);
             fall.fallSeconds=between(fall.random,kFallSecondsMin,kFallSecondsMax)*hold;
             fall.support=(std::min)(between(fall.random,kSupportMin,kSupportMax)*hold,1.0f);
             fall.upright=(std::min)(between(fall.random,kUprightMin,kUprightMax)*hold,1.0f);
             fall.dyingSeconds=between(fall.random,kDyingSecondsMin,kDyingSecondsMax);
-            fall.spasm=between(fall.random,0.0f,1.0f)<configuration().tuning(config::Number::DeathSpasmChance)?1.0f:0.0f;
+            fall.spasm=between(fall.random,0.0f,1.0f)<Configuration::instance().tuning(config::Number::DeathSpasmChance)?1.0f:0.0f;
             fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax);
             fall.stage=Stage::Falling;
         }
@@ -237,7 +237,7 @@ namespace redux::death_falls {
                     fall.wound=nearest<kParts?nearest:Chest;
                     if(fall.wound==Head||fall.wound==Neck){fall.fallSeconds=kHeadFallSeconds;fall.support*=kHeadSupport;fall.upright*=kHeadSupport;}
                     if(fall.damage>=kOverwhelmDamage)fall.support=0.0f;
-                    if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<configuration().tuning(config::Number::DeathClutchChance)) {
+                    if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<Configuration::instance().tuning(config::Number::DeathClutchChance)) {
                         float nearestHand=1.0e6f;
                         for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
                             if(!s[hand].live||(arm(fall.wound)&&rightSide(fall.wound)==rightSide(hand)))continue;
@@ -280,7 +280,7 @@ namespace redux::death_falls {
                 const Vec walked=mul({fall.walked.x,fall.walked.y,0.0f},toHavok);
                 const float thrown=dot(sub(whole,walked),hitLine);
                 if(thrown>kThrowSpeed) {
-                    const float taken=thrown*(1.0f-std::clamp(configuration().tuning(config::Number::DeathThrow),0.0f,1.0f));
+                    const float taken=thrown*(1.0f-std::clamp(Configuration::instance().tuning(config::Number::DeathThrow),0.0f,1.0f));
                     for(std::size_t part=0;part<kParts;++part) {
                         if(!s[part].live)continue;
                         push(part,mul(hitLine,-taken*fall.bodies[part].mass));

@@ -9,7 +9,7 @@ namespace RE { class Actor; class NiAVObject; }
 
 // A dying body fights the fall (with bActiveRagdollShotImpacts). The engine's
 // death ragdoll stays the engine's: its add runs inside the kill function and
-// nothing about it is delayed. Once its bodies are dynamic, Redux acts on them
+// nothing about it is delayed. Once its bodies are dynamic, SCISSORS acts on them
 // with impulses only, so stopping at any moment leaves a normal corpse:
 // - a support force under the pelvis and chest that decays over about a
 //   second, external and honest about it, because a dead ragdoll has no muscles;
@@ -38,7 +38,7 @@ namespace RE { class Actor; class NiAVObject; }
 // Thread model: ROCK's NativeInteraction Update, under the world write lock.
 // Bodies are read back and compared by identity each update; whatever vanished
 // (a severed limb) is left out, and a lost pelvis or chest ends the fall.
-namespace redux::death_falls {
+namespace scissors::death_falls {
     // Frame thread, from the bench's telemetry setting: while on, falls log their height every 0.1 s.
     void trace(bool on) noexcept;
     class Runtime {

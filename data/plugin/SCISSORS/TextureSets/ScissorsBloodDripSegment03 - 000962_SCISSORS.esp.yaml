@@ -1,0 +1,18 @@
+FormKey: 000962:SCISSORS.esp
+EditorID: ScissorsBloodDripSegment03
+Diffuse: SCISSORS/Blood/drip_segment_03_d.dds
+NormalOrGloss: SCISSORS/Blood/drip_segment_03_n.dds
+SmoothSpec: SCISSORS/Blood/drip_segment_03_s.dds
+Decal:
+  MinWidth: 1.99111
+  MaxWidth: 9.95556
+  MinHeight: 3.5
+  MaxHeight: 14
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

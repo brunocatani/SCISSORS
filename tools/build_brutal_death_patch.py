@@ -1,4 +1,4 @@
-"""Build the SCISSORS Redux patch for AnotherOne Brutal Death (Nexus 71356).
+"""Build the SCISSORS patch for AnotherOne Brutal Death (Nexus 71356).
 
 Brutal Death adds death lines to the vanilla Death topics in four groups,
 named in each line's notes: LOUD, QUIET, SILENT and BURNT DEATH. The engine
@@ -11,8 +11,8 @@ notes) with one more condition pair in front of the mod's own:
     GetValue(SCISSORS_DeathVoice) == <the line's group>
 
 Conditions bind OR before AND, so the mod's own conditions still apply.
-Redux sets the value on an NPC from the blow that killed him
-(src/DeathVoices.cpp), so a death Redux did not read (fire, falls,
+SCISSORS sets the value on an NPC from the blow that killed him
+(src/DeathVoices.cpp), so a death SCISSORS did not read (fire, falls,
 console) keeps the mod's random choice. BURNT DEATH lines stay as the mod
 made them: its fire perk picks them.
 
@@ -22,7 +22,7 @@ import struct
 import sys
 import zlib
 
-PATCH_NAME = "SCISSORS_Redux_BrutalDeath.esp"
+PATCH_NAME = "SCISSORS_BrutalDeath.esp"
 SILENT, QUIET, LOUD = 1, 2, 3
 GROUPS = {
     "SILENT DEATH": SILENT,
@@ -171,8 +171,8 @@ def main():
     count = sum(group.count() for group in top)
     version = struct.unpack_from("<f", header.get("HEDR"), 0)[0]
     tes4 = [("HEDR", struct.pack("<fII", version, count, AVIF_LOCAL + 1)),
-            ("CNAM", b"SCISSORS Redux\0"),
-            ("SNAM", b"Brutal Death's death lines follow how SCISSORS Redux read the killing blow. Requires AnotherOne Brutal Death.\0")]
+            ("CNAM", b"SCISSORS\0"),
+            ("SNAM", b"Brutal Death's death lines follow how SCISSORS read the killing blow. Requires AnotherOne Brutal Death.\0")]
     for name in masters:
         tes4 += [("MAST", name.encode() + b"\0"), ("DATA", struct.pack("<Q", 0))]
     plugin = Record("TES4", 0, 0, header.vc, header.version, tes4).pack() + b"".join(group.pack() for group in top)

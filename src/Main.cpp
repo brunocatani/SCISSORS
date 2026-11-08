@@ -28,20 +28,20 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <atomic>
 
-namespace redux {
+namespace scissors {
     namespace {
-        // A loaded ROCK that does not serve the API Redux was built for stops the
+        // A loaded ROCK that does not serve the API SCISSORS was built for stops the
         // game at the main menu (RPS/Runtime/RequiredUpdate.h); a missing ROCK does
-        // not. Redux requests the exact versions its ROCK headers declare, so every
+        // not. SCISSORS requests the exact versions its ROCK headers declare, so every
         // version refusal is a real mismatch.
         bool isVersionRefusal(Status status) {
             return status==Status::UnknownInterface||status==Status::UnsupportedMajor||status==Status::UnsupportedMinor||
                 status==Status::TableTooSmall||status==Status::InvalidSize;
         }
         void reportRockMismatch(const char* reason) {
-            spdlog::critical("SCISSORS Redux does not work with the loaded ROCK ({}): the game stops at the main menu until they match",reason);
-            RPS::Runtime::RequiredUpdate::report(L"SCISSORS Redux does not work with the installed ROCK: they were built for "
-                L"different ROCK versions. Install matching versions of ROCK and SCISSORS Redux.");
+            spdlog::critical("SCISSORS does not work with the loaded ROCK ({}): the game stops at the main menu until they match",reason);
+            RPS::Runtime::RequiredUpdate::report(L"SCISSORS does not work with the installed ROCK: they were built for "
+                L"different ROCK versions. Install matching versions of ROCK and SCISSORS.");
         }
     }
     class Runtime {
@@ -87,7 +87,7 @@ namespace redux {
                 _grabEventsBound=true;
                 if(status!=Status::Ok)spdlog::warn("ROCK Grab event callback refused (status={}); throws stay with the engine",static_cast<unsigned>(status));
             }
-            // Only atomically published Redux settings, never files. Native step
+            // Only atomically published SCISSORS settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
             // The bench's telemetry key also samples the profiler and the ragdoll's bone tracking.
@@ -215,7 +215,7 @@ namespace redux {
                 if(!module){spdlog::warn("ROCK.dll is not loaded; NPC features stay off");return;}
                 const auto query=reinterpret_cast<rock::api::QueryInterfaceV1>(GetProcAddress(module,rock::api::kQueryExportName));
                 if(!query){reportRockMismatch("no ROCKAPI_QueryInterfaceV1 export");return;}
-                if(const auto status=_client.connect(query,"SCISSORS_Redux");status!=Status::Ok){
+                if(const auto status=_client.connect(query,"SCISSORS");status!=Status::Ok){
                     spdlog::warn("ROCK provider unavailable (status={}); waiting for the next load event",static_cast<unsigned>(status));
                     if(isVersionRefusal(status))reportRockMismatch("Core");
                     return;
@@ -263,7 +263,7 @@ namespace redux {
         switch(value->type) {
         case F4SE::MessagingInterface::kGameDataReady:
             // Before connect() can find a version mismatch.
-            if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS Redux: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
+            if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
             blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
@@ -278,48 +278,48 @@ namespace redux {
 extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* f4se,F4SE::PluginInfo* info) noexcept {
     try {
         if(!f4se||!info)return false;
-        info->infoVersion=F4SE::PluginInfo::kVersion;info->name="SCISSORS_Redux";info->version=0x00000100;
-        auto directory=redux::gameDocuments();if(directory.empty())return false;directory/="F4SE";
-        std::filesystem::create_directories(directory);directory/="SCISSORS_Redux.log";
+        info->infoVersion=F4SE::PluginInfo::kVersion;info->name="SCISSORS";info->version=0x00000100;
+        auto directory=scissors::gameDocuments();if(directory.empty())return false;directory/="F4SE";
+        std::filesystem::create_directories(directory);directory/="SCISSORS.log";
         auto sink=std::make_shared<spdlog::sinks::rotating_file_sink_mt>(directory.string(),5*1024*1024,3,true);
-        auto logger=std::make_shared<spdlog::logger>("SCISSORS_Redux",std::move(sink));
+        auto logger=std::make_shared<spdlog::logger>("SCISSORS",std::move(sink));
         logger->set_pattern("%Y-%m-%d %H:%M:%S.%e [%l] %v");logger->set_level(spdlog::level::info);logger->flush_on(spdlog::level::info);spdlog::set_default_logger(logger);
         if(f4se->IsEditor()||!REL::Module::IsVR()||REL::Module::get().version()!=F4SE::RUNTIME_VR_1_2_72){spdlog::error("Fallout4VR.exe 1.2.72 is required");return false;}
-        spdlog::info("SCISSORS Redux 0.1.0 query passed: F4SE={} loader={} executable={}",f4se->F4SEVersion().string(),f4se->RuntimeVersion().string(),REL::Module::get().version().string());return true;
+        spdlog::info("SCISSORS 0.1.0 query passed: F4SE={} loader={} executable={}",f4se->F4SEVersion().string(),f4se->RuntimeVersion().string(),REL::Module::get().version().string());return true;
     }catch(...){return false;}
 }
 extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* f4se) noexcept {
     try {if(!f4se)return false;F4SE::Init(f4se,false);const auto* messages=F4SE::GetMessagingInterface();
-        const auto documents=redux::gameDocuments();
-        if(documents.empty()||!redux::configuration().initialize(documents/"Mods_Config/SCISSORS_Redux"))return false;
+        const auto documents=scissors::gameDocuments();
+        if(documents.empty()||!scissors::Configuration::instance().initialize(documents/"Mods_Config/SCISSORS"))return false;
         // One trampoline for every call-site hook: a second allocation would
         // release the first while its hooks still jump through it.
         F4SE::AllocTrampoline(512);
-        if(!redux::native_melee::install())return false;
+        if(!scissors::native_melee::install())return false;
         // Optional: a failed preflight leaves throws with the engine.
-        (void)redux::thrown_hits::install();
+        (void)scissors::thrown_hits::install();
         // Optional: a failed preflight leaves every round its record's force.
-        (void)redux::bullet_force::install();
+        (void)scissors::bullet_force::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
-        const bool hits=redux::actor_hits::install();
-        if(hits&&redux::decals::install())(void)redux::blood::install();
+        const bool hits=scissors::actor_hits::install();
+        if(hits&&scissors::decals::install())(void)scissors::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
-        (void)redux::test_targets::install();
+        (void)scissors::test_targets::install();
         // Optional: a failed preflight leaves death lines as the voice mod picks them.
-        (void)redux::death_voices::install();
+        (void)scissors::death_voices::install();
         // Optional: a failed preflight leaves a severed limb without a bleed.
-        (void)redux::bleed_outs::install();
+        (void)scissors::bleed_outs::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.
-        (void)redux::passive_npcs::install();
+        (void)scissors::passive_npcs::install();
         // Optional: a failed preflight leaves bActiveRagdoll without effect.
-        (void)redux::active_ragdoll::install();
+        (void)scissors::active_ragdoll::install();
         // Optional: a failed preflight leaves held NPCs off.
-        (void)redux::movement::install();
+        (void)scissors::movement::install();
         // Optional: a failed preflight leaves held NPCs unaffected.
-        (void)redux::held_actors::install();
-        redux::runtime().initialize();
-        if(!messages||!messages->RegisterListener(&redux::message))return false;
+        (void)scissors::held_actors::install();
+        scissors::runtime().initialize();
+        if(!messages||!messages->RegisterListener(&scissors::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;
     }catch(...){return false;}
 }

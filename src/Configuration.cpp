@@ -12,7 +12,7 @@
 #include <string_view>
 #include <thread>
 
-namespace redux {
+namespace scissors {
     namespace {
         struct Handle {
             HANDLE value{};
@@ -165,7 +165,7 @@ namespace redux {
                         const auto* event=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(_buffer.data()+offset);
                         if(offset+offsetof(FILE_NOTIFY_INFORMATION,FileName)+event->FileNameLength>size) {relevant=true;break;}
                         const std::wstring_view name(event->FileName,event->FileNameLength/sizeof(wchar_t));
-                        for(const auto file:{L"SCISSORS_Redux.ini",L"SCISSORS_Redux_Developer.ini"})
+                        for(const auto file:{L"SCISSORS.ini",L"SCISSORS_Developer.ini"})
                             relevant|=name.size()==wcslen(file)&&_wcsnicmp(name.data(),file,name.size())==0;
                         if(!event->NextEntryOffset)break;
                         offset+=event->NextEntryOffset;
@@ -177,8 +177,8 @@ namespace redux {
                     if(relevant)for(int attempt=1;!_owner.reload()&&attempt<kReloadAttempts;++attempt)
                         if(WaitForSingleObject(_stop.value,kReloadRetryMs)==WAIT_OBJECT_0)return;
                 }
-            }catch(const std::exception& error){try{spdlog::error("Redux live configuration stopped: {}",error.what());}catch(...) {}}
-            catch(...){try{spdlog::error("Redux live configuration stopped after an unexpected failure");}catch(...) {}}
+            }catch(const std::exception& error){try{spdlog::error("SCISSORS live configuration stopped: {}",error.what());}catch(...) {}}
+            catch(...){try{spdlog::error("SCISSORS live configuration stopped after an unexpected failure");}catch(...) {}}
         }
     public:
         Watcher(Configuration& owner,const std::filesystem::path& path):_owner(owner),
@@ -203,14 +203,14 @@ namespace redux {
     }
     Configuration::~Configuration()=default;
     std::filesystem::path Configuration::path(config::Group group) const {
-        return _directory/(group==config::Group::Consumer?L"SCISSORS_Redux.ini":L"SCISSORS_Redux_Developer.ini");
+        return _directory/(group==config::Group::Consumer?L"SCISSORS.ini":L"SCISSORS_Developer.ini");
     }
     bool Configuration::initialize(const std::filesystem::path& directory,bool watch) {
         if(directory.empty()||!_directory.empty())return false;
         try {
             _directory=directory;std::filesystem::create_directories(_directory);
             if(!std::filesystem::exists(path(config::Group::Consumer))) {
-                std::string defaults="; SCISSORS Redux NPC interactions. Changes apply live.\n[PhysicsInteraction]\n";
+                std::string defaults="; SCISSORS NPC interactions. Changes apply live.\n[PhysicsInteraction]\n";
                 for(const auto& setting:config::kSettings)if(setting.group==config::Group::Consumer) {
                     defaults+="; ";defaults+=setting.description;defaults+='\n';defaults+=setting.key;defaults+=" = ";
                     defaults+=setting.defaultValue?"true\n":"false\n";
@@ -220,8 +220,8 @@ namespace redux {
             if(!reload())return false;
             if(watch)_watcher=std::make_unique<Watcher>(*this,_directory);
             if(!reload()){_watcher.reset();return false;} // Close initial watch-registration gap.
-            spdlog::info("Redux configuration owner: {}",_directory.string());return true;
-        }catch(const std::exception& error){spdlog::error("Redux configuration initialization failed: {}",error.what());return false;}
+            spdlog::info("SCISSORS configuration owner: {}",_directory.string());return true;
+        }catch(const std::exception& error){spdlog::error("SCISSORS configuration initialization failed: {}",error.what());return false;}
     }
     bool Configuration::loadLocked() {
         const auto consumer=read(path(config::Group::Consumer)),developer=read(path(config::Group::Developer));
@@ -233,7 +233,7 @@ namespace redux {
         for(std::size_t i=0;i<loaded.size();++i)numbersChanged|=_numbers[i].exchange(loaded[i],std::memory_order_relaxed)!=loaded[i];
         const auto old=_published.load(std::memory_order_relaxed);
         if(old&&static_cast<std::uint32_t>(old)==bits&&!numbersChanged)return true;
-        if(old&&numbersChanged)for(const auto& setting:config::kNumbers)spdlog::info("Redux tuning: {} = {:.2f}",setting.key,loaded[static_cast<std::size_t>(setting.id)]);
+        if(old&&numbersChanged)for(const auto& setting:config::kNumbers)spdlog::info("SCISSORS tuning: {} = {:.2f}",setting.key,loaded[static_cast<std::size_t>(setting.id)]);
         auto revision=static_cast<std::uint32_t>(old>>32)+1;if(!revision)revision=1;
         _published.store((std::uint64_t{revision}<<32)|bits,std::memory_order_release);return true;
     }
@@ -245,7 +245,7 @@ namespace redux {
         }catch(const std::exception& error) {
             if(_loadError!=error.what()) {
                 _loadError=error.what();
-                spdlog::warn("Redux configuration read failed at '{}': {}; retaining last valid settings",_directory.string(),_loadError);
+                spdlog::warn("SCISSORS configuration read failed at '{}': {}; retaining last valid settings",_directory.string(),_loadError);
             }
             return false;
         }
@@ -293,7 +293,7 @@ namespace redux {
             loadLocked();return config::Status::Ok;
         }catch(const std::exception& exception){error=exception.what();return config::Status::IoError;}
     }
-    Configuration& configuration(){static Configuration value;return value;}
+    Configuration& Configuration::instance(){static Configuration value;return value;}
     std::filesystem::path gameDocuments() {
         PWSTR documents{};
         if(FAILED(SHGetKnownFolderPath(FOLDERID_Documents,KF_FLAG_DEFAULT,nullptr,&documents)))return {};
@@ -315,13 +315,13 @@ namespace {
         }catch(...){return ConfigStatus::InternalError;}
     }
     ConfigStatus setConfiguration(scissors::configuration::Setting id,std::uint32_t value,char* error,std::uint32_t capacity) noexcept {
-        return withMessage(error,capacity,[&](std::string& message){return redux::configuration().setValue(id,value,message);});
+        return withMessage(error,capacity,[&](std::string& message){return scissors::Configuration::instance().setValue(id,value,message);});
     }
     ConfigStatus setConfigurationNumber(scissors::configuration::Number id,float value,char* error,std::uint32_t capacity) noexcept {
-        return withMessage(error,capacity,[&](std::string& message){return redux::configuration().setNumber(id,value,message);});
+        return withMessage(error,capacity,[&](std::string& message){return scissors::Configuration::instance().setNumber(id,value,message);});
     }
 }
-extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_Redux_GetConfiguration(
+extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_GetConfiguration(
     std::uint32_t major,std::uint32_t minor,std::uint32_t size) noexcept {
     namespace config=scissors::configuration;
     if(major!=config::kMajor||minor>config::kMinor||size<sizeof(config::Api)) {
@@ -331,7 +331,7 @@ extern "C" __declspec(dllexport) const scissors::configuration::Api* SCISSORS_Re
         return nullptr;
     }
     static const config::Api table{sizeof(config::Api),config::kMajor,config::kMinor,0,
-        [](config::Snapshot* result) noexcept {return redux::configuration().snapshot(result);},&setConfiguration,
-        [](config::NumberSnapshot* result) noexcept {return redux::configuration().numbers(result);},&setConfigurationNumber};
+        [](config::Snapshot* result) noexcept {return scissors::Configuration::instance().snapshot(result);},&setConfiguration,
+        [](config::NumberSnapshot* result) noexcept {return scissors::Configuration::instance().numbers(result);},&setConfigurationNumber};
     return &table;
 }

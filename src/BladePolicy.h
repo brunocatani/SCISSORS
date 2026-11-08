@@ -4,7 +4,7 @@
 
 #include <string_view>
 
-namespace redux::blade
+namespace scissors::blade
 {
     inline constexpr float kHandClearanceMeters = 0.03f;
     inline constexpr float kTipContactRadiusGame = 1.25f;

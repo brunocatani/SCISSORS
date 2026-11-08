@@ -33,7 +33,7 @@ namespace RE { class Actor; class NiAVObject; }
 //
 // Thread model: ROCK's NativeInteraction Update, after the shot impulses and
 // outside the world lock. A hand that holds him (movement lead) ends it.
-namespace redux::stumbles {
+namespace scissors::stumbles {
     class Runtime {
     public:
         // One applied hit: travel direction (game axes), damage, struck limb

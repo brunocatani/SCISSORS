@@ -4,10 +4,10 @@
 #include "ShapeView.h"
 #include <atomic>
 
-namespace redux {
+namespace scissors {
     // Blade penetration for one weapon slot (0 right equip, 1 left equip), as
     // Blade & Sorcery's pierce damagers: a tip that strikes or presses into an
-    // NPC body (Redux's NPC shapes, layer 33, or ragdoll limbs, layer 8) slides
+    // NPC body (SCISSORS' NPC shapes, layer 33, or ragdoll limbs, layer 8) slides
     // along its own axis inside it, against axial friction that grows with
     // speed, deals deep damage once past the part's deep depth and skewer
     // damage once the tip leaves the far side. A stabbed ragdoll limb is

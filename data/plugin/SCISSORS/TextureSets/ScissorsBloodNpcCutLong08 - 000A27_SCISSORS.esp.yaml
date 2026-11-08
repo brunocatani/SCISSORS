@@ -1,0 +1,18 @@
+FormKey: 000A27:SCISSORS.esp
+EditorID: ScissorsBloodNpcCutLong08
+Diffuse: SCISSORS/Blood/npc_cut_long_08_d.dds
+NormalOrGloss: SCISSORS/Blood/npc_cut_long_08_n.dds
+SmoothSpec: SCISSORS/Blood/npc_cut_long_08_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 40.0115
+  MinHeight: 24
+  MaxHeight: 40.0115
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

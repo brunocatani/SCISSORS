@@ -1,0 +1,18 @@
+FormKey: 000937:SCISSORS.esp
+EditorID: ScissorsBloodDirectionalCluster08
+Diffuse: SCISSORS/Blood/directional_cluster_08_d.dds
+NormalOrGloss: SCISSORS/Blood/directional_cluster_08_n.dds
+SmoothSpec: SCISSORS/Blood/directional_cluster_08_s.dds
+Decal:
+  MinWidth: 12.9855
+  MaxWidth: 51.942
+  MinHeight: 12.9855
+  MaxHeight: 51.942
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

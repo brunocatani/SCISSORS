@@ -4,8 +4,8 @@
 /*
  * Developer telemetry for the external FO4VR test bench (devbench `rps` tools).
  *
- * While the developer setting bDebugTestbenchTelemetry is on, Redux publishes
- * its melee events into the shared-memory ring `Local\RPS_Telemetry_SCISSORS_Redux`:
+ * While the developer setting bDebugTestbenchTelemetry is on, SCISSORS publishes
+ * its melee events into the shared-memory ring `Local\RPS_Telemetry_SCISSORS`:
  * every NPC contact of a weapon slot or free hand with its admission outcome,
  * every strike with the damage the native hit built, and blade penetration
  * entries and releases. The ring layout is the bench's common ring contract
@@ -18,7 +18,7 @@
  * a mutex still serializes them. active() is one relaxed load and may run on
  * any thread, so physics callbacks can skip work while the ring is closed.
  */
-namespace redux::telemetry {
+namespace scissors::telemetry {
     // 2: the contact normal keeps ROCK's orientation (target toward striker),
     // so -velocity.normal is the closing speed admission uses; NoNormal added.
     inline constexpr std::uint32_t kSchemaVersion = 2;

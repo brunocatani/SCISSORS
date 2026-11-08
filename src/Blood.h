@@ -10,17 +10,17 @@ namespace RE { class Actor; class HitData; class TBO_InstanceData; class TESObje
 // blood decals.
 //
 // Thread model: actor_hits calls onHit on the thread that processes the hit,
-// after the vanilla handler placed its own decals, mist and sound. There Redux
+// after the vanilla handler placed its own decals, mist and sound. There SCISSORS
 // places the wound decal in the same context and copies the hit into a locked
 // queue. The game thread (ROCK frame callback) spawns droplets, casts their
 // arcs through ROCK's world raycast within its per-frame budget and places
 // the stains.
-namespace redux::blood {
+namespace scissors::blood {
     bool install(); // load time, after actor_hits::install and decals::install
     // Hit thread: one hit on an actor, after the vanilla handler, which took
     // vanillaHandlerTicks (QueryPerformanceCounter) for the profile report.
     void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept;
-    // Game data ready: binds the wound texture sets of SCISSORS_Redux.esp.
+    // Game data ready: binds the wound texture sets of SCISSORS.esp.
     void bindArt() noexcept;
     void enable(bool value) noexcept;
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept;

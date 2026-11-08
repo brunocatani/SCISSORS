@@ -12,9 +12,9 @@
 #include <limits>
 #include <spdlog/spdlog.h>
 
-namespace redux {
+namespace scissors {
     namespace {
-        // Redux's NPC shapes (33, and passive obstacles for its supplements)
+        // SCISSORS' NPC shapes (33, and passive obstacles for its supplements)
         // and ragdoll limbs (8: active ragdolls and native knockdowns, which
         // ROCK reports only while bActiveRagdoll asks for them).
         // 32: a corpse's limbs. A dead actor takes strikes like a live one, for his wounds and severing.

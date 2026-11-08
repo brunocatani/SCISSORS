@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace redux::physical_melee {
+namespace scissors::physical_melee {
     // Physical contact owns every player melee hit it can produce: weapons,
     // gun bashes and unarmed strikes. Projectiles and NPC attacks stay native.
     inline bool suppressesNative(bool enabled,bool player,bool physicallyOwned,bool projectile) {

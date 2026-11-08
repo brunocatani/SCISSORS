@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
-project(SCISSORS_Redux VERSION 0.1.0 LANGUAGES CXX)
+project(SCISSORS VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,31 +13,31 @@ set(ROCK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ROCK/include" CACHE PATH "R
 # The framework's custom-fast build stages its package; rebuild it there after framework changes.
 set(RPSFramework_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../my_frameworks_and_sdks/RPS_Framework/build-fast/stage/lib/cmake/RPSFramework" CACHE PATH "RPS Framework staged package")
 set(RPSUI_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../ui_mods/RPS_UI_Framework/include" CACHE PATH "RPS UI Framework public include directory")
-option(BUILD_REDUX_TESTS "Build targeted native-interaction tests" OFF)
+option(BUILD_SCISSORS_TESTS "Build targeted native-interaction tests" OFF)
 option(POST_BUILD_COPY_PLUGIN "Deploy development DLL, symbols, plugin and textures" OFF)
 set(COPY_PLUGIN_BASE_PATH "" CACHE PATH "Mod folder the development build deploys into")
 
 add_subdirectory("${COMMON_LIB_F4VR_PATH}" "CommonLibF4")
 find_package(RPSFramework CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
-file(GLOB_RECURSE REDUX_SOURCES CONFIGURE_DEPENDS "src/*.cpp" "src/*.h")
-add_library(SCISSORS_Redux SHARED ${REDUX_SOURCES})
-target_include_directories(SCISSORS_Redux PRIVATE src include "${ROCK_INCLUDE_DIR}" "${RPSUI_INCLUDE_DIR}")
-target_link_libraries(SCISSORS_Redux PRIVATE CommonLibF4::CommonLibF4 RPS::Runtime spdlog::spdlog shell32 ole32)
-target_compile_options(SCISSORS_Redux PRIVATE /W4 /EHsc /MP /Zi /Zc:preprocessor /wd4324 /wd4715)
-target_link_options(SCISSORS_Redux PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
-target_compile_definitions(SCISSORS_Redux PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_precompile_headers(SCISSORS_Redux PRIVATE src/PCH.h)
+file(GLOB_RECURSE SCISSORS_SOURCES CONFIGURE_DEPENDS "src/*.cpp" "src/*.h")
+add_library(SCISSORS SHARED ${SCISSORS_SOURCES})
+target_include_directories(SCISSORS PRIVATE src include "${ROCK_INCLUDE_DIR}" "${RPSUI_INCLUDE_DIR}")
+target_link_libraries(SCISSORS PRIVATE CommonLibF4::CommonLibF4 RPS::Runtime spdlog::spdlog shell32 ole32)
+target_compile_options(SCISSORS PRIVATE /W4 /EHsc /MP /Zi /Zc:preprocessor /wd4324 /wd4715)
+target_link_options(SCISSORS PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
+target_compile_definitions(SCISSORS PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_precompile_headers(SCISSORS PRIVATE src/PCH.h)
 if(POST_BUILD_COPY_PLUGIN)
   if(COPY_PLUGIN_BASE_PATH STREQUAL "")
     message(FATAL_ERROR "COPY_PLUGIN_BASE_PATH is required when POST_BUILD_COPY_PLUGIN is enabled")
   endif()
-  add_custom_command(TARGET SCISSORS_Redux POST_BUILD
+  add_custom_command(TARGET SCISSORS POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_PDB_FILE:SCISSORS_Redux>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SCISSORS>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_PDB_FILE:SCISSORS>" "${COPY_PLUGIN_BASE_PATH}/F4SE/Plugins/"
     # Wound decal texture sets (built from data/plugin with Spriggit) and their textures.
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/SCISSORS_Redux.esp" "${COPY_PLUGIN_BASE_PATH}/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/SCISSORS.esp" "${COPY_PLUGIN_BASE_PATH}/"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Textures" "${COPY_PLUGIN_BASE_PATH}/Textures"
     # The blood pool template mesh and its material.
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Meshes" "${COPY_PLUGIN_BASE_PATH}/Meshes"
@@ -46,62 +46,62 @@ if(POST_BUILD_COPY_PLUGIN)
 endif()
 # Release packages are an explicit path (the release preset); the fast preset never
 # builds an archive. cmake/package.cmake decides what the zip may hold.
-option(REDUX_PACKAGE_RELEASE "Package Release builds into a .zip archive after the plugin is built" OFF)
-if(REDUX_PACKAGE_RELEASE)
-  add_custom_command(TARGET SCISSORS_Redux POST_BUILD
+option(SCISSORS_PACKAGE_RELEASE "Package Release builds into a .zip archive after the plugin is built" OFF)
+if(SCISSORS_PACKAGE_RELEASE)
+  add_custom_command(TARGET SCISSORS POST_BUILD
     COMMAND ${CMAKE_COMMAND}
-      "-DPROJECT_FRIENDLY_NAME=SCISSORS Redux"
+      "-DPROJECT_FRIENDLY_NAME=SCISSORS"
       "-DPROJECT_VERSION=${PROJECT_VERSION}"
       "-DROOT_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
       "-DPACKAGE_DIR=${CMAKE_CURRENT_BINARY_DIR}/package"
-      "-DTARGET_FILE=$<TARGET_FILE:SCISSORS_Redux>"
+      "-DTARGET_FILE=$<TARGET_FILE:SCISSORS>"
       "-DCONFIG=$<CONFIG>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package.cmake"
-    COMMENT "Packaging SCISSORS_Redux release archive"
+    COMMENT "Packaging SCISSORS release archive"
     VERBATIM)
 endif()
-if(BUILD_REDUX_TESTS)
+if(BUILD_SCISSORS_TESTS)
   enable_testing()
-  add_executable(ReduxLegIkTests tests/LegIkTests.cpp)
-  target_include_directories(ReduxLegIkTests PRIVATE src)
-  target_compile_options(ReduxLegIkTests PRIVATE /UNDEBUG)
-  add_test(NAME ReduxLegIkTests COMMAND ReduxLegIkTests)
-  add_executable(ReduxPhysicalMeleePolicyTests tests/PhysicalMeleePolicyTests.cpp)
-  target_include_directories(ReduxPhysicalMeleePolicyTests PRIVATE src)
-  target_compile_options(ReduxPhysicalMeleePolicyTests PRIVATE /UNDEBUG)
-  add_test(NAME ReduxPhysicalMeleePolicyTests COMMAND ReduxPhysicalMeleePolicyTests)
-  add_executable(ReduxConfigurationTests tests/ConfigurationTests.cpp src/Configuration.cpp)
-  target_include_directories(ReduxConfigurationTests PRIVATE src include)
-  target_link_libraries(ReduxConfigurationTests PRIVATE spdlog::spdlog shell32 ole32)
-  target_compile_options(ReduxConfigurationTests PRIVATE /UNDEBUG)
-  target_compile_definitions(ReduxConfigurationTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  add_test(NAME ReduxConfigurationTests COMMAND ReduxConfigurationTests "${CMAKE_CURRENT_SOURCE_DIR}/data/config")
-  set_tests_properties(ReduxConfigurationTests PROPERTIES TIMEOUT 30)
+  add_executable(ScissorsLegIkTests tests/LegIkTests.cpp)
+  target_include_directories(ScissorsLegIkTests PRIVATE src)
+  target_compile_options(ScissorsLegIkTests PRIVATE /UNDEBUG)
+  add_test(NAME ScissorsLegIkTests COMMAND ScissorsLegIkTests)
+  add_executable(ScissorsPhysicalMeleePolicyTests tests/PhysicalMeleePolicyTests.cpp)
+  target_include_directories(ScissorsPhysicalMeleePolicyTests PRIVATE src)
+  target_compile_options(ScissorsPhysicalMeleePolicyTests PRIVATE /UNDEBUG)
+  add_test(NAME ScissorsPhysicalMeleePolicyTests COMMAND ScissorsPhysicalMeleePolicyTests)
+  add_executable(ScissorsConfigurationTests tests/ConfigurationTests.cpp src/Configuration.cpp)
+  target_include_directories(ScissorsConfigurationTests PRIVATE src include)
+  target_link_libraries(ScissorsConfigurationTests PRIVATE spdlog::spdlog shell32 ole32)
+  target_compile_options(ScissorsConfigurationTests PRIVATE /UNDEBUG)
+  target_compile_definitions(ScissorsConfigurationTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  add_test(NAME ScissorsConfigurationTests COMMAND ScissorsConfigurationTests "${CMAKE_CURRENT_SOURCE_DIR}/data/config")
+  set_tests_properties(ScissorsConfigurationTests PROPERTIES TIMEOUT 30)
   find_package(mmio CONFIG REQUIRED)
   find_package(xbyak CONFIG REQUIRED)
   # Use the real engine arithmetic without linking CommonLib's loader globals
   # into a standalone executable, where no Fallout4VR module is available.
-  add_library(ReduxTestMath STATIC
+  add_library(ScissorsTestMath STATIC
     tests/StandaloneRuntime.cpp
     "${COMMON_LIB_F4VR_PATH}/CommonLibF4/src/RE/NetImmerse/NiPoint.cpp"
     "${COMMON_LIB_F4VR_PATH}/CommonLibF4/src/RE/NetImmerse/NiMatrix3.cpp")
-  target_include_directories(ReduxTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_INCLUDE_DIRECTORIES>)
-  target_compile_definitions(ReduxTestMath PUBLIC ENABLE_FALLOUT_VR=1 F4SE_SUPPORT_XBYAK=1 NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(ReduxTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_LINK_LIBRARIES>)
-  target_link_libraries(ReduxTestMath PUBLIC xbyak::xbyak)
-  target_precompile_headers(ReduxTestMath PRIVATE <F4SE/Impl/PCH.h>)
-  add_executable(ReduxNpcCollisionSourceTests tests/NpcCollisionSourceTests.cpp)
-  target_include_directories(ReduxNpcCollisionSourceTests PRIVATE src include "${ROCK_INCLUDE_DIR}")
-  target_compile_options(ReduxNpcCollisionSourceTests PRIVATE /UNDEBUG)
-  add_test(NAME ReduxNpcCollisionSourceTests COMMAND ReduxNpcCollisionSourceTests)
+  target_include_directories(ScissorsTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(ScissorsTestMath PUBLIC ENABLE_FALLOUT_VR=1 F4SE_SUPPORT_XBYAK=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(ScissorsTestMath PUBLIC $<TARGET_PROPERTY:CommonLibF4,INTERFACE_LINK_LIBRARIES>)
+  target_link_libraries(ScissorsTestMath PUBLIC xbyak::xbyak)
+  target_precompile_headers(ScissorsTestMath PRIVATE <F4SE/Impl/PCH.h>)
+  add_executable(ScissorsNpcCollisionSourceTests tests/NpcCollisionSourceTests.cpp)
+  target_include_directories(ScissorsNpcCollisionSourceTests PRIVATE src include "${ROCK_INCLUDE_DIR}")
+  target_compile_options(ScissorsNpcCollisionSourceTests PRIVATE /UNDEBUG)
+  add_test(NAME ScissorsNpcCollisionSourceTests COMMAND ScissorsNpcCollisionSourceTests)
   foreach(test BladePenetrationPolicy NativeTransform)
-    add_executable(Redux${test}Tests tests/${test}Tests.cpp)
-    target_include_directories(Redux${test}Tests PRIVATE src include "${ROCK_INCLUDE_DIR}" "${RPSUI_INCLUDE_DIR}")
-    target_link_libraries(Redux${test}Tests PRIVATE RPS::Runtime)
-    target_link_libraries(Redux${test}Tests PRIVATE ReduxTestMath)
-    target_compile_options(Redux${test}Tests PRIVATE /UNDEBUG)
-    target_compile_definitions(Redux${test}Tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    add_test(NAME Redux${test}Tests COMMAND Redux${test}Tests)
+    add_executable(Scissors${test}Tests tests/${test}Tests.cpp)
+    target_include_directories(Scissors${test}Tests PRIVATE src include "${ROCK_INCLUDE_DIR}" "${RPSUI_INCLUDE_DIR}")
+    target_link_libraries(Scissors${test}Tests PRIVATE RPS::Runtime)
+    target_link_libraries(Scissors${test}Tests PRIVATE ScissorsTestMath)
+    target_compile_options(Scissors${test}Tests PRIVATE /UNDEBUG)
+    target_compile_definitions(Scissors${test}Tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_test(NAME Scissors${test}Tests COMMAND Scissors${test}Tests)
   endforeach()
 endif()
 

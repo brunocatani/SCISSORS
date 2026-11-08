@@ -9,7 +9,7 @@
 #include <cstring>
 #include <string_view>
 
-namespace redux::held_actors {
+namespace scissors::held_actors {
     namespace {
         using namespace std::string_view_literals;
         namespace grab=rock::api::grab;

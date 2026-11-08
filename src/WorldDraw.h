@@ -3,9 +3,9 @@
 #include <cstdint>
 #include <vector>
 
-namespace redux {
-    // Redux's RPS UI World Draw consumer, game thread only. Modules append to
-    // the frame batch; flush publishes it once per frame. Redux works without
+namespace scissors {
+    // SCISSORS' RPS UI World Draw consumer, game thread only. Modules append to
+    // the frame batch; flush publishes it once per frame. SCISSORS works without
     // RPS UI; it only loses its debug drawing.
     class WorldDraw {
     public:

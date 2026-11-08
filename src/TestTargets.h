@@ -1,6 +1,6 @@
 #pragma once
 
-namespace redux::test_targets {
+namespace scissors::test_targets {
     // Developer test mode (bDebugInvincibleNpcs): hits on NPCs keep their wounds,
     // blood and hit events but deal no health or limb damage, never stagger and
     // never push the NPC. Hooks only calls inside the actor hit processing

@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace redux::pose_math;
+using namespace scissors::pose_math;
 
 namespace {
     constexpr float kThigh=31.60f,kCalf=31.94f,kHipHeight=68.91f,kHipSide=6.62f;

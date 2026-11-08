@@ -14,9 +14,9 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 
-namespace redux::death_voices {
+namespace scissors::death_voices {
     namespace {
-        constexpr char kPatch[]="SCISSORS_Redux_BrutalDeath.esp";
+        constexpr char kPatch[]="SCISSORS_BrutalDeath.esp";
         constexpr std::uint32_t kValueLocal=0x800; // SCISSORS_DeathVoice
         constexpr const char* kVoices[]{"undecided","silent","quiet","loud"};
         // A blow this far past what he had left ends him before he can make a
@@ -88,7 +88,7 @@ namespace redux::death_voices {
             return reinterpret_cast<RE::BSTEventSource<TopicInfoEvent>*(*)()>(base+kSourceGetter)();
         }
 
-        // The struck bone: Redux's own strikes put the limb's collision object
+        // The struck bone: SCISSORS' own strikes put the limb's collision object
         // into the hit (native_melee), the engine's shots their body's.
         const char* part(const RE::HitData& data) noexcept {
             RE::NiCollisionObject* collision{};

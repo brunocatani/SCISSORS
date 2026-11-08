@@ -23,7 +23,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace redux::corpse_equipment
+namespace scissors::corpse_equipment
 {
     namespace
     {
@@ -344,7 +344,7 @@ namespace redux::corpse_equipment
         }
 
         if (best.valid) {
-            REDUX_LOG_SAMPLE_DEBUG(Hand, 2000,
+            SCISSORS_LOG_SAMPLE_DEBUG(Hand, 2000,
                 "Resolved far actor equipment: actor={:08X} item={:08X} slot={} stack={} count={} visual='{}' hit='{}' disconnected={} skinned={}",
                 best.actorFormId,
                 best.itemFormId,
@@ -426,7 +426,7 @@ namespace redux::corpse_equipment
 
         result.status = DropStatus::Success;
         result.droppedFormId = result.droppedRef->GetFormID();
-        REDUX_LOG_INFO(Hand,
+        SCISSORS_LOG_INFO(Hand,
             "Dropped far actor equipment: actor={:08X} item={:08X} dropped={:08X} stack={} count={} loc=({:.1f},{:.1f},{:.1f}) disconnected={}",
             result.actorFormId,
             result.itemFormId,

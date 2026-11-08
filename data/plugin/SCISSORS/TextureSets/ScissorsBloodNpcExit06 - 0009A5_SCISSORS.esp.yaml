@@ -1,0 +1,18 @@
+FormKey: 0009A5:SCISSORS.esp
+EditorID: ScissorsBloodNpcExit06
+Diffuse: SCISSORS/Blood/npc_exit_06_d.dds
+NormalOrGloss: SCISSORS/Blood/npc_exit_06_n.dds
+SmoothSpec: SCISSORS/Blood/npc_exit_06_s.dds
+Decal:
+  MinWidth: 20.6683
+  MaxWidth: 34.4644
+  MinHeight: 20.6683
+  MaxHeight: 34.4644
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

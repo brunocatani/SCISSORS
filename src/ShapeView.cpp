@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <limits>
 
-namespace redux {
+namespace scissors {
     namespace {
         // hknp layouts as ROCK's collider view decodes them (DebugBodyOverlay.cpp).
         constexpr std::uintptr_t kCapsuleVertexA=0x50,kCapsuleVertexB=0x60;

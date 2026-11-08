@@ -25,12 +25,12 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 
-namespace redux::blood {
+namespace scissors::blood {
     namespace {
         namespace collision=rock::api::collision;
         using Vec=RE::NiPoint3;
         // The vanilla handler (run first by actor_hits) keeps its own skinned
-        // and spray decals; Redux's wounds and spatter are placed on top of them.
+        // and spray decals; SCISSORS' wounds and spatter are placed on top of them.
         // A strike that opens the skin where it lands (not a blade already inside).
         bool opens(native_melee::Phase phase) {
             return phase==native_melee::Phase::Contact||phase==native_melee::Phase::Entry||phase==native_melee::Phase::Draw;
@@ -63,11 +63,11 @@ namespace redux::blood {
             float range(float a,float b){return a+(b-a)*next();}
         };
 
-        // Blood art in SCISSORS_Redux.esp (data/plugin/SCISSORS_Redux): the
+        // Blood art in SCISSORS.esp (data/plugin/SCISSORS): the
         // single-texture families of BloodArtCatalogue.h (No Subtextures,
         // sub-texture 0xFF). Directional art has its motion toward the top of
         // the image.
-        constexpr char kPlugin[]="SCISSORS_Redux.esp";
+        constexpr char kPlugin[]="SCISSORS.esp";
         using art::Family;
         // Written once on the main thread at game data ready, before any hit;
         // read-only afterwards. Hits use the art only once artBound is set.
@@ -131,7 +131,7 @@ namespace redux::blood {
         // skin: point lies on the posed skin, not on a collision capsule; exit:
         // where a bullet's line leaves the skin; grazes: a bullet that only
         // skimmed it. range: from the attacker, game units (0: unknown).
-        // swing: PhysicalMelee's swing of the strike (0: not Redux's strike).
+        // swing: PhysicalMelee's swing of the strike (0: not SCISSORS' strike).
         // damage: the hit's health damage, which sizes the blood it lets out.
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
@@ -215,7 +215,7 @@ namespace redux::blood {
             if(has(weapon,instance,{Keyword::PulseGrenade,Keyword::PulseMine,Keyword::CryoGrenade,Keyword::CryoMine}))return Cause::Bloodless;
             if(has(weapon,instance,{Keyword::PlasmaGrenade,Keyword::PlasmaMine}))return Cause::PlasmaBlast;
             if(has(weapon,instance,{Keyword::Molotov,Keyword::NukaGrenade,Keyword::NukaMine}))return Cause::Flame;
-            // A gun without ammunition struck as a club: Redux's bash, or an
+            // A gun without ammunition struck as a club: SCISSORS' bash, or an
             // NPC's; an explosive launcher's hit without ammunition is its blast.
             if(type==Type::kGun)return strike||!has(weapon,instance,{Keyword::Explosive})?Cause::GunBash:Cause::Shrapnel;
             if(type==Type::kGrenade||type==Type::kMine||has(weapon,instance,{Keyword::Explosive,Keyword::Grenade,Keyword::Mine}))return Cause::Shrapnel;
@@ -500,7 +500,7 @@ namespace redux::blood {
         constexpr float kUnderHair=10.0f;
         constexpr float kThroughBody=4.0f; // a shorter crossing only grazes the skin: no exit wound
         constexpr float kGrazeCosine=0.3f; // ... and one this oblique furrows it
-        // A melee contact lies on a collision capsule or a Redux shape, up to
+        // A melee contact lies on a collision capsule or a SCISSORS shape, up to
         // ~10 units inside or outside the skin; its wound goes where the
         // stroke's line crosses the posed skin, as a bullet's does: a point
         // along its travel, an edge or a blunt face along the contact normal

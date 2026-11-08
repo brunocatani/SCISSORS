@@ -17,7 +17,7 @@
 #include <mutex>
 #include <utility>
 
-namespace redux::ragdoll_impacts {
+namespace scissors::ragdoll_impacts {
     using Vec=RE::NiPoint3;
     // Copied on the hit thread. collision: the collision object the engine
     // says the shot struck (DamageImpactData+0x30), compared with the limbs'
@@ -173,7 +173,7 @@ namespace redux::ragdoll_impacts {
                     for(std::size_t i=0;i<limbCount;++i)foot|=limbs[i].bone==static_cast<std::int32_t>(b)&&isFoot(limbs[i].name);
                     if(foot)continue;
                 }
-                float value=strength*(near?kShares[ring[b]]:kFlinchShare*configuration().tuning(config::Number::Flinch));
+                float value=strength*(near?kShares[ring[b]]:kFlinchShare*Configuration::instance().tuning(config::Number::Flinch));
                 if(skeleton.parents[b]<0)value=(std::min)(value,kRootLoose);
                 active_ragdoll::loosen(skeleton.owner,skeleton.count,b,value,ring[b]<=1?kStruckRecoverMs:kFlinchRecoverMs);
             }
@@ -190,7 +190,7 @@ namespace redux::ragdoll_impacts {
             try{spdlog::info("Ragdoll shot stumbles {}",value?"on":"off");}catch(...){}
     }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
-        // Every hit on an actor whose ragdoll Redux drives, and on a dead actor:
+        // Every hit on an actor whose ragdoll SCISSORS drives, and on a dead actor:
         // the kill hands him back on this thread, so his killing shot may find him
         // no longer owned, and it is what his fall starts from. A throw's collision
         // object is the object's own, so its struck limb is the one nearest the hit.
@@ -199,7 +199,7 @@ namespace redux::ragdoll_impacts {
             Runtime::Shot shot{target,target->GetFormID(),data.ammo?data.ammo->GetFormID():0u,reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
             const auto& impact=data.impactData;
             shot.point={impact.location.x,impact.location.y,impact.location.z};
-            shot.damage=damage*configuration().tuning(config::Number::ReactionStrength);
+            shot.damage=damage*Configuration::instance().tuning(config::Number::ReactionStrength);
             if(!(shot.damage>0.0f))return;
             shot.handle=target->GetHandle();
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);

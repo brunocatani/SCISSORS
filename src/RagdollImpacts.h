@@ -9,7 +9,7 @@
 namespace RE { class Actor; class HitData; }
 
 // Hits on active ragdolls (bActiveRagdoll with bActiveRagdollShotImpacts).
-// A hit, shot or blow, on a human NPC whose ragdoll Redux drives pushes the
+// A hit, shot or blow, on a human NPC whose ragdoll SCISSORS drives pushes the
 // ragdoll body it struck: an impulse at the hit, along its travel, sized by
 // the hit's damage, with a smaller shove on the bodies around it. The drive
 // loosens that bone and its neighbours and softens the rest of the body, all
@@ -23,12 +23,12 @@ namespace RE { class Actor; class HitData; }
 // NativeInteraction Update after the active ragdoll's own update, outside the
 // physics step, and applies the impulses under the world write lock; the
 // balance pushes follow after the lock is released.
-namespace redux::ragdoll_impacts {
+namespace scissors::ragdoll_impacts {
     // Frame callback: whether shots are taken (published for the hit thread).
     void enable(bool value) noexcept;
     // Frame callback: whether shots push balance (stumbles).
     void enableStumbles(bool value) noexcept;
-    // Hit thread (actor_hits): copies a shot on an actor whose ragdoll Redux drives.
+    // Hit thread (actor_hits): copies a shot on an actor whose ragdoll SCISSORS drives.
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept;
 
     class Runtime {

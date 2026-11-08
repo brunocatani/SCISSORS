@@ -1,0 +1,14 @@
+SpriggitSource:
+  PackageName: Spriggit.Yaml.Fallout4
+  Version: 0.40
+ModKey: SCISSORS.esp
+GameRelease: Fallout4VR
+ModHeader:
+  Stats:
+    Version: 0.95
+  Author: 
+  Description: SCISSORS wound decals.
+  MasterReferences:
+  - Master: Fallout4.esm
+    FileSize: 0
+  INTV: 0x01000000

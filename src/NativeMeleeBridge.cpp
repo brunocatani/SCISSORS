@@ -18,7 +18,7 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 
-namespace redux::native_melee {
+namespace scissors::native_melee {
     namespace {
         using Hit=void(*)(RE::Actor*,RE::Actor*,std::uint32_t,void*);
         using Impact=void(*)(RE::HitData*,void*);
@@ -185,7 +185,7 @@ namespace redux::native_melee {
             dismember(target,data,storage.data()+kHitWeapon,-1,false,true,false);
             hitDestruct(data);
         }
-        // Functions Redux calls (and one instruction it reads a global from): the
+        // Functions SCISSORS calls (and one instruction it reads a global from): the
         // native bytes, or another plugin's detour there.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             return hook_sites::callable(base+rva,expected);
@@ -221,7 +221,7 @@ namespace redux::native_melee {
         }
         static_assert(std::tuple_size_v<decltype(sites)> ==6);
         for(std::size_t i=0;i<admissionCallees.size();++i)admissionCallees[i]=reinterpret_cast<Hit>(callees[i]);
-        // Redux's own strikes call the native hit; the hooked builder site calls what it reached.
+        // SCISSORS' own strikes call the native hit; the hooked builder site calls what it reached.
         hit=reinterpret_cast<Hit>(base+0xE57EB0);impact=reinterpret_cast<Impact>(callees[5]);
         equipped=reinterpret_cast<Equipped>(base+0xE5F8B0);limb=reinterpret_cast<Limb>(base+0xDED720);
         parts=reinterpret_cast<Parts>(base+0xDC06E0);limbDamage=reinterpret_cast<LimbDamage>(base+0x64F080);

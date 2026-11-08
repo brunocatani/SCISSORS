@@ -1,0 +1,18 @@
+FormKey: 000953:SCISSORS.esp
+EditorID: ScissorsBloodDripHead04
+Diffuse: SCISSORS/Blood/drip_head_04_d.dds
+NormalOrGloss: SCISSORS/Blood/drip_head_04_n.dds
+SmoothSpec: SCISSORS/Blood/drip_head_04_s.dds
+Decal:
+  MinWidth: 0.80842
+  MaxWidth: 2.69474
+  MinHeight: 0.85947
+  MaxHeight: 3.43789
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

@@ -8,10 +8,10 @@
 #include "RE/NetImmerse/NiPoint.h"
 #include "RE/NetImmerse/NiSmartPointer.h"
 
-namespace redux::corpse_equipment
+namespace scissors::corpse_equipment
 {
     /*
-     * Redux resolves actor clothing from far-hit biped visuals, removes the
+     * SCISSORS resolves actor clothing from far-hit biped visuals, removes the
      * equipped inventory stack from the actor, and then pulls the newly dropped
      * reference as a normal physics object. This authority split prevents
      * close/body grabs from becoming clothing-strips while still letting the

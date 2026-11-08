@@ -13,7 +13,7 @@ namespace RE { class TESAmmo; class BGSProjectile; }
 // an active ragdoll that push is what makes a limb whip with the round: a
 // measured chest hit spun at 18 rad/s with force 16 and 7 with force 8.
 //
-// Without Flying BRICKS, the call site goes through Redux, which hands the
+// Without Flying BRICKS, the call site goes through SCISSORS, which hands the
 // engine's push a stand-in projectile whose record carries the caliber's force
 // from Flying BRICKS' table, keyed by the round's ammunition (Projectile+0x248).
 // Everything else is the engine's: the conditions, the layer and mass scaling,
@@ -23,7 +23,7 @@ namespace RE { class TESAmmo; class BGSProjectile; }
 // Thread model: the push runs on whichever thread processes projectile impacts;
 // it reads the table (written once at kGameDataReady, before any game loads)
 // and two atomics.
-namespace redux::bullet_force {
+namespace scissors::bullet_force {
     bool install();             // Load time; false leaves every round's push to the engine.
     void bindAmmunition();      // kGameDataReady, on the main thread.
     void enable(bool value) noexcept;

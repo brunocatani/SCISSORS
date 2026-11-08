@@ -1,0 +1,18 @@
+FormKey: 000980:SCISSORS.esp
+EditorID: ScissorsBloodNpcFineSpatter01
+Diffuse: SCISSORS/Blood/npc_fine_spatter_01_d.dds
+NormalOrGloss: SCISSORS/Blood/npc_fine_spatter_01_n.dds
+SmoothSpec: SCISSORS/Blood/npc_fine_spatter_01_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 95.9999
+  MinHeight: 22.4385
+  MaxHeight: 89.7542
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

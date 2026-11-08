@@ -5,9 +5,9 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 
-namespace redux::telemetry {
+namespace scissors::telemetry {
     namespace {
-        constexpr wchar_t kSectionName[] = L"Local\\RPS_Telemetry_SCISSORS_Redux";
+        constexpr wchar_t kSectionName[] = L"Local\\RPS_Telemetry_SCISSORS";
         constexpr std::uint32_t kMagic = 0x54535052; // "RPST"
         constexpr std::uint32_t kRecordSize = 128;
         constexpr std::uint32_t kCapacity = 16384;

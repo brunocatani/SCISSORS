@@ -4,11 +4,11 @@
 #include <atomic>
 #include <cstdint>
 
-// Developer profiler (bDebugProfile): wall time of every Redux entry point,
+// Developer profiler (bDebugProfile): wall time of every SCISSORS entry point,
 // summed per second and logged by the frame callback. Sections run on any
 // thread (ROCK callbacks, graph and physics jobs), so the totals are atomics.
 // Off, each Scope costs one relaxed load.
-namespace redux::profile {
+namespace scissors::profile {
     enum class Section : std::uint32_t {
         Frame, RagdollUpdate, NpcUpdate, NpcDiscover, NpcScan, FistUpdate, NpcStep, WeaponUpdate, MeleeUpdate, BladeUpdate,
         WeaponStep, WeaponContact, HandContact, DriveToPose, PostPhysics, NodeFromBody, Count

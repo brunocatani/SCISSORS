@@ -11,7 +11,7 @@
 #include <cstring>
 #include <spdlog/spdlog.h>
 
-namespace redux::actor_hits {
+namespace scissors::actor_hits {
     namespace {
         // FO4VR 1.2.72 raw disassembly, checked 29 Oct and 2 Nov 2026: the hit
         // processing calls the handler at 140E54376 with (target, damage,

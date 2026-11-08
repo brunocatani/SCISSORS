@@ -8,18 +8,18 @@
 namespace RE { class Actor; }
 
 // Active ragdoll for human NPCs (PLANCK's method on FO4VR's Havok Behavior
-// driver). Redux adds the actor's own ragdoll to the world through the graph
+// driver). SCISSORS adds the actor's own ragdoll to the world through the graph
 // manager and, in hkbRagdollDriver::driveToPose, turns on the keyframe
 // hierarchy (track 13) and powered (track 15) controls so the native driver
 // pulls dynamic limbs toward the animation; native postPhysics maps the
 // simulated pose back. Locomotion, AI, knock state and graph sync stay native:
-// Redux never writes them. A shot stagger only replaces an owned actor's move
+// SCISSORS never writes them. A shot stagger only replaces an owned actor's move
 // displacement (steer) and the pose the drive targets (pose).
-namespace redux::active_ragdoll {
+namespace scissors::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
     bool install();
-    // Any thread: the actor's ragdoll is in the world, driven by Redux.
+    // Any thread: the actor's ragdoll is in the world, driven by SCISSORS.
     // Compares the address only.
     bool owns(const void* actor) noexcept;
     // Update and selection (frame thread): the owner's ragdoll names this body as
@@ -134,7 +134,7 @@ namespace redux::active_ragdoll {
         // while the actor's world is still live (Update and the disable path).
         void clear(bool worldLive,const char* why);
         // ROCK's Retire: also sent for interrupted frames (Pip-Boy and other
-        // menus) while the world lives on. Redux's ragdolls are then removed,
+        // menus) while the world lives on. SCISSORS' ragdolls are then removed,
         // never left in the world undriven; a lost world is only forgotten.
         void retire(const ni::Frame&);
     private:

@@ -5,7 +5,7 @@
 #include <spdlog/spdlog.h>
 #include <cstdio>
 
-namespace redux {
+namespace scissors {
     namespace {
         // About one bind attempt per second at 90 Hz while RPS UI is absent.
         constexpr std::uint32_t kBindRetryCalls=90;
@@ -19,17 +19,17 @@ namespace redux {
         const rpsui::api::framework::Api* framework{};
         const rpsui::api::world_draw::Api* draw{};
         if(rpsui::api::acquire(query,framework)!=rpsui::api::Result::Ok||rpsui::api::acquire(query,draw)!=rpsui::api::Result::Ok) {
-            if(!_absentLogged){_absentLogged=true;spdlog::info("RPS UI world drawing unavailable; Redux debug drawing stays hidden");}
+            if(!_absentLogged){_absentLogged=true;spdlog::info("RPS UI world drawing unavailable; SCISSORS debug drawing stays hidden");}
             return false;
         }
         if(!_owner) {
             rpsui::api::framework::ConsumerRegistration registration{};
-            std::snprintf(registration.consumerId,sizeof(registration.consumerId),"%s","scissors_redux.world-draw");
-            std::snprintf(registration.displayName,sizeof(registration.displayName),"%s","SCISSORS Redux world drawing");
+            std::snprintf(registration.consumerId,sizeof(registration.consumerId),"%s","scissors.world-draw");
+            std::snprintf(registration.displayName,sizeof(registration.displayName),"%s","SCISSORS world drawing");
             rpsui::api::framework::ConsumerHandle handle{};
             const auto result=framework->registerConsumer(&registration,&handle);
             if(result!=rpsui::api::Result::Ok||!handle.ownerToken) {
-                if(!_refusalLogged){_refusalLogged=true;spdlog::warn("RPS UI consumer registration refused ({}); Redux debug drawing stays hidden",static_cast<unsigned>(result));}
+                if(!_refusalLogged){_refusalLogged=true;spdlog::warn("RPS UI consumer registration refused ({}); SCISSORS debug drawing stays hidden",static_cast<unsigned>(result));}
                 return false;
             }
             _owner=handle.ownerToken;

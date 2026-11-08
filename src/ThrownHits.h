@@ -9,7 +9,7 @@ namespace RE { class HitData; }
 // (141E24560: contact point, normal, velocity, collision object). The actor's
 // movement update turns each record into a HitData (140E37500), whose builder
 // (141043740) finds the struck limb by a ray through the actor's own bodies,
-// and queues it as a hit. Redux leaves that chain to the engine and supplies
+// and queues it as a hit. SCISSORS leaves that chain to the engine and supplies
 // only what it gets wrong for a throw: the hurtful test refuses bodies under
 // fPhysicsDamage1Mass (10), the damage needs 500 game units/s and knows nothing
 // of the item, the limb ray follows the capsule's normal instead of the throw,
@@ -19,10 +19,10 @@ namespace RE { class HitData; }
 // and mines stay with their own impact path.
 //
 // Thread model: grabbed and released run on ROCK's frame thread, and clear when
-// Redux disconnects. The hurtful test runs on Havok step threads and the builder
+// SCISSORS disconnects. The hurtful test runs on Havok step threads and the builder
 // on actor movement threads, reading the table's atomics; struckLock guards each
 // throw's list of struck actors.
-namespace redux::thrown_hits {
+namespace scissors::thrown_hits {
     bool install(); // Load time, after native_melee::install; false leaves throws to the engine.
     void grabbed(bool left,std::uint32_t referenceForm) noexcept;
     void released(bool left,std::uint32_t referenceForm) noexcept;

@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // How hard a thrown object hits. Starting values, not tuned yet.
-namespace redux::thrown_policy {
+namespace scissors::thrown_policy {
     // What the object hits with. A gun and a loose object hit as dead weight:
     // a gun's damage number is its bullet's.
     enum class Kind : std::uint8_t { Blade, Melee, Weight };

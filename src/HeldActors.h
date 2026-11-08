@@ -4,7 +4,7 @@
 
 namespace RE { class Actor; }
 
-namespace redux::held_actors {
+namespace scissors::held_actors {
     // Load time, after movement::install: verifies the engine functions.
     // False leaves held-NPC behaviour off; grabbing still works.
     bool install();

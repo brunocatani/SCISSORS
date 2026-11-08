@@ -11,7 +11,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace redux::havok {
+namespace scissors::havok {
     namespace {
         // FO4VR 1.2.72 entries called directly, verified at load. Disassembly
         // checked in ghidra_fo4vr: DriveToKeyFrame converts the transform,
@@ -155,7 +155,7 @@ namespace redux::havok {
         _body=runtime.bodies.create({.hknpWorld=runtime.world(),.bhkWorld=runtime.bhkWorld(),.shape=shape,
             .collisionFilterInfo=filter,.materialId=material,.motionType=physics::GeneratedMotionType::Keyframed,.name=name},error);
         if(!_body.valid()) {
-            spdlog::warn("Redux body creation failed: {} ({})",name,physics::toString(error));return false;
+            spdlog::warn("SCISSORS body creation failed: {} ({})",name,physics::toString(error));return false;
         }
         if(!place(runtime,pose)){retire(runtime);return false;}
         return true;

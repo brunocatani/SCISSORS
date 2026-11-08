@@ -1,12 +1,12 @@
 #pragma once
-#include <SCISSORS_Redux/Configuration.h>
+#include <SCISSORS/Configuration.h>
 #include <atomic>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 
-namespace redux {
+namespace scissors {
     namespace config = scissors::configuration;
     struct Settings {
         bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{}, heldNpcFacesPlayer{}, armsPassStatics{}, footIk{}, caliberForce{};
@@ -18,6 +18,8 @@ namespace redux {
     public:
         Configuration();
         ~Configuration();
+        // The plugin's one configuration owner.
+        static Configuration& instance();
         bool initialize(const std::filesystem::path& directory, bool watch = true);
         bool reload();
         config::Status snapshot(config::Snapshot* result) const noexcept;
@@ -37,6 +39,5 @@ namespace redux {
         std::array<std::atomic<float>, config::kNumbers.size()> _numbers{};
         std::unique_ptr<Watcher> _watcher; // destroyed/joined before other state
     };
-    Configuration& configuration();
     std::filesystem::path gameDocuments();
 }

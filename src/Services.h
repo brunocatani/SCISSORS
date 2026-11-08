@@ -10,7 +10,7 @@
 #include "WorldDraw.h"
 #include <RE/NetImmerse/NiTransform.h>
 
-namespace redux {
+namespace scissors {
     namespace ni=rock::api::native_interaction;
     namespace math=rock::transform_math;
     using Status=rock::api::Status;

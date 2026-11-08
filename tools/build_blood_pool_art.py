@@ -9,9 +9,9 @@ texture is the inside of a pool: wet blood, tileable, with slow variation in
 colour, nearly opaque. Its colour is fresh blood as it reads lit beside the
 spatter decals; the vanilla decals' (66, 8, 0) goes nearly black once lit
 and blended (bench). The material that uses it,
-data/Materials/SCISSORS_Redux/BloodPool.bgsm, is the vanilla blood puddle's
+data/Materials/SCISSORS/BloodPool.bgsm, is the vanilla blood puddle's
 (PuddleBloodDecal01.bgsm) with this diffuse in place of the vanilla one.
-Writes data/Textures/SCISSORS_Redux/Blood/Pool/BloodPool_d.dds.
+Writes data/Textures/SCISSORS/Blood/Pool/BloodPool_d.dds.
 The noise has a fixed seed, so every run writes the same texture.
 """
 import os
@@ -24,7 +24,7 @@ import numpy as np
 from PIL import Image
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TARGET = ROOT / "data" / "Textures" / "SCISSORS_Redux" / "Blood" / "Pool" / "BloodPool_d.dds"
+TARGET = ROOT / "data" / "Textures" / "SCISSORS" / "Blood" / "Pool" / "BloodPool_d.dds"
 TEXCONV = os.environ.get("TEXCONV", "texconv.exe")
 SIZE = 512
 FRESH_BLOOD = np.array([98.0, 8.0, 5.0])

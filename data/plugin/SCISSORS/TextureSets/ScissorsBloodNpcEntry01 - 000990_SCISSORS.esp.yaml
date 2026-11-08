@@ -1,0 +1,18 @@
+FormKey: 000990:SCISSORS.esp
+EditorID: ScissorsBloodNpcEntry01
+Diffuse: SCISSORS/Blood/npc_entry_01_d.dds
+NormalOrGloss: SCISSORS/Blood/npc_entry_01_n.dds
+SmoothSpec: SCISSORS/Blood/npc_entry_01_s.dds
+Decal:
+  MinWidth: 24
+  MaxWidth: 33.6
+  MinHeight: 24
+  MaxHeight: 33.6
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

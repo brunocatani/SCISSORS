@@ -1,0 +1,18 @@
+FormKey: 00091A:SCISSORS.esp
+EditorID: ScissorsBloodTailedDrop11
+Diffuse: SCISSORS/Blood/tailed_drop_11_d.dds
+NormalOrGloss: SCISSORS/Blood/tailed_drop_11_n.dds
+SmoothSpec: SCISSORS/Blood/tailed_drop_11_s.dds
+Decal:
+  MinWidth: 1.7314
+  MaxWidth: 6.0599
+  MinHeight: 1.7314
+  MaxHeight: 6.0599
+  Depth: 32
+  Shininess: 1
+  ParallaxScale: 1
+  ParallaxPasses: 16
+  Flags:
+  - NoSubtextures
+  AlphaThreshold: 43947
+  Color: '#00FFFFFF'

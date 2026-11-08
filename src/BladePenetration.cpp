@@ -7,7 +7,7 @@
 #include <chrono>
 #include <spdlog/spdlog.h>
 
-namespace redux {
+namespace scissors {
     namespace {
         std::uint64_t milliseconds(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
         // The guide anchor never touches anything: noncollidable layer 15 with
@@ -185,7 +185,7 @@ namespace redux {
                 const float s=kAnchorHalfExtentHavok;
                 const std::array<havok::physics::Vector4,8> corners{{{-s,-s,-s,0},{s,-s,-s,0},{-s,s,-s,0},{s,s,-s,0},{-s,-s,s,0},{s,-s,s,0},{-s,s,s,0},{s,s,s,0}}};
                 auto shape=shapes.buildConvex(corners,kAnchorConvexRadiusHavok);
-                if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_Redux_BladeGuide")){spdlog::warn("BLADE guide creation unavailable: slot={}",_slot);_contact={};return;}
+                if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_BladeGuide")){spdlog::warn("BLADE guide creation unavailable: slot={}",_slot);_contact={};return;}
             }
             if(!_anchor.place(api.havok,targetBody.raw)){spdlog::warn("BLADE guide placement failed: slot={}",_slot);_contact={};return;}
             havok::BodySample anchorPose{};

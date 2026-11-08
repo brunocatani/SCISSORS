@@ -18,7 +18,7 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 
-namespace redux::thrown_hits {
+namespace scissors::thrown_hits {
     namespace {
         // FO4VR 1.2.72 raw disassembly. The record of one hurtful body:
         // 141E24560 writes it, 140E37500 and 141043740 read it. Game units; the
@@ -135,7 +135,7 @@ namespace redux::thrown_hits {
         }
         // Runs the builder for the contact and the limb, then takes the hit: its
         // first pass with no damage and no attacker has nothing to resolve, and
-        // the native stages run again on what Redux wrote.
+        // the native stages run again on what SCISSORS wrote.
         //
         // The object touches the NPC's capsule before any limb, and the record's
         // normal is that capsule's, mostly level: the builder's limb ray along it
@@ -158,7 +158,7 @@ namespace redux::thrown_hits {
             if(item.weapon){hit->weapon.object=item.weapon;hit->weapon.instanceData=item.instance;}
             hit->healthDamage=amount;hit->physicalDamage=amount;
             hit->targetedLimbDamage=part?difficulty(&target,limbDamage(&target,part,amount,hit->damageTypes)):0.0f;
-            // An actor whose ragdoll Redux drives stumbles by physics (ragdoll_impacts).
+            // An actor whose ragdoll SCISSORS drives stumbles by physics (ragdoll_impacts).
             if(!active_ragdoll::owns(&target))hit->stagger=kSmallStagger;
             resolve(hit,1,nullptr,nullptr);
             flags(hit);
@@ -186,7 +186,7 @@ namespace redux::thrown_hits {
                 try{spdlog::error("THROWN hit failed: ref={:08X} target={:08X}",source->GetFormID(),target->GetFormID());}catch(...){}
             }
         }
-        // Entries of functions Redux calls: the prologue, or another plugin's detour there.
+        // Entries of functions SCISSORS calls: the prologue, or another plugin's detour there.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             return hook_sites::callable(base+rva,expected);
         }

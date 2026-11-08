@@ -15,15 +15,15 @@ namespace
 
     bool near(const RE::NiPoint3& a, const RE::NiPoint3& b)
     {
-        const auto delta = redux::blade::difference(a, b);
-        return redux::blade::dot(delta, delta) < 0.00001f;
+        const auto delta = scissors::blade::difference(a, b);
+        return scissors::blade::dot(delta, delta) < 0.00001f;
     }
 }
 
 int main()
 {
     using namespace rock;
-    using namespace redux::blade;
+    using namespace scissors::blade;
     bool ok = true;
     const auto identity = transform_math::makeIdentityTransform<RE::NiTransform>();
     const Blade blade{ { 0, 12, 0 }, { 0, 1, 0 }, true };

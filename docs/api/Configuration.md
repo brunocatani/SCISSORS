@@ -1,32 +1,32 @@
 # Configuration (major 2)
 
-Header: `include/SCISSORS_Redux/Configuration.h`. Reads and changes SCISSORS
-Redux's on/off settings and its numbers, the same way PALM's Redux pages do. The
+Header: `include/SCISSORS/Configuration.h`. Reads and changes SCISSORS
+SCISSORS' on/off settings and its numbers, the same way PALM's SCISSORS pages do. The
 header includes only the C++ standard library.
 
 ## Discover
 
-`SCISSORS_Redux.dll` exports `SCISSORS_Redux_GetConfiguration`
+`SCISSORS.dll` exports `SCISSORS_GetConfiguration`
 (`kQueryExport`), a `Query`:
 
 ```cpp
-const Api* SCISSORS_Redux_GetConfiguration(std::uint32_t major,
+const Api* SCISSORS_GetConfiguration(std::uint32_t major,
     std::uint32_t minimumMinor, std::uint32_t tableSize) noexcept;
 ```
 
 It returns the process-lifetime table for major 2 when its minor is at least
 `minimumMinor` and `tableSize` is at least `sizeof(Api)`, and null for anything
 else; there is no fallback. Major 1 (1.0 and 1.1) is retired and always returns
-null. If Redux is not loaded, skip its settings.
+null. If SCISSORS is not loaded, skip its settings.
 
 ```cpp
-#include <SCISSORS_Redux/Configuration.h>
+#include <SCISSORS/Configuration.h>
 namespace cfg = scissors::configuration;
 
-const cfg::Api* redux{};
-if (auto* module = GetModuleHandleW(L"SCISSORS_Redux.dll")) {
+const cfg::Api* scissors{};
+if (auto* module = GetModuleHandleW(L"SCISSORS.dll")) {
     if (auto query = reinterpret_cast<cfg::Query>(GetProcAddress(module, cfg::kQueryExport)))
-        redux = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
+        scissors = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
 }
 ```
 
@@ -46,8 +46,8 @@ if (auto* module = GetModuleHandleW(L"SCISSORS_Redux.dll")) {
 `kSettings` lists every setting with its `Setting` id, `Group`, INI key,
 default and description; read it rather than copying this table, which shows
 the list at the time of writing. Consumer settings live in
-`Mods_Config\SCISSORS_Redux\SCISSORS_Redux.ini`, developer settings in the
-optional `SCISSORS_Redux_Developer.ini`.
+`Mods_Config\SCISSORS\SCISSORS.ini`, developer settings in the
+optional `SCISSORS_Developer.ini`.
 
 | Id | Setting | Group | Key | Default |
 | --- | --- | --- | --- | --- |
@@ -109,9 +109,9 @@ last valid value.
 ```cpp
 cfg::Snapshot state{};
 state.size = sizeof(state);
-if (redux && redux->snapshot(&state) == cfg::Status::Ok) {
+if (scissors && scissors->snapshot(&state) == cfg::Status::Ok) {
     const bool blood = state.values & cfg::bit(cfg::Setting::Blood);
     char error[128]{};
-    redux->setValue(cfg::Setting::Blood, blood ? 0 : 1, error, sizeof(error));
+    scissors->setValue(cfg::Setting::Blood, blood ? 0 : 1, error, sizeof(error));
 }
 ```

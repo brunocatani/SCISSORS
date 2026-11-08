@@ -13,7 +13,7 @@ namespace
 
 int main()
 {
-    using namespace redux::npc;
+    using namespace scissors::npc;
     // 2026-09-21 20:57:11, actor 00002F8F, body 5572: readable and
     // animated, but absent from physical collision. Pointer values below are
     // opaque identity tokens; filter/flags/presence/body/motion are captured.
@@ -34,7 +34,7 @@ int main()
     live = missing;
     live.flags |= 0x40000;
     ok &= expect(!live.canDrive(expected), "native pending insertion must also revoke the duplicate");
-    // 2026-11-01 20:01:36, actor 0009C900 right after Redux removed its
+    // 2026-11-01 20:01:36, actor 0009C900 right after SCISSORS removed its
     // ragdoll: the limbs stay dynamic (keyframed bit clear) out of the world,
     // and the engine still sets them from their bones every frame.
     auto removed = missing;
