@@ -17,6 +17,9 @@ namespace RE { class Actor; }
 // Thread model: game thread only (the blood update in ROCK's frame callback).
 namespace redux::blood_pools {
     bool install() noexcept; // load time: checks every engine function the pools call
+    // kGameDataReady, main thread: loads the pool template once, so no pool
+    // reads a file in a frame (the first load took 16 ms on the bench).
+    void prepare() noexcept;
     // A bleeding wound on an actor: the world point on his skin now and the
     // blood it lets out, in cubic game units.
     void wounded(RE::Actor& actor,const RE::NiPoint3& point,float volume) noexcept;

@@ -186,9 +186,12 @@ namespace redux::blood_pools {
         // its volume over the film and a trail stays where a stream ran.
         constexpr float kFilm=0.16f,kIso=0.06f;
         constexpr float kFlowRate=4.0f;           // share of the movable blood that moves per second
-        constexpr float kStepSeconds=1.0f/30.0f;
+        // Steps and rebuilds at 45 Hz, every second frame at 90: at 10 Hz the
+        // spreading edge visibly stepped (in game). The flow share is
+        // kFlowRate * dt, so the spread per second is the same at any step.
+        constexpr float kStepSeconds=1.0f/45.0f;
         constexpr float kRoughness=0.06f;         // smooth unevenness of the ground, units
-        constexpr double kBuildSeconds=0.1,kSettledBuildSeconds=15.0,kDarkenSeconds=300.0,kLongestSimulation=240.0;
+        constexpr double kBuildSeconds=kStepSeconds*0.9,kSettledBuildSeconds=15.0,kDarkenSeconds=300.0,kLongestSimulation=240.0;
         constexpr std::size_t kMaxPools=8;
         constexpr float kDropDistance=8000.0f;
         enum class Ground : std::uint8_t {Floor,Wall,Void};
@@ -220,7 +223,8 @@ namespace redux::blood_pools {
         // model: the loaded template; blueprint: its shape once prepared, which each pool copies.
         RE::NiPointer<RE::NiNode> model;RE::NiPointer<RE::NiAVObject> blueprint;bool blueprintFailed{};
         Random random{};
-        std::uint64_t steps{},builds{},refused{};double simulationMicroseconds{},buildMicroseconds{},lastReport{};
+        std::uint64_t steps{},builds{},refused{},frames{};
+        double simulationMicroseconds{},buildMicroseconds{},meshMicroseconds{},frameMicroseconds{},worstFrameMicroseconds{},lastReport{};
 
         // The template shape: its material (Materials/SCISSORS_Redux/BloodPool.bgsm)
         // is the vanilla blood puddle's (wet, screen-space reflections, a
@@ -654,10 +658,12 @@ namespace redux::blood_pools {
             for(const auto& p:pools)if(p){++active;if(p->attached){++shown;triangles+=p->triangles;}}
             if(!active&&!steps&&!builds&&!refused)return;
             float radius=0.0f;for(const auto& p:pools)if(p&&p->attached)radius=std::max(radius,p->radius);
-            spdlog::info("BLOOD pool radius {:.1f} units",radius);
-            spdlog::info("BLOOD pools={} shown={} triangles={} steps={} ({:.1f}us each) builds={} ({:.1f}us each) refused={}",active,shown,triangles,
-                steps,steps?simulationMicroseconds/static_cast<double>(steps):0.0,builds,builds?buildMicroseconds/static_cast<double>(builds):0.0,refused);
-            steps=builds=refused=0;simulationMicroseconds=buildMicroseconds=0;
+            const auto each=[](double total,std::uint64_t count){return count?total/static_cast<double>(count):0.0;};
+            spdlog::info("BLOOD pools={} shown={} triangles={} radius={:.1f} steps={} ({:.1f}us each) builds={} ({:.1f}us each: mesh {:.1f}, shape {:.1f}) "
+                "frames={} ({:.1f}us each, worst {:.1f}) refused={}",active,shown,triangles,radius,steps,each(simulationMicroseconds,steps),builds,
+                each(buildMicroseconds,builds),each(meshMicroseconds,builds),each(buildMicroseconds-meshMicroseconds,builds),
+                frames,each(frameMicroseconds,frames),worstFrameMicroseconds,refused);
+            steps=builds=refused=frames=0;simulationMicroseconds=buildMicroseconds=meshMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
         }
         double microsecondsSince(const LARGE_INTEGER& start) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
@@ -734,6 +740,7 @@ namespace redux::blood_pools {
             if(!due)return;
             LARGE_INTEGER start{};QueryPerformanceCounter(&start);
             buildMesh(pool,age);
+            meshMicroseconds+=microsecondsSince(start);
             const bool shown=show(pool);
             buildMicroseconds+=microsecondsSince(start);++builds;
             pool.lastBuild=now;pool.movedSinceBuild=0;
@@ -824,6 +831,10 @@ namespace redux::blood_pools {
         }catch(...){++refused;}
     }
 
+    void prepare() noexcept {
+        try{if(ready)prepareBlueprint();}catch(...){spdlog::error("Blood pool template failed to load; blood pools disabled");}
+    }
+
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept {
         try {
             if(!ready)return;
@@ -835,6 +846,7 @@ namespace redux::blood_pools {
                 victims.fill(Victim{});
                 return;
             }
+            LARGE_INTEGER frameStart{};QueryPerformanceCounter(&frameStart);
             auto* player=RE::PlayerCharacter::GetSingleton();
             const Vec here=player?player->GetPosition():Vec{};
             // Corpses lying still start pouring.
@@ -852,12 +864,16 @@ namespace redux::blood_pools {
                 if(dot(moved,moved)>kStillSpeed*kStillSpeed||victim.stillSince==0){victim.stillSince=now;continue;}
                 if(now-victim.stillSince<kStillSeconds||now-victim.deadSince<kDeadSeconds)continue;
                 spdlog::info("Blood pool: {:08X} lies still at ({:.1f},{:.1f},{:.1f})",victim.form,torso.x,torso.y,torso.z);
-                if(!prepareBlueprint()){victim.pooled=true;continue;}
+                if(!blueprint){victim.pooled=true;continue;} // prepare() found no template at data ready
                 start(victim,*actor,bones,now);
             }
             for(auto& pool:pools) {
                 if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here);
                 if(pool&&pool->attached)anchor(*pool);
+            }
+            if(std::any_of(pools.begin(),pools.end(),[](const auto& p){return p!=nullptr;})) {
+                const double spent=microsecondsSince(frameStart);
+                frameMicroseconds+=spent;worstFrameMicroseconds=std::max(worstFrameMicroseconds,spent);++frames;
             }
             report(now);
         }catch(...){++refused;}

@@ -11,6 +11,7 @@
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
+#include "BloodPools.h"
 #include "ActorHits.h"
 #include "DeathVoices.h"
 #include "ActiveRagdoll.h"
@@ -261,7 +262,7 @@ namespace redux {
         case F4SE::MessagingInterface::kGameDataReady:
             // Before connect() can find a version mismatch.
             if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS Redux: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
-            blood::bindArt();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kGameLoaded:
         case F4SE::MessagingInterface::kPostLoadGame:

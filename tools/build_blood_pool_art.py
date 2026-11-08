@@ -27,7 +27,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = ROOT / "data" / "Textures" / "SCISSORS_Redux" / "Blood" / "Pool" / "BloodPool_d.dds"
 TEXCONV = os.environ.get("TEXCONV", "texconv.exe")
 SIZE = 512
-FRESH_BLOOD = np.array([20.0, 70.0, 230.0])  # TEMPORARY: blue while the pool's flow is tested
+FRESH_BLOOD = np.array([98.0, 8.0, 5.0])
 
 
 def periodic_noise(rng, size, wavelength):
