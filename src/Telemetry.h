@@ -10,7 +10,7 @@
  * every strike with the damage the native hit built, and blade penetration
  * entries and releases. The ring layout is the bench's common ring contract
  * (64-byte header, fixed records, 24-byte record prefix); the payload below is
- * a contract with the bench's reader (`rps\mcp\redux_ring.py`). Bump
+ * a contract with the bench's reader (`rps\mcp\scissors_ring.py`). Bump
  * kSchemaVersion on any change and never reuse an enum value.
  *
  * Thread model: sync() and write() run on the game thread only (the
