@@ -10,6 +10,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -124,6 +125,21 @@ namespace redux::blood_pools {
                 for(std::uint16_t i=0;children&&i<count;++i)findBones(children[i],found,depth+1);
             }
         }
+        // The fade node his drawn shapes fade with (their material's +0x48):
+        // the culler keeps its fade current every frame he is in view.
+        void* fadeNodeOf(void* object,int depth) {
+            if(!object||depth>40||decals::isDecalNode(static_cast<const RE::NiAVObject*>(object)))return nullptr;
+            if(vcall<void*>(object,0x50)) {
+                void* shader=at<void*>(object,kShader);
+                return shader?at<void*>(shader,kFadeNode):nullptr;
+            }
+            if(void* node=vcall<void*>(object,0x20)) {
+                auto** children=at<void**>(node,kChildren);
+                const auto count=at<std::uint16_t>(node,kChildCount);
+                for(std::uint16_t i=0;children&&i<count;++i)if(void* fade=fadeNodeOf(children[i],depth+1))return fade;
+            }
+            return nullptr;
+        }
         bool bonesOf(RE::Actor& actor,Bones& bones) {
             bones.fill(nullptr);
             auto* root=actor.Get3D();if(!root)return false;
@@ -184,17 +200,20 @@ namespace redux::blood_pools {
             double created{},simulationStart{},lastBuild{},quietSince{};float clock{},accumulated{};
             float movedSinceBuild{},dripped{},poured{};
             bool simulating{},settled{},sourcesStopped{};
-            std::uint32_t builds{},vertices{},triangles{};
-            // root: the pool's copy of the template model's root, holding shape.
-            RE::NiPointer<RE::NiNode> root;RE::NiPointer<RE::NiAVObject> shape;RE::NiPointer<RE::NiNode> parent;bool attached{};
+            std::uint32_t builds{},vertices{},triangles{};float radius{};
+            // fade: the corpse's fade node, which the pool's material fades
+            // with (a plain pointer in the material, so held here; declared
+            // first, released last). body: the corpse 3D it was taken from.
+            RE::NiPointer<RE::NiNode> fade;RE::NiAVObject* body{};
+            RE::NiPointer<RE::NiAVObject> shape;RE::NiPointer<RE::NiNode> parent;bool attached{};
             Pool()=default;Pool(const Pool&)=delete;Pool& operator=(const Pool&)=delete;
             ~Pool() {
-                if(parent&&root&&root->parent==parent.get()){RE::NiPointer<RE::NiAVObject> detached;parent->DetachChild(root.get(),detached);}
+                if(parent&&shape&&shape->parent==parent.get()){RE::NiPointer<RE::NiAVObject> detached;parent->DetachChild(shape.get(),detached);}
             }
         };
         std::array<std::unique_ptr<Pool>,kMaxPools> pools{};
-        // model: the loaded template; blueprint: its root once prepared, which each pool copies.
-        RE::NiPointer<RE::NiNode> model,blueprint;bool blueprintFailed{};
+        // model: the loaded template; blueprint: its shape once prepared, which each pool copies.
+        RE::NiPointer<RE::NiNode> model;RE::NiPointer<RE::NiAVObject> blueprint;bool blueprintFailed{};
         Random random{};
         std::uint64_t steps{},builds{},refused{};double simulationMicroseconds{},buildMicroseconds{},lastReport{};
 
@@ -231,7 +250,7 @@ namespace redux::blood_pools {
                 alpha->IncRefCount();
                 at<RE::NiRefObject*>(shape,kAlpha)=alpha;
             }
-            blueprint=model;
+            blueprint.reset(static_cast<RE::NiAVObject*>(shape));
             blueprintFailed=false;
             spdlog::info("Blood pools ready: template shape '{}', material flags {:016X}, material {}, desc {:016X}, alpha {:04X}",at<RE::BSFixedString>(shape,kName).c_str(),shaderFlags,
                 at<void*>(shader,0x58),at<std::uint64_t>(shape,0x190),at<std::uint16_t>(at<void*>(shape,kAlpha),kAlphaFlags));
@@ -389,12 +408,12 @@ namespace redux::blood_pools {
             const float groundA=pa.kind[a]==Ground::Floor?pa.ground[a]:pa.ground[b];
             const float groundB=pa.kind[b]==Ground::Floor?pa.ground[b]:pa.ground[a];
             const float d=pa.depth[a]+(pa.depth[b]-pa.depth[a])*t;
-            const Vec p{-kHalf+(ax+(bx-ax)*t)*kCell,-kHalf+(ay+(by-ay)*t)*kCell,groundA+(groundB-groundA)*t+0.12f+std::min(d,0.8f)*0.6f};
+            const Vec p{-kHalf+(ax+(bx-ax)*t)*kCell,-kHalf+(ay+(by-ay)*t)*kCell,groundA+(groundB-groundA)*t+0.12f+std::min(d,0.8f)*0.6f+1.0f}; // TEMPORARY: lift above the ground rays' floor, under test
             const Vec n=normalized(add(mul(pa.normal[a],1.0f-t),mul(pa.normal[b],t)),{0,0,1});
             const Vec bitangent=normalized(sub(Vec{1,0,0},mul(n,n.x)),{1,0,0});
             const Vec tangent=cross(bitangent,n);
-            const float shade=(1.0f-0.3f*smoothstep(kFilm,kFilm*4.0f,d))*(1.0f-0.45f*std::clamp(age/static_cast<float>(kDarkenSeconds),0.0f,1.0f));
-            const float alpha=0.6f+0.4f*smoothstep(kIso,kFilm*1.4f,d);
+            const float shade=(1.0f-0.2f*smoothstep(kFilm,kFilm*4.0f,d))*(1.0f-0.45f*std::clamp(age/static_cast<float>(kDarkenSeconds),0.0f,1.0f));
+            const float alpha=0.85f+0.15f*smoothstep(kIso,kFilm*1.4f,d);
             PackedVertex v{};
             v.position[0]=toHalf(p.x);v.position[1]=toHalf(p.y);v.position[2]=toHalf(p.z);v.bitangentX=toHalf(bitangent.x);
             v.uv[0]=toHalf(p.x/64.0f+0.5f);v.uv[1]=toHalf(0.5f-p.y/64.0f);
@@ -445,11 +464,23 @@ namespace redux::blood_pools {
         void place(Pool& pool) {
             const auto& frame=pool.parent->world;
             const float s=frame.scale!=0.0f?frame.scale:1.0f;
-            auto& local=at<RE::NiTransform>(pool.root.get(),kLocal);
+            auto& local=at<RE::NiTransform>(pool.shape.get(),kLocal);
             local.rotate=frame.rotate.Transpose();
             local.translate=mul(local.rotate*sub(pool.origin,frame.translate),1.0f/s);
             local.scale=1.0f/s;
-            at<RE::NiTransform>(pool.shape.get(),kLocal)=RE::NiTransform{}; // the template's own turn (the import's) is not the pool's
+        }
+        // Every frame: the corpse root turns and shifts as his ragdoll settles
+        // and when he is moved, so the pool's local frame is renewed from his
+        // root's current world frame, and its world frame and bound are set
+        // flat at its origin for whichever comes first, the render or the
+        // engine's own update of his subtree (bench: placed only on rebuilds,
+        // the pool tilted with the body).
+        void anchor(Pool& pool) {
+            place(pool);
+            void* shape=pool.shape.get();
+            auto& world=at<RE::NiTransform>(shape,kWorld);
+            world.rotate.MakeIdentity();world.translate={pool.origin.x,pool.origin.y,pool.origin.z};world.scale=1.0f;
+            at<std::array<float,4>>(shape,kWorldBound)={pool.origin.x,pool.origin.y,pool.origin.z,at<std::array<float,4>>(shape,kModelBound)[3]};
         }
         // Puts the mesh in the pool's shape: new renderer data with one
         // reference, the shape's old reference released after the swap.
@@ -471,12 +502,13 @@ namespace redux::blood_pools {
             if(old)releaseRendererData(old);
             bound={0.0f,0.0f,0.0f,mesh.radius+1.0f};
             if(!pool.attached) {
-                place(pool);
-                // The pool's material fades with the pool's own root, as a
-                // loaded object's materials do with theirs (BSShaderProperty
-                // +0x48, a plain pointer the copy left on the template's root).
-                if(void* shader=at<void*>(shape,kShader))at<void*>(shader,kFadeNode)=pool.root.get();
-                pool.parent->AttachChild(pool.root.get(),false);
+                // The lighting shader multiplies every pass's alpha by its fade
+                // node's current fade (+0x1E0, a decal's +0x1E4; 1427A3250),
+                // which the culler updates only on fade nodes it processes; the
+                // copy's material still names the template's root, never in the
+                // scene. The pool fades with the corpse it lies under.
+                if(void* shader=at<void*>(shape,kShader))at<void*>(shader,kFadeNode)=pool.fade.get();
+                pool.parent->AttachChild(pool.shape.get(),false);
                 pool.attached=true;
             }
             // The loader sets a material up for its geometry (vertex colours
@@ -484,15 +516,8 @@ namespace redux::blood_pools {
             // gets the same call.
             if(void* shader=at<void*>(shape,kShader);shader&&at<std::uintptr_t>(shader,0)==REL::Module::get().base()+kLightingShaderVtable)
                 reinterpret_cast<bool(*)(void*,void*)>(at<void**>(shader,0)[kSetupGeometrySlot/8])(shader,shape);
-            pool.root->UpdateWorldData(nullptr);
-            pool.shape->UpdateWorldData(nullptr);
-            // The world update leaves the bounds at zero (bench: centre 0,
-            // radius 0), which culls the pool: both are the model bound at the
-            // pool's upright, unscaled frame at its origin.
-            const auto& world=at<RE::NiTransform>(shape,kWorld);
-            const std::array<float,4> worldBound{world.translate.x,world.translate.y,world.translate.z,bound[3]*world.scale};
-            at<std::array<float,4>>(shape,kWorldBound)=worldBound;
-            at<std::array<float,4>>(pool.root.get(),kWorldBound)=worldBound;
+            anchor(pool);
+            pool.radius=mesh.radius;
             pool.vertices=static_cast<std::uint32_t>(mesh.vertices.size());pool.triangles=static_cast<std::uint32_t>(mesh.indices.size()/3);
             ++pool.builds;
             return true;
@@ -527,28 +552,31 @@ namespace redux::blood_pools {
             victim.pooled=true;
             if(victim.count==0||victim.volume<=0.0f)return;
             auto* root=actor.Get3D();
-            RE::NiNode* parent=root?root->parent:nullptr;
-            if(parent&&parent->parent)parent=parent->parent;
+            // The pool hangs under his own root, the only place it is drawn:
+            // the static scene (his cell's nodes, ObjectLODRoot) is culled by
+            // precomputed visibility that never sees a node added later (bench
+            // render probe: no pass-builder call under any of them). anchor()
+            // holds it flat on the floor each frame however the body turns.
+            auto* parent=root?static_cast<RE::NiNode*>(vcall<void*>(root,0x20)):nullptr;
             if(!parent){++refused;return;}
-            // The whole template, root and shape: a mesh hung bare in the
-            // scene is never drawn (bench), a model root with its shape is.
+            void* fade=fadeNodeOf(root,0);
+            if(!fade){++refused;spdlog::warn("Blood pool for {:08X} skipped: his body has no drawn shape to fade with",victim.form);return;}
+            // The template shape alone, hung straight under the cell node: the
+            // culler draws a fade node's flattened geometry list (geomArray)
+            // instead of walking its children, so a mesh under a copied model
+            // root is never visited (bench render probe: no pass-builder call).
             RE::NiCloningProcess cloning{};
             cloning.copyType=RE::NiCloningProcess::CopyType::kCopyExact;
             cloning.scale={1.0f,1.0f,1.0f};
             RE::NiPointer<RE::NiObject> copy{engine.clone(blueprint.get(),&cloning)};
-            void* node=copy?vcall<void*>(copy.get(),0x20):nullptr;
-            void* shape{};
-            if(node&&node!=blueprint.get()&&!static_cast<RE::NiAVObject*>(node)->parent) {
-                auto** children=at<void**>(node,kChildren);
-                const auto count=at<std::uint16_t>(node,kChildCount);
-                for(std::uint16_t i=0;children&&i<count&&!shape;++i)if(children[i]&&vcall<void*>(children[i],0x50))shape=children[i];
-            }
-            if(!shape){++refused;spdlog::warn("Blood pool for {:08X} skipped: the template copy is not independent",victim.form);return;}
+            void* shape=copy?vcall<void*>(copy.get(),0x50):nullptr;
+            if(!shape||shape==blueprint.get()||static_cast<RE::NiAVObject*>(shape)->parent){++refused;spdlog::warn("Blood pool for {:08X} skipped: the template copy is not independent",victim.form);return;}
             std::size_t slot=0;
             for(std::size_t i=0;i<pools.size();++i){if(!pools[i]){slot=i;break;}if(pools[i]->created<pools[slot]->created)slot=i;}
             auto pool=std::make_unique<Pool>();
             pool->victim=victim.form;pool->created=now;
-            pool->root.reset(static_cast<RE::NiNode*>(node));pool->shape.reset(static_cast<RE::NiAVObject*>(shape));pool->parent.reset(parent);
+            pool->fade.reset(static_cast<RE::NiNode*>(fade));pool->body=root;
+            pool->shape.reset(static_cast<RE::NiAVObject*>(shape));pool->parent.reset(parent);
             const Vec torso=bones[kTorsoBone]->world.translate;
             Vec centre=torso;float weight=1.0f;
             for(std::size_t w=0;w<victim.count;++w) {
@@ -601,12 +629,47 @@ namespace redux::blood_pools {
             pool.simulating=true;pool.simulationStart=now;pool.quietSince=now;
             return true;
         }
+        // TEMPORARY render probe: the lighting shader's pass builder (vtable
+        // slot +0x168, 1427A3250) seen for the pool's geometry, by render mode.
+        namespace probe {
+            using Passes=void*(*)(void*,void*,std::uint32_t,void*);
+            Passes original{};std::atomic<void*> watched{};
+            std::array<std::atomic<std::uint32_t>,32> calls{},filled{};std::atomic<std::uint32_t> any{};
+            void* hooked(void* shader,void* geometry,std::uint32_t mode,void* accumulator) {
+                void* result=original(shader,geometry,mode,accumulator);
+                any.fetch_add(1,std::memory_order_relaxed);
+                if(geometry&&geometry==watched.load(std::memory_order_relaxed)) {
+                    calls[mode&31].fetch_add(1,std::memory_order_relaxed);
+                    if(result&&*static_cast<void**>(result))filled[mode&31].fetch_add(1,std::memory_order_relaxed);
+                }
+                return result;
+            }
+            void install(std::uintptr_t base) {
+                auto** slot=reinterpret_cast<void**>(base+kLightingShaderVtable+0x168);
+                DWORD old{};
+                if(!VirtualProtect(slot,8,PAGE_READWRITE,&old))return;
+                original=reinterpret_cast<Passes>(*slot);*slot=reinterpret_cast<void*>(&hooked);
+                VirtualProtect(slot,8,old,&old);
+                spdlog::warn("Blood pools: TEMPORARY render probe on the lighting shader's pass builder");
+            }
+            void log(void* shape) {
+                watched.store(shape,std::memory_order_relaxed);
+                std::string text;
+                for(std::size_t m=0;m<32;++m){const auto c=calls[m].exchange(0);const auto f=filled[m].exchange(0);if(c)text+=fmt::format(" mode{:X}:{}/{}",m,f,c);}
+                void* shader=shape?at<void*>(shape,kShader):nullptr;void* fade=shader?at<void*>(shader,kFadeNode):nullptr;void* material=shader?at<void*>(shader,0x58):nullptr;
+                spdlog::warn("Blood pool probe: builder calls {} total; pool{}; fade {:.3f} decalFade {:.3f}; material alpha {:.3f}; flags {:016X}",any.exchange(0),text.empty()?" never":text,
+                    fade?at<float>(fade,0x1E0):-1.0f,fade?at<float>(fade,0x1E4):-1.0f,material?at<float>(material,0x70):-1.0f,shader?at<std::uint64_t>(shader,kShaderFlags):0);
+            }
+        }
         void report(double now) {
             if(now-lastReport<5.0)return;
             lastReport=now;
+            for(const auto& p:pools)if(p&&p->attached){probe::log(p->shape.get());break;}
             std::size_t active=0,shown=0;std::uint32_t triangles=0;
             for(const auto& p:pools)if(p){++active;if(p->attached){++shown;triangles+=p->triangles;}}
             if(!active&&!steps&&!builds&&!refused)return;
+            float radius=0.0f;for(const auto& p:pools)if(p&&p->attached)radius=std::max(radius,p->radius);
+            spdlog::info("BLOOD pool radius {:.1f} units",radius);
             spdlog::info("BLOOD pools={} shown={} triangles={} steps={} ({:.1f}us each) builds={} ({:.1f}us each) refused={}",active,shown,triangles,
                 steps,steps?simulationMicroseconds/static_cast<double>(steps):0.0,builds,builds?buildMicroseconds/static_cast<double>(builds):0.0,refused);
             steps=builds=refused=0;simulationMicroseconds=buildMicroseconds=0;
@@ -622,8 +685,25 @@ namespace redux::blood_pools {
         }
         void advance(Services& services,const rock::api::core::Snapshot& frame,std::unique_ptr<Pool>& owner,std::uint32_t& raycasts,double now,float frameSeconds,const Vec& player) {
             Pool& pool=*owner;
-            if(pool.attached&&pool.root->parent!=pool.parent.get()){drop(owner,"its cell unloaded");return;}
+            if(pool.attached&&pool.shape->parent!=pool.parent.get()){drop(owner,"its cell unloaded");return;}
             if(dot(sub(pool.origin,player),sub(pool.origin,player))>kDropDistance*kDropDistance){drop(owner,"far away");return;}
+            // A rebuilt corpse 3D (after the death fall, on a reload) leaves the
+            // old one out of the scene: the pool moves to the new root and
+            // fades with its fade node.
+            if(auto* actor=actorOf(pool.victim)) {
+                auto* body=actor->Get3D();
+                auto* node=body&&body!=pool.body?static_cast<RE::NiNode*>(vcall<void*>(body,0x20)):nullptr;
+                if(void* fade=node?fadeNodeOf(body,0):nullptr) {
+                    if(pool.attached) {
+                        RE::NiPointer<RE::NiAVObject> detached;
+                        if(pool.shape->parent==pool.parent.get())pool.parent->DetachChild(pool.shape.get(),detached);
+                        if(void* shader=at<void*>(pool.shape.get(),kShader))at<void*>(shader,kFadeNode)=fade;
+                        node->AttachChild(pool.shape.get(),false);
+                    }
+                    pool.parent.reset(node);
+                    pool.fade.reset(static_cast<RE::NiNode*>(fade));pool.body=body; // the material names the new one before the old is released
+                }
+            }
             // A body carried off stops pouring here; one still falling starts
             // again where he comes to rest. One whose 3D is briefly gone (the
             // engine rebuilds a corpse's 3D after the death fall) keeps pouring.
@@ -716,6 +796,7 @@ namespace redux::blood_pools {
             engine.heapState=reinterpret_cast<std::uint32_t*>(base+kHeapState);
             engine.rendererInterface=reinterpret_cast<void**>(base+kRendererInterface);
             ready=true;
+            probe::install(base);
             return true;
         }catch(...){spdlog::error("Blood pool preflight failed; blood pools disabled");return false;}
     }
@@ -790,7 +871,10 @@ namespace redux::blood_pools {
                 if(!prepareBlueprint()){victim.pooled=true;continue;}
                 start(victim,*actor,bones,now);
             }
-            for(auto& pool:pools)if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here);
+            for(auto& pool:pools) {
+                if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here);
+                if(pool&&pool->attached)anchor(*pool);
+            }
             report(now);
         }catch(...){++refused;}
     }
