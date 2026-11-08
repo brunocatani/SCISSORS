@@ -51,7 +51,7 @@ namespace redux::blood_pools {
         // BSShaderProperty flags at +0x30. The template's material writes and
         // tests depth, which checks the field before Vertex_Colors and
         // Vertex_Alpha are set on it.
-        constexpr std::size_t kShaderFlags=0x30,kFadeNode=0x48;
+        constexpr std::size_t kShaderFlags=0x30,kFadeNode=0x48,kPassKey=0x2C;
         // BSLightingShaderProperty's vtable (its constructor, 1427A23B0); slot
         // +0x160 is SetupGeometry(geometry) (1427A2610: sets Vertex_Colors from
         // the geometry's desc, the material's per-geometry state, returns true).
@@ -146,10 +146,14 @@ namespace redux::blood_pools {
             findBones(root,bones,0);
             return bones[kTorsoBone]!=nullptr;
         }
-        Vec toWorld(const RE::NiTransform& frame,const Vec& local){return add(frame.translate,frame.rotate*mul(local,frame.scale));}
+        // The engine applies a child's local vector through its parent's
+        // columns: world = T + R^T (s v) (ROCK MeshGrab transformPoint, from
+        // the engine's compose path). R v puts a wound taken while he stood on
+        // the wrong side of the bone once he lies down.
+        Vec toWorld(const RE::NiTransform& frame,const Vec& local){return add(frame.translate,frame.rotate.Transpose()*mul(local,frame.scale));}
         Vec toLocal(const RE::NiTransform& frame,const Vec& world) {
             const float s=frame.scale!=0.0f?frame.scale:1.0f;
-            return mul(frame.rotate.Transpose()*sub(world,frame.translate),1.0f/s);
+            return mul(frame.rotate*sub(world,frame.translate),1.0f/s);
         }
 
         // Volumes are cubic game units: a litre is about 343.
@@ -466,7 +470,7 @@ namespace redux::blood_pools {
             const float s=frame.scale!=0.0f?frame.scale:1.0f;
             auto& local=at<RE::NiTransform>(pool.shape.get(),kLocal);
             local.rotate=frame.rotate.Transpose();
-            local.translate=mul(local.rotate*sub(pool.origin,frame.translate),1.0f/s);
+            local.translate=toLocal(frame,pool.origin);
             local.scale=1.0f/s;
         }
         // Every frame: the corpse root turns and shifts as his ragdoll settles
@@ -514,8 +518,15 @@ namespace redux::blood_pools {
             // The loader sets a material up for its geometry (vertex colours
             // from the desc, the material's per-geometry state); a swapped mesh
             // gets the same call.
-            if(void* shader=at<void*>(shape,kShader);shader&&at<std::uintptr_t>(shader,0)==REL::Module::get().base()+kLightingShaderVtable)
+            if(void* shader=at<void*>(shape,kShader);shader&&at<std::uintptr_t>(shader,0)==REL::Module::get().base()+kLightingShaderVtable) {
                 reinterpret_cast<bool(*)(void*,void*)>(at<void**>(shader,0)[kSetupGeometrySlot/8])(shader,shape);
+                // The pass builder (1427A3250) reuses its cached pass, index
+                // count included (triangles x 3 at the pass's +0x38), while the
+                // alpha it stored (+0x28) is unchanged; 0x7FFFFFFF in +0x2C is
+                // its own stale mark. Without it a grown mesh draws only the
+                // first build's triangles (in game: a few small hexagons).
+                at<std::int32_t>(shader,kPassKey)=0x7FFFFFFF;
+            }
             anchor(pool);
             pool.radius=mesh.radius;
             pool.vertices=static_cast<std::uint32_t>(mesh.vertices.size());pool.triangles=static_cast<std::uint32_t>(mesh.indices.size()/3);
