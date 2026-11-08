@@ -53,6 +53,7 @@ SCISSORS Redux owns NPC interactions on top of ROCK: native-limb inspection, sup
 - Every wound goes where its stroke's line crosses the actor's posed skin (`decals::crossSkin`, the decal builder's own CPU skinning), never at the engine's contact, which lies on a collision capsule or a Redux shape: a bullet or a point along its travel, an edge or a blunt face along the contact normal into the body; a line through hair alone marks the nearest skin. An edge that is not a profiled blade (or an NPC's) never stabs: no motion test tells a head-on swing from a thrust. The crossing reads only buffers with CPU copies, because a GPU readback on the hit thread stalls.
 - Kept wounds grow the actor's decal node without bound: every walk over an actor's scene (limbs, bones, parts) skips it with `decals::isDecalNode`.
 - All Redux call-site hooks share one trampoline allocated once at load.
+- A hook never turns its feature off because another plugin hooked the same call site, vtable slot or function entry first: `src/HookSites.h` resolves what is there (the native function or the other plugin's detour, RPS Framework's `HookChain.h`) and the hook calls through it. A hook several sites share calls each site's own callee. Only an unrecognised change (a different game binary) still refuses.
 
 ## Death voices
 
