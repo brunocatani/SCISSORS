@@ -1,4 +1,5 @@
 #include "ActiveRagdoll.h"
+#include "HookSites.h"
 #include "Decals.h"
 #include "PoseMath.h"
 #include "Profile.h"
@@ -517,6 +518,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         thread_local bool freeBoneLengths{};
         using MapPose=void(*)(void*,const void*,const void*,void*,std::uint32_t);
         MapPose mapPose{};
+        // Per hooked call site, what it reached: the native function or another
+        // plugin's detour. A hook several sites share finds its own site by its
+        // return address (the call is the 5 bytes before it).
+        template<std::size_t N> struct SiteCallees {
+            std::array<std::uintptr_t,N> sites{},callees{};
+            template<class F> F at(const void* returnAddress,F native) const noexcept {
+                const auto site=reinterpret_cast<std::uintptr_t>(returnAddress)-5;
+                for(std::size_t i=0;i<N;++i)if(sites[i]==site&&callees[i])return reinterpret_cast<F>(callees[i]);
+                return native;
+            }
+        };
+        SiteCallees<std::size(kMapPoseCalls)> mapPoseSites{};
         // The owner whose first graph this thread is driving or mapping back
         // (kActorCapacity: none, a limp ragdoll included: nothing aims it).
         thread_local std::size_t driveOwner{Runtime::kActorCapacity},mapBackOwner{Runtime::kActorCapacity};
@@ -529,12 +542,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The ragdoll-to-animation calls of postPhysics: pose A is the ragdoll in model space.
         void mapPoseHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
             const auto* reached=mapBackOwner<Runtime::kActorCapacity?unscaledReach(mapBackOwner,mapper,poseA):poseA;
-            mapPose(mapper,reached,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
+            mapPoseSites.at(_ReturnAddress(),mapPose)(mapper,reached,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
             if(mapBackOwner<Runtime::kActorCapacity)publishChestTurn(mapBackOwner,mapBackDriver,static_cast<const std::byte*>(poseA),static_cast<const std::byte*>(poseB));
         }
         // The animation-to-ragdoll call of driveToPose: pose B is the ragdoll's aim in model space.
         void mapPoseDriveHook(void* mapper,const void* poseA,const void* originalB,void* poseB,std::uint32_t source) noexcept {
-            mapPose(mapper,poseA,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
+            mapPoseSites.at(_ReturnAddress(),mapPose)(mapper,poseA,originalB,poseB,freeBoneLengths?kMapNoConstraints:source);
             if(driveOwner>=Runtime::kActorCapacity)return;
             scaleAim(driveOwner,mapper,static_cast<std::byte*>(poseB));
             followPose(driveOwner,static_cast<const std::byte*>(poseB));
@@ -1503,8 +1516,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Runs on the actor's own movement thread, where the native gate reads
         // the same actor; a knocked actor keeps the native route until Update
         // releases it.
+        SiteCallees<2> routeSites{};
         bool earlyMovementRoute(RE::Actor* actor) noexcept {
-            const bool late=movementRoute(actor);
+            const bool late=routeSites.at(_ReturnAddress(),movementRoute)(actor);
             const auto key=reinterpret_cast<std::uintptr_t>(actor);
             if(!late||!key)return late;
             for(const auto& slot:ownedActors)if(slot.load(std::memory_order_acquire)==key)return knocked(actor);
@@ -1585,16 +1599,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // The engine's own add on an owned manager (its thread, before it
         // touches the ragdoll): the native add starts from the state it expects.
+        SiteCallees<std::size(kNativeAddCalls)> addSites{};
+        SiteCallees<std::size(kNativeSetWorldCalls)> setWorldSites{};
+        SiteCallees<std::size(kNativeResetCalls)> resetSites{};
         std::uint64_t nativeAddRagdoll(void* manager,void* args) noexcept {
             handBack(manager,callSite(_ReturnAddress()));
-            return addRagdoll(manager,args);
+            return addSites.at(_ReturnAddress(),addRagdoll)(manager,args);
         }
         GraphManagerCall resetDrivers{};
         // The engine's own driver reset on an owned manager: Redux's ragdoll
         // goes first, so the reset only ever meets a ragdoll out of the world.
         std::uint64_t nativeResetDrivers(void* manager,void* args) noexcept {
             handBack(manager,callSite(_ReturnAddress()));
-            return resetDrivers(manager,args);
+            return resetSites.at(_ReturnAddress(),resetDrivers)(manager,args);
         }
         // The engine's own set-world on an owned manager: setting the world
         // the graphs already hold only makes it the engine's; any other world,
@@ -1608,7 +1625,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 else handBack(manager,callSite(_ReturnAddress()));
                 break;
             }
-            return setWorld(manager,args);
+            return setWorldSites.at(_ReturnAddress(),setWorld)(manager,args);
         }
         // The turned bones' nodes of the actor's 3D, found by name with a bounded
         // breadth-first walk (decal nodes skipped).
@@ -1628,9 +1645,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
+        // A call to `target`, or one another plugin redirected (its detour then
+        // stands where the native call was; hooks call through it).
         bool callTargets(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
-            if(read<std::uint8_t>(base+site)!=0xE8)return false;
-            return base+site+5+read<std::int32_t>(base+site+1)==base+target;
+            return static_cast<bool>(RPS::Runtime::HookChain::resolveCall(base+site,base+target));
+        }
+        template<std::size_t N> void fillSites(SiteCallees<N>& table,std::uintptr_t base,const std::uintptr_t (&sites)[N],std::uintptr_t target) {
+            for(std::size_t i=0;i<N;++i){table.sites[i]=base+sites[i];table.callees[i]=hook_sites::callee(base+sites[i],base+target,"Active ragdoll");}
         }
         // The graph manager's graphs and their ragdoll drivers, read under the
         // manager's update lock. False when any graph lacks a ragdoll.
@@ -2083,7 +2104,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 site,movement,route,manager);return false;
         }
         // Optional: impacts loosen bones only through the verified skeleton getter.
-        skeletonReady=read<std::uintptr_t>(base+kRagdollInterfaceVtable+kSkeletonGetterSlot)==base+kSkeletonGetter&&
+        skeletonReady=static_cast<bool>(RPS::Runtime::HookChain::resolveSlot(base+kRagdollInterfaceVtable+kSkeletonGetterSlot,base+kSkeletonGetter))&&
             std::memcmp(reinterpret_cast<void*>(base+kSkeletonGetter),"\x48\x8b\x41\x18\x48\x8b\x40\x40\xc3",9)==0;
         if(!skeletonReady)spdlog::warn("Active ragdoll skeleton getter preflight failed; shots push limbs without loosening them");
         // Optional: foot placement on the drive's pose, through the game's two call
@@ -2098,20 +2119,24 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(!steeringReady)spdlog::warn("Active ragdoll move-call preflight failed; shot stumbles unavailable");
         // Optional: without them NPCs keep the engine's bone LOD and its bone
         // length constraint, and the drive follows less of their animation.
-        const bool updateData=read<std::uintptr_t>(base+kActorVtable+kActorUpdateDataSlot)==base+kActorUpdateData&&
-            std::memcmp(reinterpret_cast<void*>(base+kActorUpdateData),"\x40\x57\x48\x83\xec\x40\x8b\x05",8)==0&&
+        const auto updateCallee=hook_sites::slotCallee(base+kActorVtable+kActorUpdateDataSlot,base+kActorUpdateData,"Active ragdoll");
+        constexpr std::array<std::uint8_t,8> kUpdateDataPrologue{0x40,0x57,0x48,0x83,0xec,0x40,0x8b,0x05};
+        const bool updateData=updateCallee&&hook_sites::callable(base+kActorUpdateData,kUpdateDataPrologue)&&
             std::memcmp(reinterpret_cast<void*>(base+0xE155A2),"\x8b\x8b\x3c\x04\x00\x00",6)==0&&
             std::memcmp(reinterpret_cast<void*>(base+0xE155C3),"\x66\x44\x89\x7f\x18",5)==0&&
             std::memcmp(reinterpret_cast<void*>(base+0xE15628),"\xb8\xff\xff\x00\x00\x66\x89\x47\x18",9)==0;
         if(updateData) {
-            actorUpdateData=reinterpret_cast<ActorUpdateData>(base+kActorUpdateData);
+            actorUpdateData=reinterpret_cast<ActorUpdateData>(updateCallee);
             const auto hook=reinterpret_cast<std::uintptr_t>(&ownedUpdateData);
             REL::safe_write(base+kActorVtable+kActorUpdateDataSlot,&hook,sizeof(hook));
         }
         else spdlog::warn("Active ragdoll animation update preflight failed; the bone LOD can empty an owned NPC's pose");
         bool mapSites=true;
         for(const auto call:kMapPoseCalls)mapSites=mapSites&&callTargets(base,call,kMapPose)&&std::memcmp(reinterpret_cast<void*>(base+call-8),"\xc7\x44\x24\x20\x02\x00\x00\x00",8)==0;
-        if(mapSites)for(const auto call:kMapPoseCalls)mapPose=reinterpret_cast<MapPose>(F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(call==kMapPoseCalls[0]?&mapPoseDriveHook:&mapPoseHook)));
+        if(mapSites) {
+            mapPose=reinterpret_cast<MapPose>(base+kMapPose);fillSites(mapPoseSites,base,kMapPoseCalls,kMapPose);
+            for(const auto call:kMapPoseCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(call==kMapPoseCalls[0]?&mapPoseDriveHook:&mapPoseHook));
+        }
         else spdlog::warn("Active ragdoll mapper preflight failed; owned NPCs keep the engine's bone length constraint");
         // Optional: steered actors attack on unless both routes into the
         // action processor, the default-object accessor and every attack
@@ -2131,7 +2156,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
-        movementRoute=reinterpret_cast<MovementRoute>(F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute)));
+        movementRoute=reinterpret_cast<MovementRoute>(base+kMovementRoute);
+        {const std::uintptr_t routeCalls[2]{kRouteEarlyCall,kRouteLateCall};fillSites(routeSites,base,routeCalls,kMovementRoute);}
+        fillSites(addSites,base,kNativeAddCalls,kAddRagdoll);fillSites(setWorldSites,base,kNativeSetWorldCalls,kSetWorld);
+        fillSites(resetSites,base,kNativeResetCalls,kResetDrivers);
+        (void)F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
         for(const auto call:kNativeSetWorldCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeSetWorld));

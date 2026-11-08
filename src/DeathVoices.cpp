@@ -1,4 +1,5 @@
 #include "DeathVoices.h"
+#include "HookSites.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
@@ -177,16 +178,16 @@ namespace redux::death_voices {
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();
-        std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+kHitCall),5);
-        std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-        if(bytes[0]!=0xE8||base+kHitCall+5+offset!=base+kHitHandling) {
+        const auto callee=hook_sites::callee(base+kHitCall,base+kHitHandling,"Death voices");
+        if(!callee) {
             spdlog::error("Death voices: hit call-site mismatch at RVA {:X}; death lines stay as the voice mod picks them",kHitCall);return false;
         }
         // mov rax,rsp; mov [rax+10h],rdx; push rbp
-        if(std::memcmp(reinterpret_cast<void*>(base+kHitHandling),"\x48\x8B\xC4\x48\x89\x50\x10\x55",8)!=0) {
+        constexpr std::array<std::uint8_t,8> kHandlingPrologue{0x48,0x8B,0xC4,0x48,0x89,0x50,0x10,0x55};
+        if(!hook_sites::callable(base+kHitHandling,kHandlingPrologue)) {
             spdlog::error("Death voices: hit handling preflight failed; death lines stay as the voice mod picks them");return false;
         }
-        hitHandling=reinterpret_cast<HitHandling>(base+kHitHandling);
+        hitHandling=reinterpret_cast<HitHandling>(callee);
         try {
             F4SE::GetTrampoline().write_call<5>(base+kHitCall,reinterpret_cast<std::uintptr_t>(&hit));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);

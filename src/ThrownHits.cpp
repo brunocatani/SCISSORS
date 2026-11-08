@@ -1,4 +1,5 @@
 #include "ThrownHits.h"
+#include "HookSites.h"
 #include "ActiveRagdoll.h"
 #include "Blood.h"
 #include "ThrownHitPolicy.h"
@@ -49,7 +50,8 @@ namespace redux::thrown_hits {
         using Parts=RE::BGSBodyPartData*(*)(RE::Actor*);
         using LimbDamage=float(*)(RE::Actor*,RE::BGSBodyPart*,float,void*);
         using Difficulty=float(*)(RE::Actor*,float);
-        Hurtful hurtfulOriginal{};Builder builder{};Resolve resolve{};Flags flags{};Reference reference{};
+        // Per call site: each reaches the engine's test or another plugin's detour.
+        std::array<Hurtful,std::size(kHurtfulSites)> hurtfulOriginals{};Builder builder{};Resolve resolve{};Flags flags{};Reference reference{};
         Parts parts{};LimbDamage limbDamage{};Difficulty difficulty{};
         const std::uint32_t* playerHandle{};
         bool ready{};
@@ -84,8 +86,7 @@ namespace redux::thrown_hits {
             return owner?owner->GetFormID():0;
         }
         // The engine's mass test, or a body the player threw.
-        bool hurtful(const std::byte* body,const void* motion) noexcept {
-            const bool native=hurtfulOriginal(body,motion);
+        bool hurtful(const bool native,const std::byte* body,const void* motion) noexcept {
             const auto now=GetTickCount64();
             if(now>=latest.load(std::memory_order_acquire))return native;
             const auto flagsNow=*reinterpret_cast<const std::uint32_t*>(body+kBodyFlags);
@@ -97,6 +98,9 @@ namespace redux::thrown_hits {
             float inverse{};std::memcpy(&inverse,&bits,sizeof(inverse));
             entry->mass.store(std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f,std::memory_order_release);
             return true;
+        }
+        template<std::size_t Site> bool hurtfulAt(const std::byte* body,const void* motion) noexcept {
+            return hurtful(hurtfulOriginals[Site](body,motion),body,motion);
         }
         // One hit per actor per throw: the record repeats while the two touch.
         bool claim(Thrown& entry,std::uint32_t target) noexcept {
@@ -182,13 +186,9 @@ namespace redux::thrown_hits {
                 try{spdlog::error("THROWN hit failed: ref={:08X} target={:08X}",source->GetFormID(),target->GetFormID());}catch(...){}
             }
         }
+        // Entries of functions Redux calls: the prologue, or another plugin's detour there.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
-            return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
-        }
-        bool callsTarget(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
-            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site),5);
-            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-            return bytes[0]==0xE8&&base+site+5+offset==base+target;
+            return hook_sites::callable(base+rva,expected);
         }
     }
     bool install() {
@@ -201,16 +201,22 @@ namespace redux::thrown_hits {
            !prefix(base,kReference,std::array<std::uint8_t,10>{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10})) {
             spdlog::error("Thrown hits preflight failed; throws stay with the engine");return false;
         }
-        for(const auto site:kHurtfulSites)
-            if(!callsTarget(base,site,kHurtful)){spdlog::error("Thrown hits call-site mismatch at RVA {:X}; throws stay with the engine",site);return false;}
-        if(!callsTarget(base,kBuilderSite,kBuilder)){spdlog::error("Thrown hits call-site mismatch at RVA {:X}; throws stay with the engine",kBuilderSite);return false;}
-        hurtfulOriginal=reinterpret_cast<Hurtful>(base+kHurtful);builder=reinterpret_cast<Builder>(base+kBuilder);
+        for(std::size_t i=0;i<std::size(kHurtfulSites);++i) {
+            const auto callee=hook_sites::callee(base+kHurtfulSites[i],base+kHurtful,"Thrown hits");
+            if(!callee){spdlog::error("Thrown hits call-site mismatch at RVA {:X}; throws stay with the engine",kHurtfulSites[i]);return false;}
+            hurtfulOriginals[i]=reinterpret_cast<Hurtful>(callee);
+        }
+        const auto builderCallee=hook_sites::callee(base+kBuilderSite,base+kBuilder,"Thrown hits");
+        if(!builderCallee){spdlog::error("Thrown hits call-site mismatch at RVA {:X}; throws stay with the engine",kBuilderSite);return false;}
+        builder=reinterpret_cast<Builder>(builderCallee);
         resolve=reinterpret_cast<Resolve>(base+kResolve);flags=reinterpret_cast<Flags>(base+kFlags);
         reference=reinterpret_cast<Reference>(base+kReference);
         parts=reinterpret_cast<Parts>(base+kParts);limbDamage=reinterpret_cast<LimbDamage>(base+kLimbDamage);difficulty=reinterpret_cast<Difficulty>(base+kDifficulty);
         playerHandle=reinterpret_cast<const std::uint32_t*>(base+kPlayerHandle);
         try {
-            for(const auto site:kHurtfulSites)(void)F4SE::GetTrampoline().write_call<5>(base+site,reinterpret_cast<std::uintptr_t>(&hurtful));
+            static_assert(std::size(kHurtfulSites)==2);
+            (void)F4SE::GetTrampoline().write_call<5>(base+kHurtfulSites[0],reinterpret_cast<std::uintptr_t>(&hurtfulAt<0>));
+            (void)F4SE::GetTrampoline().write_call<5>(base+kHurtfulSites[1],reinterpret_cast<std::uintptr_t>(&hurtfulAt<1>));
             (void)F4SE::GetTrampoline().write_call<5>(base+kBuilderSite,reinterpret_cast<std::uintptr_t>(&build));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
         }catch(...){spdlog::error("Thrown hits hook installation failed");return false;}

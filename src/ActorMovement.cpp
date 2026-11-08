@@ -1,4 +1,5 @@
 #include "ActorMovement.h"
+#include "HookSites.h"
 #include <RE/Fallout.h>
 #include <REL/Relocation.h>
 #include <spdlog/spdlog.h>
@@ -123,18 +124,23 @@ namespace redux::movement {
     bool install() {
         if(ready)return true;
         const auto base=REL::Module::get().base();
+        // Functions Redux calls: their prologues, or another plugin's detour at the entry.
         for(const auto& function:kFunctions)
-            if(std::memcmp(reinterpret_cast<const void*>(base+function.rva),function.prologue.data(),function.prologue.size())!=0) {
+            if(!hook_sites::callable(base+function.rva,{reinterpret_cast<const std::uint8_t*>(function.prologue.data()),function.prologue.size()})) {
                 spdlog::error("NPC movement preflight failed at {} (0x{:X}); held NPCs stay off",function.name,function.rva);return false;
             }
-        // The interface vtables must hold exactly the verified functions.
-        const auto* slots=reinterpret_cast<const std::uintptr_t*>(base+kPlannerDirectVtable);
-        const auto* modeSlots=reinterpret_cast<const std::uintptr_t*>(base+kMovementModeVtable);
-        if(*reinterpret_cast<const std::uintptr_t*>(base+kAnimationDrivenHandlerSlot)!=base+kAnimationDrivenHandle) {
+        // The interface vtables witness the verified functions. Redux calls those
+        // directly, so another plugin's function in a slot changes nothing here.
+        const auto plannerSlot=[&](std::size_t index){return base+kPlannerDirectVtable+index*sizeof(std::uintptr_t);};
+        const auto handlerCallee=hook_sites::slotCallee(base+kAnimationDrivenHandlerSlot,base+kAnimationDrivenHandle,"NPC movement");
+        if(!handlerCallee) {
             spdlog::error("NPC movement preflight failed at the animation-driven handler; held NPCs stay off");return false;
         }
-        if(slots[1]!=base+kDirectAcquire.rva||slots[2]!=base+kDirectAngles||slots[3]!=base+kDirectSpeed||slots[4]!=base+kDirectFace||
-            slots[5]!=base+kDirectRelease||modeSlots[5]!=base+kAnimationDrivenQuery) {
+        using RPS::Runtime::HookChain::resolveSlot;
+        if(!resolveSlot(plannerSlot(1),base+kDirectAcquire.rva)||!resolveSlot(plannerSlot(2),base+kDirectAngles)||
+            !resolveSlot(plannerSlot(3),base+kDirectSpeed)||!resolveSlot(plannerSlot(4),base+kDirectFace)||
+            !resolveSlot(plannerSlot(5),base+kDirectRelease)||
+            !resolveSlot(base+kMovementModeVtable+5*sizeof(std::uintptr_t),base+kAnimationDrivenQuery)) {
             spdlog::error("NPC movement preflight failed at the movement controller vtables; held NPCs stay off");return false;
         }
         directAcquire=reinterpret_cast<DirectCall>(base+kDirectAcquire.rva);directAngles=reinterpret_cast<DirectAngles>(base+kDirectAngles);
@@ -144,7 +150,7 @@ namespace redux::movement {
         animationDriven=reinterpret_cast<ModeQuery>(base+kAnimationDrivenQuery);pushActor=reinterpret_cast<Push>(base+kPush.rva);
         controllerVtable=base+kControllerVtable;plannerDirectVtable=base+kPlannerDirectVtable;movementModeVtable=base+kMovementModeVtable;
         plannerDirectName=reinterpret_cast<const RE::BSFixedString*>(base+kPlannerDirectName);
-        animationDrivenOriginal=reinterpret_cast<HandlerCall>(base+kAnimationDrivenHandle);
+        animationDrivenOriginal=reinterpret_cast<HandlerCall>(handlerCallee);
         const auto handler=&animationDrivenHandler;
         REL::safe_write(base+kAnimationDrivenHandlerSlot,&handler,sizeof(handler));
         ready=true;spdlog::info("NPC movement ready: planner direct control, bump and push functions verified");return true;

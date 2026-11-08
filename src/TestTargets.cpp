@@ -1,4 +1,5 @@
 #include "TestTargets.h"
+#include "HookSites.h"
 #include <RE/Bethesda/Actor.h>
 #include <Windows.h>
 #include <array>
@@ -48,19 +49,24 @@ namespace redux::test_targets {
             Site{0xE53980,kStagger,reinterpret_cast<std::uintptr_t>(&noStagger)},
             Site{0xE53C62,kController,reinterpret_cast<std::uintptr_t>(&noPush)},
         };
-        for(const auto& site:sites) {
-            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site.rva),5);
-            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-            if(bytes[0]!=0xE8||base+site.rva+5+offset!=base+site.target) {
-                spdlog::error("Test targets call-site mismatch at RVA {:X}; bDebugInvincibleNpcs unavailable",site.rva);return false;
+        // Sites sharing a target share one original, so they must reach the same
+        // function: the native one, or one other plugin's detour.
+        std::array<std::uintptr_t,sites.size()> callees{};
+        for(std::size_t i=0;i<sites.size();++i) {
+            callees[i]=hook_sites::callee(base+sites[i].rva,base+sites[i].target,"Test targets");
+            bool agrees=callees[i]!=0;
+            for(std::size_t j=0;j<i&&agrees;++j)agrees=sites[j].target!=sites[i].target||callees[j]==callees[i];
+            if(!agrees) {
+                spdlog::error("Test targets call-site mismatch at RVA {:X}; bDebugInvincibleNpcs unavailable",sites[i].rva);return false;
             }
         }
         // The push skip relies on the null test right after the controller call.
         if(std::memcmp(reinterpret_cast<void*>(base+0xE53C67),"\x48\x85\xc0\x74",4)!=0) {
             spdlog::error("Test targets push preflight failed; bDebugInvincibleNpcs unavailable");return false;
         }
-        doDamage=reinterpret_cast<DoDamage>(base+kDoDamage);limbDamage=reinterpret_cast<LimbDamage>(base+kLimbDamage);
-        stagger=reinterpret_cast<Stagger>(base+kStagger);controller=reinterpret_cast<Controller>(base+kController);
+        static_assert(sites.size()==6);
+        doDamage=reinterpret_cast<DoDamage>(callees[0]);limbDamage=reinterpret_cast<LimbDamage>(callees[1]);
+        stagger=reinterpret_cast<Stagger>(callees[3]);controller=reinterpret_cast<Controller>(callees[5]);
         std::size_t patched=0;std::array<std::array<std::uint8_t,5>,sites.size()> before{};
         try {
             for(const auto& site:sites) {

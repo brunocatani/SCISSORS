@@ -1,4 +1,5 @@
 #include "NativeMeleeBridge.h"
+#include "HookSites.h"
 #include "BladePolicy.h"
 #include "DeathVoices.h"
 #include "PhysicalMeleePolicy.h"
@@ -105,7 +106,9 @@ namespace redux::native_melee {
                 physical_melee::withinEquipmentTree(node,part.partClone.get()))return true;
             return false;
         }
-        void gate(RE::Actor* attacker,RE::Actor* target,std::uint32_t index,void* projectile) noexcept {
+        // What each admission site called: the native hit, or another plugin's detour.
+        std::array<Hit,5> admissionCallees{};
+        void gate(Hit through,RE::Actor* attacker,RE::Actor* target,std::uint32_t index,void* projectile) noexcept {
             try {
                 const bool player=attacker&&attacker==RE::PlayerCharacter::GetSingleton();
                 const bool active=enabled.load(std::memory_order_acquire);
@@ -113,8 +116,11 @@ namespace redux::native_melee {
                 if(physical_melee::suppressesNative(active,player,supported,projectile!=nullptr)) {
                     blocked.fetch_add(1,std::memory_order_relaxed);return;
                 }
-                hit(attacker,target,index,projectile);
+                through(attacker,target,index,projectile);
             }catch(...){failed.fetch_add(1,std::memory_order_relaxed);}
+        }
+        template<std::size_t Site> void gateAt(RE::Actor* attacker,RE::Actor* target,std::uint32_t index,void* projectile) noexcept {
+            gate(admissionCallees[Site],attacker,target,index,projectile);
         }
         void fillImpact(RE::HitData* data,void* projectile) noexcept {
             // Hook only the melee builder's impact-resolution call. Other
@@ -178,8 +184,10 @@ namespace redux::native_melee {
             dismember(target,data,storage.data()+kHitWeapon,-1,false,true,false);
             hitDestruct(data);
         }
+        // Functions Redux calls (and one instruction it reads a global from): the
+        // native bytes, or another plugin's detour there.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
-            return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
+            return hook_sites::callable(base+rva,expected);
         }
     }
     bool install() {
@@ -201,14 +209,19 @@ namespace redux::native_melee {
            !prefix(base,0xDEE700,std::array<std::uint8_t,10>{0x44,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18})) {
             spdlog::error("Physical melee binary preflight failed; no melee hooks installed");return false;
         }
-        for(auto& site:sites) {
+        std::array<std::uintptr_t,std::tuple_size_v<decltype(sites)>> callees{};
+        for(std::size_t i=0;i<sites.size();++i) {
+            auto& site=sites[i];
             std::memcpy(site.before.data(),reinterpret_cast<void*>(base+site.rva),5);
-            std::int32_t offset{};std::memcpy(&offset,site.before.data()+1,4);
-            if(site.before[0]!=0xe8||base+site.rva+5+offset!=base+site.target) {
+            callees[i]=hook_sites::callee(base+site.rva,base+site.target,"Physical melee");
+            if(!callees[i]) {
                 spdlog::error("Physical melee call-site mismatch at RVA {:X}; no hooks installed",site.rva);return false;
             }
         }
-        hit=reinterpret_cast<Hit>(base+0xE57EB0);impact=reinterpret_cast<Impact>(base+0x1044FF0);
+        static_assert(std::tuple_size_v<decltype(sites)> ==6);
+        for(std::size_t i=0;i<admissionCallees.size();++i)admissionCallees[i]=reinterpret_cast<Hit>(callees[i]);
+        // Redux's own strikes call the native hit; the hooked builder site calls what it reached.
+        hit=reinterpret_cast<Hit>(base+0xE57EB0);impact=reinterpret_cast<Impact>(callees[5]);
         equipped=reinterpret_cast<Equipped>(base+0xE5F8B0);limb=reinterpret_cast<Limb>(base+0xDED720);
         parts=reinterpret_cast<Parts>(base+0xDC06E0);limbDamage=reinterpret_cast<LimbDamage>(base+0x64F080);
         difficulty=reinterpret_cast<Difficulty>(base+0xDDD8A0);defaultEquipIndex=reinterpret_cast<const std::uint32_t*>(base+0x59444C8);
@@ -216,9 +229,11 @@ namespace redux::native_melee {
         hitDestruct=reinterpret_cast<HitDestruct>(base+0x1042530);dismember=reinterpret_cast<Dismember>(base+0xDEE700);
         std::size_t patched=0;
         try {
-            for(auto& site:sites) {
-                F4SE::GetTrampoline().write_call<5>(base+site.rva,site.target==0xE57EB0?
-                    reinterpret_cast<std::uintptr_t>(&gate):reinterpret_cast<std::uintptr_t>(&fillImpact));++patched;
+            const std::array<std::uintptr_t,6> hooks{reinterpret_cast<std::uintptr_t>(&gateAt<0>),reinterpret_cast<std::uintptr_t>(&gateAt<1>),
+                reinterpret_cast<std::uintptr_t>(&gateAt<2>),reinterpret_cast<std::uintptr_t>(&gateAt<3>),reinterpret_cast<std::uintptr_t>(&gateAt<4>),
+                reinterpret_cast<std::uintptr_t>(&fillImpact)};
+            for(std::size_t i=0;i<sites.size();++i) {
+                F4SE::GetTrampoline().write_call<5>(base+sites[i].rva,hooks[i]);++patched;
             }
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
         }catch(...) {

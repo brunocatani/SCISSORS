@@ -1,4 +1,5 @@
 #include "Decals.h"
+#include "HookSites.h"
 #include "Configuration.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -34,6 +35,8 @@ namespace redux::decals {
         using Add=void(*)(void*,Record*,bool,void*);
         using Random=float(*)();
         Construct construct{};Add add{};Random random{};void** manager{};
+        // What the rotation call site reached: the engine's roll or another plugin's detour.
+        Random rotationCallee{};
         bool installed{};
         // Degrees between surface and projection a world decal still covers;
         // the vanilla blood spray's impact data uses 85.
@@ -70,7 +73,7 @@ namespace redux::decals {
         thread_local bool rolled{};thread_local float rolledSpin{};
         float skinRotation() noexcept {
             if(const auto* value=rotation)return *value;
-            const float value=random();
+            const float value=rotationCallee();
             if(!rolled){rolled=true;rolledSpin=value;}
             return value;
         }
@@ -78,13 +81,14 @@ namespace redux::decals {
         thread_local const Placement* placing{};
         // Blood on (keepAll): skinned decals cover faces.
         std::atomic<bool> coverFaces{};
+        // Native bytes, or another plugin's detour there: Redux only reads these.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
-            return std::memcmp(reinterpret_cast<void*>(base+rva),expected.data(),N)==0;
+            return hook_sites::callable(base+rva,expected);
         }
+        // A call to `target`, or one another plugin redirected: either way the
+        // site witnesses which function the engine calls there.
         bool call(std::uintptr_t base,std::uintptr_t site,std::uintptr_t target) {
-            std::array<std::uint8_t,5> bytes{};std::memcpy(bytes.data(),reinterpret_cast<void*>(base+site),5);
-            std::int32_t offset{};std::memcpy(&offset,bytes.data()+1,4);
-            return bytes[0]==0xE8&&base+site+5+offset==base+target;
+            return static_cast<bool>(RPS::Runtime::HookChain::resolveCall(base+site,base+target));
         }
         RE::NiPoint3 cross(const RE::NiPoint3& a,const RE::NiPoint3& b) {return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
         float dot(const RE::NiPoint3& a,const RE::NiPoint3& b) {return a.x*b.x+a.y*b.y+a.z*b.z;}
@@ -560,6 +564,8 @@ namespace redux::decals {
         constexpr std::size_t kRecordBytes=0xE8,kWalkArgs=0x18;
         using SkinnedWalk=std::uint64_t(*)(void*,void*);
         SkinnedWalk skinnedWalk{};
+        // What AddDecal's walk call site reached: the engine's walk or another plugin's detour.
+        SkinnedWalk walkCallee{};
         void coverFacesOf(void* root,const Record& record,const std::array<std::byte,kWalkArgs>& args,float spin) {
             RE::NiPoint3 position{},direction{},into{};float side{};
             std::memcpy(&position,record.bytes.data()+0x30,sizeof(position));
@@ -651,7 +657,7 @@ namespace redux::decals {
                 (void)uprightFrame(const_cast<std::byte*>(reinterpret_cast<const std::byte*>(source)),projection,up,across);
             }
             rolled=false;
-            const auto result=skinnedWalk(root,args);
+            const auto result=walkCallee(root,args);
             if(faced) {
                 try {
                     const float spin=rotation?*rotation:rolled?rolledSpin:random();
@@ -676,6 +682,7 @@ namespace redux::decals {
         }
         construct=reinterpret_cast<Construct>(base+kConstruct);add=reinterpret_cast<Add>(base+kAdd);
         random=reinterpret_cast<Random>(base+kRandom);manager=reinterpret_cast<void**>(base+kManager);
+        rotationCallee=reinterpret_cast<Random>(hook_sites::callee(base+kSkinRotation,base+kRandom,"Decals"));
         try {
             F4SE::GetTrampoline().write_call<5>(base+kSkinRotation,reinterpret_cast<std::uintptr_t>(&skinRotation));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
@@ -716,6 +723,7 @@ namespace redux::decals {
             engine.readBackIndices=reinterpret_cast<ReadBackIndices>(base+kReadBackIndices);
             engine.skinOnCpu=reinterpret_cast<SkinOnCpu>(base+kSkinOnCpu);engine.frame=reinterpret_cast<const std::uint32_t*>(base+kFrame);
             skinnedWalk=reinterpret_cast<SkinnedWalk>(base+kSkinnedWalk);
+            walkCallee=reinterpret_cast<SkinnedWalk>(hook_sites::callee(base+kSkinnedWalkSite,base+kSkinnedWalk,"Decals"));
             try {
                 F4SE::GetTrampoline().write_call<5>(base+kSkinnedWalkSite,reinterpret_cast<std::uintptr_t>(&walkSkinned));
                 FlushInstructionCache(GetCurrentProcess(),nullptr,0);

@@ -1,5 +1,6 @@
 #include "PCH.h"
 #include "BulletForce.h"
+#include "HookSites.h"
 #include <Windows.h>
 
 namespace redux::bullet_force {
@@ -73,15 +74,17 @@ namespace redux::bullet_force {
     bool install() {
         if(installed)return true;
         const auto base=REL::Module::get().base();
-        std::int32_t offset{};std::memcpy(&offset,reinterpret_cast<const void*>(base+kPushSite+1),sizeof(offset));
-        if(!bytesAt(base+kPush,std::array<std::uint8_t,18>{0x44,0x89,0x4C,0x24,0x20,0x41,0x54,0x41,0x55,0x41,0x57,0x48,0x81,0xEC,0xA0,0x00,0x00,0x00})||
+        constexpr std::array<std::uint8_t,18> kPushPrologue{0x44,0x89,0x4C,0x24,0x20,0x41,0x54,0x41,0x55,0x41,0x57,0x48,0x81,0xEC,0xA0,0x00,0x00,0x00};
+        const auto callee=hook_sites::callee(base+kPushSite,base+kPush,"Bullet force");
+        // The body checks read the fields the stand-in projectile must carry.
+        if(!hook_sites::callable(base+kPush,kPushPrologue)||
            !bytesAt(base+kPush+0x15,std::array<std::uint8_t,7>{0x48,0x8B,0x89,0xB8,0x00,0x00,0x00})||
            !bytesAt(base+kPush+0xC2,std::array<std::uint8_t,7>{0x49,0x8B,0x87,0xE0,0x00,0x00,0x00})||
            !bytesAt(base+kPush+0xE1,std::array<std::uint8_t,8>{0xF3,0x0F,0x10,0xB0,0x00,0x01,0x00,0x00})||
-           *reinterpret_cast<const std::uint8_t*>(base+kPushSite)!=0xE8||base+kPushSite+5+offset!=base+kPush) {
+           !callee) {
             spdlog::error("Bullet force preflight failed; every round keeps its record's force");return false;
         }
-        original=reinterpret_cast<Push>(base+kPush);
+        original=reinterpret_cast<Push>(callee);
         try {
             (void)F4SE::GetTrampoline().write_call<5>(base+kPushSite,reinterpret_cast<std::uintptr_t>(&push));
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
