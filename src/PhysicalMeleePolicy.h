@@ -30,11 +30,14 @@ namespace scissors::physical_melee {
     // Floors from the user's melee captures (29 Oct 2026), closing speed in
     // the impact window: knife strikes 1.27-9.6 m/s, pistol bashes 2.7-6.5,
     // touches and grazes 0.15-0.9. A gun only bashes when driven hard; a hand
-    // must close faster than a weapon (pushes and touches are not punches).
+    // must close as fast as a bash (pushes, reaches and touches are not
+    // punches): the engine's own VR fist swing (no weapon) takes the gun bash
+    // threshold, fGunBashLinearVelocityThreshold:VRInput 200 (140EFE880), and
+    // a reach into a standing NPC at 2.1 m/s struck as a punch at 1.5.
     enum class Kind : std::uint8_t { Melee, Bash, Hand };
     inline constexpr float kMinimumMeleeClosingSpeedMeters=1.2f;
     inline constexpr float kMinimumBashClosingSpeedMeters=2.5f;
-    inline constexpr float kMinimumHandClosingSpeedMeters=1.5f;
+    inline constexpr float kMinimumHandClosingSpeedMeters=2.5f;
     inline constexpr float minimumClosingSpeed(Kind kind) {
         return kind==Kind::Bash?kMinimumBashClosingSpeedMeters:kind==Kind::Hand?kMinimumHandClosingSpeedMeters:kMinimumMeleeClosingSpeedMeters;
     }

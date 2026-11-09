@@ -47,6 +47,21 @@ namespace scissors::native_melee {
         LimbDamage limbDamage{};Difficulty difficulty{};
         HitConstruct hitConstruct{};HitBlank hitBlank{};HitDestruct hitDestruct{};Dismember dismember{};
         const std::uint32_t* defaultEquipIndex{};
+        // The engine's fighting controls, as Papyrus Game.IsFightingControlsEnabled
+        // reads them (its native 141446720: MOV RCX,[input enable manager];
+        // MOV EDX,0x40; JMP 141BACD80): under the manager's lock (+0x110),
+        // the flag is forced on (+0x120) or set in the cached mask (+0x118).
+        // Scenes and quests turn them off (DisablePlayerControls; pre-war
+        // Sanctuary) so the player cannot attack; SCISSORS' strikes call the
+        // hit directly, past the input that check guards, so they ask it too.
+        using UserEventEnabled=bool(*)(void*,std::uint32_t);
+        constexpr std::uint32_t kFightingUserEvent=0x40;
+        UserEventEnabled userEventEnabled{};
+        void* const* inputEnableManager{};
+        bool fightingEnabled() {
+            auto* manager=inputEnableManager?*inputEnableManager:nullptr;
+            return manager&&userEventEnabled(manager,kFightingUserEvent);
+        }
         std::atomic<bool> enabled{};
         std::atomic<std::uint64_t> blocked{},failed{};
         bool installed{};
@@ -207,9 +222,15 @@ namespace scissors::native_melee {
            !prefix(base,0x1042460,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20})||
            !prefix(base,0x10433F0,std::array<std::uint8_t,11>{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57})||
            !prefix(base,0x1042530,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x10,0x57,0x48,0x83,0xec,0x20})||
-           !prefix(base,0xDEE700,std::array<std::uint8_t,10>{0x44,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18})) {
+           !prefix(base,0xDEE700,std::array<std::uint8_t,10>{0x44,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18})||
+           !prefix(base,0x1446720,std::array<std::uint8_t,3>{0x48,0x8b,0x0d})||
+           !prefix(base,0x1446727,std::array<std::uint8_t,6>{0xba,0x40,0x00,0x00,0x00,0xe9})||
+           base+0x1446731+*reinterpret_cast<const std::int32_t*>(base+0x144672D)!=base+0x1BACD80||
+           !prefix(base,0x1BACD80,std::array<std::uint8_t,22>{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48,0x8d,0x99,0x10,0x01,0x00,0x00})) {
             spdlog::error("Physical melee binary preflight failed; no melee hooks installed");return false;
         }
+        inputEnableManager=reinterpret_cast<void* const*>(base+0x1446727+*reinterpret_cast<const std::int32_t*>(base+0x1446723));
+        userEventEnabled=reinterpret_cast<UserEventEnabled>(base+0x1BACD80);
         std::array<std::uintptr_t,std::tuple_size_v<decltype(sites)>> callees{};
         for(std::size_t i=0;i<sites.size();++i) {
             auto& site=sites[i];
@@ -284,6 +305,7 @@ namespace scissors::native_melee {
             return false;
         };
         if(!enabled.load(std::memory_order_acquire))return refuse("disabled");
+        if(!fightingEnabled())return refuse("fighting-controls-disabled");
         if(current||!player||!strike.target||strike.target==player)return refuse("invalid-call");
         if(!strike.node||!strike.node->collisionObject)return refuse("node-without-collision");
         if((!strike.unarmed&&strike.weaponSlot>1)||!std::isfinite(strike.damageScale)||strike.damageScale<=0)return refuse("invalid-strike");
