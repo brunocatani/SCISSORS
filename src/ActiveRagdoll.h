@@ -79,7 +79,7 @@ namespace scissors::active_ragdoll {
     // the owner of that actor and end with it (release, hand-back, death).
     //
     // Root authority: while steered, the actor's own move (Actor vfunc
-    // +0x568, called by the early move route) goes at this horizontal world
+    // +0x568, the early route's or the deferred late one) goes at this horizontal world
     // velocity (game units per second) instead of the AI's step, through his
     // character controller, so walls and other actors still stop and push
     // him; his facing is kept and he starts no attack (bindActions). Null

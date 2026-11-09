@@ -69,11 +69,17 @@ namespace scissors::active_ragdoll {
         // driven) sends the move request late, from the graph update; false
         // sends it early, from the actor's movement update (140DCD970 at
         // 140DCD9D3), and makes the late dispatch skip it (140E0E5F0 at
-        // 140E0E8F0). Once the ragdoll is in the world, the graph update runs
-        // inside the physics step (graph step listener), so a late request
-        // misses that step and the character controller keeps its old velocity:
-        // owned actors take the early dispatch at both sites.
-        constexpr std::uintptr_t kMovementRoute=0xDCE360,kRouteEarlyCall=0xDCD9D3,kRouteLateCall=0xE0E8F0;
+        // 140E0E8F0). The early route's step is the movement controller's
+        // speed (+0x318 vfunc +0x38, plus 140E13500's path correction), which
+        // is zero for an animation-driven walk; only the late route carries
+        // the graph's root motion and reports its speed back (140E17B60).
+        // Once the ragdoll is in the world, the graph update runs inside the
+        // physics step (graph step listener), so the late route's own move,
+        // CALL [RAX+0x568] at 140E0EF20, misses that step and the character
+        // controller keeps its old velocity. Owned actors keep the engine's
+        // route; their late move is kept and made at the start of their next
+        // movement update, at the early route's call.
+        constexpr std::uintptr_t kMovementRoute=0xDCE360,kRouteEarlyCall=0xDCD9D3,kLateMoveCall=0xE0EF20;
         // The early route ends in the actor's move, CALL [RAX+0x568] at
         // 140DCDF94 (Actor vfunc 0x140E0D9D0: actor, dt, displacement,
         // rotation; every branch of the route reaches it). The displacement
@@ -375,6 +381,21 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // passed and refused.
         std::atomic<bool> tracing{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceDrives{},traceMaps{},traceAttacks{},traceRefused{};
+        // Locomotion trace: how often an owner's route was animation driven
+        // (late) or early, and what his moves carried (count and summed step
+        // length, thousandths of a unit), deferred late moves among them.
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceRouteLate{},traceRouteEarly{},traceMoves{},traceMoveMilli{},traceDeferred{};
+        // An owner's late move (the animation-driven route's move, made from
+        // his graph update inside the physics step), kept for his next movement
+        // update. One writer per owner (his graph's step), one reader (his
+        // movement update): a seqlock over the actor, dt, displacement and
+        // rotation; `applied` is the sequence the reader last used.
+        struct DeferredMove {
+            std::atomic<std::uint32_t> sequence{},applied{};
+            std::atomic<std::uintptr_t> actor{};
+            std::array<std::atomic<float>,7> values{}; // dt, displacement xyz, rotation xyz
+        };
+        std::array<DeferredMove,Runtime::kActorCapacity> deferredMoves{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceLastDrive{},traceMaxGap{};
         // Why a postPhysics of his first graph found no full pose (no output,
         // pose track refused, or a bone count unlike the skeleton's), the last
@@ -1172,13 +1193,17 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto key=reinterpret_cast<std::uintptr_t>(actor);
             for(std::size_t i=0;key&&displacement&&i<ownedActors.size();++i) {
                 if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
-                if(!steered[i].load(std::memory_order_acquire))break;
-                const auto packed=steerVelocity[i].load(std::memory_order_relaxed);
-                const float x=bitsFloat(static_cast<std::uint32_t>(packed)),y=bitsFloat(static_cast<std::uint32_t>(packed>>32));
-                const float heading=actor->data.angle.z,c=std::cos(heading),s=std::sin(heading);
-                displacement[0]=(x*c-y*s)*delta;displacement[1]=(x*s+y*c)*delta;
-                if(rotation)rotation[2]=0.0f;
-                steeredMoves.fetch_add(1,std::memory_order_relaxed);
+                if(steered[i].load(std::memory_order_acquire)) {
+                    const auto packed=steerVelocity[i].load(std::memory_order_relaxed);
+                    const float x=bitsFloat(static_cast<std::uint32_t>(packed)),y=bitsFloat(static_cast<std::uint32_t>(packed>>32));
+                    const float heading=actor->data.angle.z,c=std::cos(heading),s=std::sin(heading);
+                    displacement[0]=(x*c-y*s)*delta;displacement[1]=(x*s+y*c)*delta;
+                    if(rotation)rotation[2]=0.0f;
+                    steeredMoves.fetch_add(1,std::memory_order_relaxed);
+                }
+                const float step=std::sqrt(displacement[0]*displacement[0]+displacement[1]*displacement[1]);
+                traceMoves[i].fetch_add(1,std::memory_order_relaxed);
+                if(std::isfinite(step))traceMoveMilli[i].fetch_add(static_cast<std::uint32_t>(std::min(step,1000.0f)*1000.0f),std::memory_order_relaxed);
                 break;
             }
             using Move=void(*)(RE::Actor*,float,float*,float*);
@@ -1514,15 +1539,57 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             for(const auto& slot:ownedManagers)if(key&&slot.load(std::memory_order_acquire)==key){if(inWorld&&*inWorld)**inWorld=0;break;}
             return result;
         }
-        // Runs on the actor's own movement thread, where the native gate reads
-        // the same actor; a knocked actor keeps the native route until Update
-        // releases it.
-        SiteCallees<2> routeSites{};
+        // The late route's move, from an owner's graph update inside the physics
+        // step (any thread): kept for his next movement update instead of made
+        // now, where it would miss the step. A knocked owner moves as the
+        // engine calls it until Update releases him; everyone else is untouched.
+        using ActorMove=void(*)(RE::Actor*,float,float*,float*);
+        void deferLateMove(RE::Actor* actor,float delta,float* displacement,float* rotation) noexcept {
+            const auto key=reinterpret_cast<std::uintptr_t>(actor);
+            for(std::size_t i=0;key&&displacement&&rotation&&i<ownedActors.size();++i) {
+                if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+                if(knocked(actor))break;
+                auto& move=deferredMoves[i];
+                const auto sequence=move.sequence.load(std::memory_order_relaxed);
+                move.sequence.store(sequence+1,std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_release);
+                move.actor.store(key,std::memory_order_relaxed);
+                const float values[7]{delta,displacement[0],displacement[1],displacement[2],rotation[0],rotation[1],rotation[2]};
+                for(std::size_t v=0;v<move.values.size();++v)move.values[v].store(values[v],std::memory_order_relaxed);
+                move.sequence.store(sequence+2,std::memory_order_release);
+                return;
+            }
+            const auto* vtable=*reinterpret_cast<const std::uintptr_t* const*>(actor);
+            reinterpret_cast<ActorMove>(vtable[kActorMoveSlot])(actor,delta,displacement,rotation);
+        }
+        // The early route's choice, on the actor's own movement thread at the
+        // start of his movement update (before the physics step). Owners keep
+        // the engine's answer: an animation-driven walk only moves through the
+        // late route, which carries the animation's root motion and reports
+        // its speed to the movement controller; the early route's speed comes
+        // from the movement controller alone and is zero for such a walk. The
+        // owner's latest deferred late move is made here, through the same
+        // steering as an early move.
+        SiteCallees<1> routeSites{};
         bool earlyMovementRoute(RE::Actor* actor) noexcept {
             const bool late=routeSites.at(_ReturnAddress(),movementRoute)(actor);
             const auto key=reinterpret_cast<std::uintptr_t>(actor);
-            if(!late||!key)return late;
-            for(const auto& slot:ownedActors)if(slot.load(std::memory_order_acquire)==key)return knocked(actor);
+            for(std::size_t i=0;key&&i<ownedActors.size();++i) {
+                if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+                (late?traceRouteLate:traceRouteEarly)[i].fetch_add(1,std::memory_order_relaxed);
+                auto& move=deferredMoves[i];
+                const auto sequence=move.sequence.load(std::memory_order_acquire);
+                if((sequence&1u)||sequence==move.applied.load(std::memory_order_relaxed))break;
+                float values[7]{};
+                for(std::size_t v=0;v<move.values.size();++v)values[v]=move.values[v].load(std::memory_order_relaxed);
+                const auto mover=move.actor.load(std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if(move.sequence.load(std::memory_order_relaxed)!=sequence||mover!=key)break;
+                move.applied.store(sequence,std::memory_order_relaxed);
+                traceDeferred[i].fetch_add(1,std::memory_order_relaxed);
+                steeredMove(actor,values[0],values+1,values+4);
+                break;
+            }
             return late;
         }
         // Owner index i is Runtime's _owned[i]: Update reads the per-owner
@@ -1537,6 +1604,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             handBackSite[i].store(0,std::memory_order_relaxed);ownedWorlds[i].store(world,std::memory_order_relaxed);
             traceDrives[i].store(0,std::memory_order_relaxed);traceMaps[i].store(0,std::memory_order_relaxed);traceAttacks[i].store(0,std::memory_order_relaxed);
             traceRefused[i].store(0,std::memory_order_relaxed);traceLastDrive[i].store(0,std::memory_order_relaxed);traceMaxGap[i].store(0,std::memory_order_relaxed);
+            traceRouteLate[i].store(0,std::memory_order_relaxed);traceRouteEarly[i].store(0,std::memory_order_relaxed);traceMoves[i].store(0,std::memory_order_relaxed);traceMoveMilli[i].store(0,std::memory_order_relaxed);
+            traceDeferred[i].store(0,std::memory_order_relaxed);
+            // A move kept for the slot's previous owner is never made for this one.
+            deferredMoves[i].applied.store(deferredMoves[i].sequence.load(std::memory_order_acquire)&~1u,std::memory_order_relaxed);
             traceNoOutput[i].store(0,std::memory_order_relaxed);traceNoTrack[i].store(0,std::memory_order_relaxed);tracePartial[i].store(0,std::memory_order_relaxed);traceNoMap[i].store(0,std::memory_order_relaxed);
             traceForced[i].store(0,std::memory_order_relaxed);traceSpanSum[i].store(0,std::memory_order_relaxed);traceSpanPeak[i].store(0,std::memory_order_relaxed);
             if(!ownerTraces[i].busy.test_and_set(std::memory_order_acquire)) {
@@ -2094,7 +2165,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             callTargets(base,kPostPhysicsCall,kPostPhysics)&&std::memcmp(reinterpret_cast<void*>(base+kPostPhysicsCall-4),"\x48\x8d\x55\xd7",4)==0&&
             callTargets(base,kNodeFromBodyCall,kNodeFromBody)&&std::memcmp(reinterpret_cast<void*>(base+kNodeFromBodyCall-4),"\x0f\x29\x55\xb7",4)==0;
         const bool movement=callTargets(base,kMovementRagdollQuery,kRagdollInWorld)&&std::memcmp(reinterpret_cast<void*>(base+kMovementRagdollQuery-4),"\x48\x8d\x55\x00",4)==0;
-        const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&callTargets(base,kRouteLateCall,kMovementRoute);
+        // The late route's move: MOV RAX,[RDI]; LEA R9,[RSP+0x28]; LEA R8,[RSP+0x40];
+        // MOVAPS XMM1,XMM7; MOV RCX,RDI; CALL [RAX+0x568].
+        const bool route=callTargets(base,kRouteEarlyCall,kMovementRoute)&&
+            std::memcmp(reinterpret_cast<void*>(base+kLateMoveCall-19),"\x48\x8b\x07\x4c\x8d\x4c\x24\x28\x4c\x8d\x44\x24\x40\x0f\x28\xcf\x48\x8b\xcf\xff\x90\x68\x05\x00\x00",25)==0;
         bool nativeSites=true;for(const auto call:kNativeAddCalls)nativeSites&=callTargets(base,call,kAddRagdoll);
         for(const auto call:kNativeSetWorldCalls)nativeSites&=callTargets(base,call,kSetWorld);
         for(const auto call:kNativeResetCalls)nativeSites&=callTargets(base,call,kResetDrivers);
@@ -2158,11 +2232,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
         movementRoute=reinterpret_cast<MovementRoute>(base+kMovementRoute);
-        {const std::uintptr_t routeCalls[2]{kRouteEarlyCall,kRouteLateCall};fillSites(routeSites,base,routeCalls,kMovementRoute);}
+        {const std::uintptr_t routeCalls[1]{kRouteEarlyCall};fillSites(routeSites,base,routeCalls,kMovementRoute);}
         fillSites(addSites,base,kNativeAddCalls,kAddRagdoll);fillSites(setWorldSites,base,kNativeSetWorldCalls,kSetWorld);
         fillSites(resetSites,base,kNativeResetCalls,kResetDrivers);
         (void)F4SE::GetTrampoline().write_call<5>(base+kRouteEarlyCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
-        (void)F4SE::GetTrampoline().write_call<5>(base+kRouteLateCall,reinterpret_cast<std::uintptr_t>(&earlyMovementRoute));
+        (void)F4SE::GetTrampoline().write_call<6>(base+kLateMoveCall,reinterpret_cast<std::uintptr_t>(&deferLateMove));
         for(const auto call:kNativeAddCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeAddRagdoll));
         for(const auto call:kNativeSetWorldCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(&nativeSetWorld));
         resetDrivers=reinterpret_cast<GraphManagerCall>(base+kResetDrivers);
@@ -2724,6 +2798,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 traceAttacks[index].exchange(0,std::memory_order_relaxed),traceRefused[index].exchange(0,std::memory_order_relaxed),steered[index].load(std::memory_order_relaxed),
                 samples,rowCount,rowCount?allMove/static_cast<float>(rowCount):0.0f,rowCount?allTurn/static_cast<float>(rowCount):0.0f,
                 nodeFresh&&nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeFresh?nodeName:"",nodeFresh?nodeWorst:0.0f,worst,neckLength);
+            {
+                const auto late=traceRouteLate[index].exchange(0,std::memory_order_relaxed),early=traceRouteEarly[index].exchange(0,std::memory_order_relaxed);
+                const auto moves=traceMoves[index].exchange(0,std::memory_order_relaxed),milli=traceMoveMilli[index].exchange(0,std::memory_order_relaxed);
+                const auto deferred=traceDeferred[index].exchange(0,std::memory_order_relaxed);
+                spdlog::info("Ragdoll locomotion: actor={:08X} routeAnimationDriven={:.0f}/s routeEarly={:.0f}/s moves={:.0f}/s (late, deferred {:.0f}/s) meanStep={:.3f} units speed={:.0f}",
+                    slot.form,static_cast<float>(late)/seconds,static_cast<float>(early)/seconds,static_cast<float>(moves)/seconds,static_cast<float>(deferred)/seconds,
+                    moves?static_cast<double>(milli)/1000.0/moves:0.0,slot.travelled/seconds);
+            }
             slot.travelled=0.0f;slot.turned=0.0f;
         }
     }
