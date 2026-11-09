@@ -1,6 +1,7 @@
 #include "CorpseInteraction.h"
 #include "CorpseEquipment.h"
 #include "ActiveRagdoll.h"
+#include "PowerArmor.h"
 #include <RE/Bethesda/Actor.h>
 #include <cstdio>
 
@@ -47,6 +48,12 @@ namespace scissors::corpse_interaction {
                     output.ticket[4]=static_cast<std::uint32_t>(identity);output.ticket[5]=static_cast<std::uint32_t>(identity>>32);
                     return;
                 }
+            }
+            // A dead wearer is a tank's weight: only a player in power armor
+            // drags him; anyone else's hand latches on (NpcCollision).
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            if(power_armor::inArmor(api,reference->As<RE::Actor>())&&!(player&&power_armor::inArmor(api,player))) {
+                reply(output,ni::SelectionKind::Blocked,"power-armor-too-heavy");return;
             }
         }
         havok::BodySample body{};const bool readable=api.read(query.body,body);

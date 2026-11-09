@@ -24,6 +24,18 @@ namespace scissors {
             std::array<Limb,npc::kBodyCapacity> limbs{};
         };
         std::array<Actor,npc::kActorCapacity> _actors{};
+        // A dead wearer is too heavy to drag for a player out of power armor:
+        // his corpse's dynamic bodies are latch targets instead.
+        struct Corpse {
+            RE::ActorHandle handle{};
+            std::uint32_t form{};
+            std::uintptr_t root{};
+            std::array<ni::BodyIdentity,24> bodies{};
+            std::size_t count{};
+        };
+        std::array<Corpse,npc::kActorCapacity> _corpses{};
+        bool _playerInArmor{};
+        void discoverCorpses(Services&,const ni::Frame&);
         std::uintptr_t _world{};
         float _discovery{},_sourceAge{},_logInterval{};
         std::size_t _lastActive{},_lastPooled{};

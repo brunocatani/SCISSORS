@@ -34,6 +34,7 @@ namespace scissors {
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
         for(auto& actor:_actors)release(api,actor);
+        _corpses={};_playerInArmor=false;
         _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;_view.reset();
         // Outside Update ROCK refuses the calls; its own retirement already drops
         // the mask, and owner cleanup the touch targets.
@@ -62,6 +63,25 @@ namespace scissors {
                     target.kind=TouchGrabKind::FixedAnchor;target.bodyId=limb.body.id();target.referenceFormId=actor.form;
                     target.flags=static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowRightHand)|static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowLeftHand)|
                         static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowTwoHands)|static_cast<std::uint32_t>(TouchGrabTargetFlag::MatchKeyframedMotion);
+                    target.leaseFrames=kTouchLeaseFrames;
+                    target.worldGeneration=sample.worldGeneration;target.skeletonGeneration=sample.skeletonGeneration;target.providerGeneration=sample.providerGeneration;
+                }
+            }
+        // A player in power armor drags a dead wearer as a corpse (CorpseInteraction).
+        if(!_playerInArmor&&sample.worldGeneration&&sample.skeletonGeneration&&sample.providerGeneration)
+            for(const auto& corpse:_corpses) {
+                if(!corpse.form)continue;
+                for(std::size_t index=0;index<corpse.count&&count<_touchTargets.size();++index) {
+                    // A stale id would name whichever body takes it next.
+                    const auto& identity=corpse.bodies[index];
+                    havok::BodySample live{};
+                    if(!api.read(identity.body,live)||live.identity!=identity)continue;
+                    auto& target=_touchTargets[count++];target={};
+                    target.targetId=(std::uint64_t{corpse.form}<<32)|(0x100u+index);
+                    target.targetGeneration=static_cast<std::uint32_t>(identity.collisionObject^(identity.collisionObject>>32))|1u;
+                    target.kind=TouchGrabKind::FixedAnchor;target.bodyId=identity.body;target.referenceFormId=corpse.form;
+                    target.flags=static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowRightHand)|static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowLeftHand)|
+                        static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowTwoHands)|static_cast<std::uint32_t>(TouchGrabTargetFlag::MatchDynamicMotion);
                     target.leaseFrames=kTouchLeaseFrames;
                     target.worldGeneration=sample.worldGeneration;target.skeletonGeneration=sample.skeletonGeneration;target.providerGeneration=sample.providerGeneration;
                 }
@@ -153,6 +173,53 @@ namespace scissors {
             }
         }
     }
+    void NpcCollision::discoverCorpses(Services& api,const ni::Frame& frame) {
+        auto* processes=RE::ProcessLists::GetSingleton();auto* player=RE::PlayerCharacter::GetSingleton();
+        _playerInArmor=player&&power_armor::inArmor(api,player);
+        if(!processes||!player||_playerInArmor){_corpses={};return;}
+        struct Candidate {RE::ActorHandle handle{};std::uint32_t form{};float distance{};};
+        std::array<Candidate,npc::kActorCapacity> candidates{};std::size_t count=0;
+        // A corpse leaves the high process list as it ages; any list can hold one in reach.
+        for(const auto* list:{&processes->highActorHandles,&processes->middleHighActorHandles,&processes->middleLowActorHandles,&processes->lowActorHandles}) {
+            const auto limit=(std::min)(list->size(),256u);
+            for(decltype(list->size()) i=0;i<limit;++i) {
+                auto actor=(*list)[i].get();
+                if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||!actor->IsDead(false)||!actor->Get3D())continue;
+                const float distance=distanceSquared(actor->GetPosition(),frame.hmdPosition);
+                if(!std::isfinite(distance)||distance>kReachGame*kReachGame)continue;
+                std::size_t insert=0;while(insert<count&&candidates[insert].distance<=distance)++insert;
+                if(insert==candidates.size()||!power_armor::inArmor(api,actor.get()))continue;
+                if(count<candidates.size())++count;
+                for(std::size_t j=count-1;j>insert;--j)candidates[j]=candidates[j-1];
+                candidates[insert]={(*list)[i],actor->GetFormID(),distance};
+            }
+        }
+        std::array<Corpse,npc::kActorCapacity> next{};
+        for(std::size_t c=0;c<count;++c) {
+            auto actor=candidates[c].handle.get();auto* root=actor?actor->Get3D():nullptr;if(!root)continue;
+            auto& corpse=next[c];corpse.handle=candidates[c].handle;corpse.form=candidates[c].form;corpse.root=reinterpret_cast<std::uintptr_t>(root);
+            // The death ragdoll's dynamic bodies: limbs on Biped, DeadBip or BipedNoCC.
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t cursor=0,queued=1;
+            while(cursor<queued&&corpse.count<corpse.bodies.size()) {
+                auto* node=nodes[cursor++];
+                if(auto* collision=node->collisionObject.get()) {
+                    havok::BodySample sample{};const auto id=api.havok.resolve(collision);
+                    if(id!=havok::kInvalidBody&&api.havok.read(id,sample)&&(sample.flags&3)==2&&npc::valid(sample.identity)) {
+                        const auto layer=sample.filter&0x7F;
+                        if(layer==8||layer==32||layer==33)corpse.bodies[corpse.count++]=sample.identity;
+                    }
+                }
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size()&&queued<nodes.size();++i)
+                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[queued++]=child;
+                }
+            }
+            bool known=false;for(const auto& old:_corpses)known|=old.form==corpse.form&&old.handle==corpse.handle;
+            if(!known)spdlog::info("Power armor corpse too heavy to drag: actor={:08X} bodies={}",corpse.form,corpse.count);
+        }
+        _corpses=next;
+    }
     void NpcCollision::update(Services& api,const ni::Frame& frame) {
         const bool visualize=api.settings.master&&(api.settings.nativeShapes||api.settings.copies);
         if((!api.settings.collision&&!visualize)||!frame.worldReady||!frame.hmdValid||frame.menuBlocked||!api.havok.ready()){clear(api,true);return;}
@@ -168,7 +235,7 @@ namespace scissors {
         if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         _logInterval-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         _discovery-=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
-        if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
+        if(_discovery<=0){discover(api,frame);discoverCorpses(api,frame);_discovery=kDiscoverySeconds;}
         std::size_t creates=8;
         for(auto& slot:_actors) {
             if(!slot.form)continue;
