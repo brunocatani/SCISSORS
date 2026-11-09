@@ -1,5 +1,6 @@
 #include "NpcCollision.h"
 #include "Decals.h"
+#include "PhysicsMath.h"
 #include "Profile.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/ProcessLists.h>
@@ -20,18 +21,55 @@ namespace scissors {
     namespace {
         constexpr float kDiscoverySeconds=0.25f,kReachGame=240.0f,kRetainGame=320.0f,kStaleSeconds=0.1f;
         constexpr std::uint32_t kFilter=(ni::kPassiveObstacleGroup<<16)|ni::kPassiveObstacleLayer,kDisabledFilter=kFilter|0x4000;
+        // SCISSORS' touch-grab scope ("SCISSPWA"); a target lives this many
+        // frames unless the next update sets it again.
+        constexpr std::uint64_t kTouchScope=0x5343495353505741ull;
+        constexpr std::uint32_t kTouchLeaseFrames=4;
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b){const auto d=a-fromApi(b);return d.x*d.x+d.y*d.y+d.z*d.z;}
     }
     void NpcCollision::release(Services& api,Actor& actor) {
         for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
-        actor.handle={};actor.form=0;actor.root=0;
+        actor.handle={};actor.form=0;actor.root=0;actor.wearing={};
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
         for(auto& actor:_actors)release(api,actor);
         _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;_view.reset();
-        // Outside Update ROCK refuses the call; its own retirement already drops the mask.
-        if(inUpdate)api.native->setDynamicObstacleLayers(api.owner,0);
+        // Outside Update ROCK refuses the calls; its own retirement already drops
+        // the mask, and owner cleanup the touch targets.
+        if(inUpdate){api.native->setDynamicObstacleLayers(api.owner,0);clearTouchTargets(api);}
+        else {_touchPublished=false;_shells.clear();}
+    }
+    void NpcCollision::clearTouchTargets(Services& api) {
+        if(_touchPublished&&api.touch)(void)api.touch->clearTouchGrabTargetsForScope(api.owner,kTouchScope);
+        _touchPublished=false;
+    }
+    void NpcCollision::publishTouchTargets(Services& api,const ni::Frame& frame) {
+        if(!api.touch)return;
+        using namespace rock::api::touch;
+        const auto& sample=frame.sample;
+        std::uint32_t count=0;
+        if(sample.worldGeneration&&sample.skeletonGeneration&&sample.providerGeneration)
+            for(const auto& actor:_actors) {
+                if(!actor.form||!actor.wearing.inArmor)continue;
+                for(std::size_t index=0;index<actor.limbs.size()&&count<_touchTargets.size();++index) {
+                    // Only a body that collides and follows him: a latched hand
+                    // is let go when his body leaves the list.
+                    const auto& limb=actor.limbs[index];
+                    if(!limb.enabled||!limb.body.valid())continue;
+                    auto& target=_touchTargets[count++];target={};
+                    target.targetId=(std::uint64_t{actor.form}<<32)|(index+1);target.targetGeneration=limb.generation;
+                    target.kind=TouchGrabKind::FixedAnchor;target.bodyId=limb.body.id();target.referenceFormId=actor.form;
+                    target.flags=static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowRightHand)|static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowLeftHand)|
+                        static_cast<std::uint32_t>(TouchGrabTargetFlag::AllowTwoHands)|static_cast<std::uint32_t>(TouchGrabTargetFlag::MatchKeyframedMotion);
+                    target.leaseFrames=kTouchLeaseFrames;
+                    target.worldGeneration=sample.worldGeneration;target.skeletonGeneration=sample.skeletonGeneration;target.providerGeneration=sample.providerGeneration;
+                }
+            }
+        if(!count){clearTouchTargets(api);return;}
+        const auto status=api.touch->setTouchGrabTargetsForScope(api.owner,kTouchScope,_touchTargets.data(),count);
+        if(status==Status::Ok){_touchPublished=true;_touchFailureLogged=false;return;}
+        if(!_touchFailureLogged){_touchFailureLogged=true;spdlog::warn("Power armor touch targets refused: status={} targets={}",static_cast<unsigned>(status),count);}
     }
     void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root,ScanTrace* trace) {
         const profile::Scope scope{profile::Section::NpcScan};
@@ -99,10 +137,18 @@ namespace scissors {
             const bool first=!slot->form;slot->handle=candidates[i].handle;slot->form=candidates[i].form;slot->root=reinterpret_cast<std::uintptr_t>(root);
             ScanTrace trace{};
             scan(api,*slot,root,first?&trace:nullptr);
+            // A piece taken off or broken changes that region's hull: its bodies
+            // are made again on the next update.
+            const auto wearing=power_armor::worn(api,actor.get());
+            if(!first&&wearing!=slot->wearing) {
+                for(auto& limb:slot->limbs){limb.body.retire(api.havok);limb.enabled=limb.failed=false;limb.shape=0;}
+                spdlog::info("NPC power armor changed: actor={:08X} inArmor={} pieces={:02X}",slot->form,wearing.inArmor,wearing.pieces);
+            }
+            slot->wearing=wearing;
             if(first) {
                 std::size_t limbs=0;for(const auto& limb:slot->limbs)limbs+=npc::valid(limb.source);
-                spdlog::info("NPC source discovery: actor={:08X} limbs={} collisions={} resolveFailed={} ({}/{}) readFailed={} ({}/{}) notLimb={} (filter={:08X} flags={:08X})",
-                    slot->form,limbs,trace.collisions,trace.resolveFailed,havok::toString(trace.firstResolve.stage),trace.firstResolve.status,
+                spdlog::info("NPC source discovery: actor={:08X} limbs={} powerArmor={} pieces={:02X} collisions={} resolveFailed={} ({}/{}) readFailed={} ({}/{}) notLimb={} (filter={:08X} flags={:08X})",
+                    slot->form,limbs,wearing.inArmor,wearing.pieces,trace.collisions,trace.resolveFailed,havok::toString(trace.firstResolve.stage),trace.firstResolve.status,
                     trace.readFailed,havok::toString(trace.firstRead.stage),trace.firstRead.status,trace.notLimb,trace.firstFilter,trace.firstFlags);
             }
         }
@@ -126,6 +172,10 @@ namespace scissors {
         std::size_t creates=8;
         for(auto& slot:_actors) {
             if(!slot.form)continue;
+            // Evidence for the hulls' frame: they are built in each bone's bind
+            // frame and placed at the native body, which bhkNPCollisionObject
+            // sets from that bone.
+            std::size_t hulls=0;float worstOffset=0,worstTurn=0;
             auto actor=slot.handle.get();
             const float distance=actor?distanceSquared(actor->GetPosition(),frame.hmdPosition):INFINITY;
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||
@@ -142,20 +192,34 @@ namespace scissors {
                 if(!source.animatedLimb()||limb.failed){limb.body.retire(api.havok);limb.enabled=false;continue;}
                 if(!source.needsSupplement()||limb.body.valid()||!creates)continue;
                 --creates;
-                // A passive copy of the native limb: same retained shape and
-                // material, placed at the native BODY transform, collision off
-                // until the substep drive confirms it can follow the source.
-                const auto* shape=api.havok.retainShape(live.identity);
-                const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,"SCISSORS_Limb");
-                havok::Runtime::releaseShape(shape);
-                if(!created){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);}
+                // A passive copy of the native limb: same retained shape (or, on
+                // a power armor wearer, the suit's hull) and material, placed at
+                // the native BODY transform, collision off until the substep
+                // drive confirms it can follow the source.
+                const void* hull=slot.wearing.inArmor?_shells.shape(api,limb.name.data(),slot.wearing):nullptr;
+                const auto* shape=hull?hull:api.havok.retainShape(live.identity);
+                const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,hull?"SCISSORS_PowerArmor":"SCISSORS_Limb");
+                if(!hull)havok::Runtime::releaseShape(shape);
+                if(!created){limb.failed=true;spdlog::warn("NPC collider creation failed: actor={:08X} source={}",slot.form,limb.source.body);continue;}
+                limb.shape=reinterpret_cast<std::uintptr_t>(shape);
+                if(!++limb.generation)limb.generation=1;
+                if(hull) {
+                    ++hulls;
+                    if(const auto* node=reinterpret_cast<const RE::NiAVObject*>(live.identity.ownerNode)) {
+                        worstOffset=(std::max)(worstOffset,physics_math::translationDeltaGameUnits(live.world,node->world));
+                        worstTurn=(std::max)(worstTurn,physics_math::rotationDeltaDegrees(live.world,node->world));
+                    }
+                }
             }
+            if(hulls)spdlog::info("NPC power armor hulls: actor={:08X} created={} pieces={:02X} bodyFromBone={:.2f} units {:.1f} deg",
+                slot.form,hulls,slot.wearing.pieces,worstOffset,worstTurn);
         }
         std::size_t active=0,pooled=0;for(const auto& slot:_actors)for(const auto& limb:slot.limbs){active+=limb.enabled;pooled+=limb.body.valid();}
         profile::supplements.store(static_cast<std::uint32_t>(active),std::memory_order_relaxed);
         if(_logInterval<=0){if(active!=_lastActive||pooled!=_lastPooled||_driveFailures||_staleSuppressions)
             spdlog::info("NPC collision: active={} pooled={} driveFailures={} timingSuppressions={}",active,pooled,_driveFailures,_staleSuppressions);
             _lastActive=active;_lastPooled=pooled;_driveFailures=_staleSuppressions=0;_logInterval=1.0f;}
+        publishTouchTargets(api,frame);
     }
     void NpcCollision::step(Services& api,const ni::Frame& frame) {
         if(frame.world!=_world)return;
@@ -194,9 +258,10 @@ namespace scissors {
             const auto nativePresent=npc::SourceState::from(source).hasNativePresence();
             if(api.settings.nativeShapes)add(source,nativePresent?0:1,nativePresent?"N+":"N-");
             havok::BodySample copy{};
-            if(api.settings.copies&&limb.body.valid()&&api.read(limb.body.id(),copy)&&copy.identity.shape==limb.source.shape) {
+            if(api.settings.copies&&limb.body.valid()&&api.read(limb.body.id(),copy)&&copy.identity.shape==limb.shape) {
                 const bool active=limb.enabled&&!(copy.filter&0x4000)&&npc::SourceState::from(copy).hasNativePresence();
-                add(copy,active?2:3,active?"R+":"R-");
+                const bool hull=limb.shape!=limb.source.shape;
+                add(copy,active?2:3,hull?(active?"PA+":"PA-"):(active?"R+":"R-"));
             }
         }
     }

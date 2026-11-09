@@ -160,7 +160,7 @@ namespace scissors::active_ragdoll {
         std::uintptr_t _world{};
         float _discovery{},_logInterval{},_scanReport{},_trackingReport{},_probeReport{},_jointReport{};
         // Why discovery passed over actors since the last report (game thread).
-        struct ScanCounts {std::uint32_t seen{},notHuman{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
+        struct ScanCounts {std::uint32_t seen{},notHuman{},powerArmor{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
         // FarIdle: a special idle or seated actor beyond the near reach, passed
         // over quietly; the scan tries the next actor.
         enum class Acquired {Added,Refused,FarIdle};

@@ -236,6 +236,11 @@ namespace scissors {
                     _services.grab=nullptr;spdlog::warn("ROCK Grab 2.0 unavailable (status={}); held NPCs stay unaffected and throws stay with the engine",static_cast<unsigned>(status));
                     if(isVersionRefusal(status))reportRockMismatch("Grab");
                 }
+                // Latching onto power armor wearers only; their collision runs without it.
+                if(const auto status=_client.acquire(rock::api::touch::kSupportedPermissions,_services.touch);status!=Status::Ok){
+                    _services.touch=nullptr;spdlog::warn("ROCK Touch 2.0 unavailable (status={}); power armor wearers cannot be held",static_cast<unsigned>(status));
+                    if(isVersionRefusal(status))reportRockMismatch("Touch");
+                }
                 // Blood spatter only; wounds and every other feature run without it.
                 if(const auto status=_client.acquire(static_cast<std::uint32_t>(rock::api::collision::Permission::Read),_services.collision);status!=Status::Ok){
                     _services.collision=nullptr;spdlog::warn("ROCK Collision 2.0 unavailable (status={}); blood spatter disabled",static_cast<unsigned>(status));
@@ -253,7 +258,7 @@ namespace scissors {
                 thrown_hits::clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
-                _registered=false;_registrationFailureLogged=false;_grabEventsBound=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;
+                _registered=false;_registrationFailureLogged=false;_grabEventsBound=false;_frameCallback=0;_services.owner=0;_services.collision=nullptr;_services.grab=nullptr;_services.touch=nullptr;
             },true);
         }
     };

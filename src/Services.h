@@ -4,6 +4,7 @@
 #include <ROCK/Grab.h>
 #include <ROCK/Hands.h>
 #include <ROCK/NativeInteraction.h>
+#include <ROCK/Touch.h>
 #include <ROCK/TransformMath.h>
 #include "Configuration.h"
 #include "Havok.h"
@@ -22,6 +23,7 @@ namespace scissors {
         const rock::api::hands::Api* hands{}; // Tracked hand poses and weapon roles for unarmed strikes.
         const rock::api::collision::Api* collision{}; // World raycasts for blood spatter; optional.
         const rock::api::grab::Api* grab{}; // Which hand holds a live NPC, and letting go; optional.
+        const rock::api::touch::Api* touch{}; // Hands latch onto power armor wearers; optional.
         havok::Runtime havok;
         WorldDraw draw;
         Settings settings;

@@ -22,6 +22,7 @@
 What it provides:
 
 - **NPC collision** - hands and held weapons stop against NPCs within 240 game units of you, including animated limbs the game leaves without collision. SCISSORS adds a passive copy of such a limb's shape, and removes it when the limb's own collision returns.
+- **Power armor** - a living NPC in power armor collides with the whole suit, not the thin body inside: each part is shaped like the frame, or like the frame with its armor piece while that piece is worn (a head without a helmet stays a head). Their ragdoll is never made active. You can grab them anywhere: your hand holds onto the suit and goes along with it, but it is far too heavy to pull or push. Once dead, the suit falls as the game's own ragdoll and you can drag it like any corpse. ROCK's own grab of the empty frame's hand points is unchanged.
 - **Blood and wounds** - every hit on an NPC leaves a wound shaped by its cause (a cut along the swing, a puncture, a blunt split, a bullet wound, a burn) and throws blood that flies, falls and stains the surfaces it lands on. These go on top of the game's own blood. Machines and Gen 1-2 synths take none. While this is on, SCISSORS overrides the game's decal lifetime and count settings so wounds stay, and restores them when it is turned off.
 - **Corpses** - take worn equipment from a dead NPC with ROCK's far grab, and hold a corpse's dynamic bodies and detached parts.
 - **Grenades** - ROCK owns the fuse and the detonation. SCISSORS picks the hostile NPC that sets off a proximity device and applies a loose impact throwable's direct damage.
@@ -213,6 +214,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS.esp` | Plugin source, blood art and the built plugin |
 | `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
 | `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and SCISSORS' own collision bodies |
+| `src/PowerArmor.cpp`, `src/PowerArmorShells.h`, [tools/build_power_armor_shells.py](tools/build_power_armor_shells.py) | Power armor wearers: suit hulls (generated from the vanilla frame and T-60 meshes) and the hand latch |
 | `src/PhysicalMelee.cpp`, `src/NativeMeleeBridge.cpp` | Physical melee and its native hit hooks |
 | `src/BladePenetration.cpp`, `src/BladePolicy.h` | Blade profiles and penetration |
 | `src/ActiveRagdoll.cpp`, `src/RagdollImpacts.cpp`, `src/ShotStumbles.cpp` | Active ragdoll and shot reactions |

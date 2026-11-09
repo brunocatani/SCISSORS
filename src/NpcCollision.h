@@ -1,6 +1,7 @@
 #pragma once
 #include "Services.h"
 #include "NpcCollisionSource.h"
+#include "PowerArmor.h"
 #include "ShapeView.h"
 #include <RE/Bethesda/BSPointerHandle.h>
 #include <array>
@@ -11,12 +12,15 @@ namespace scissors {
             ni::BodyIdentity source{};
             havok::OwnedBody body;
             std::array<char,40> name{};
+            std::uintptr_t shape{};      // the body's shape: the source's, or a power armor hull
+            std::uint32_t generation{};  // advances with every body created, for its touch target
             bool enabled{},failed{},seen{};
         };
         struct Actor {
             RE::ActorHandle handle{};
             std::uint32_t form{};
             std::uintptr_t root{};
+            power_armor::Wearing wearing{};
             std::array<Limb,npc::kBodyCapacity> limbs{};
         };
         std::array<Actor,npc::kActorCapacity> _actors{};
@@ -24,9 +28,16 @@ namespace scissors {
         float _discovery{},_sourceAge{},_logInterval{};
         std::size_t _lastActive{},_lastPooled{};
         std::uint32_t _driveFailures{},_staleSuppressions{};
+        bool _touchPublished{},_touchFailureLogged{};
+        std::array<rock::api::touch::TouchGrabTarget,rock::api::touch::kMaxTargets> _touchTargets{};
         ShapeView _view;
+        power_armor::Shells _shells;
         void release(Services&,Actor&);
         void discover(Services&,const ni::Frame&);
+        // A power armor wearer's limb bodies as touch-grab anchors: the hand
+        // latches on and follows him, with no force on him.
+        void publishTouchTargets(Services&,const ni::Frame&);
+        void clearTouchTargets(Services&);
         // Why scanned collision objects did not become limbs; logged once per
         // first discovery of an actor so a broken read path is diagnosable.
         struct ScanTrace {

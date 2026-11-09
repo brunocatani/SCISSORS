@@ -2,6 +2,7 @@
 #include "HookSites.h"
 #include "Decals.h"
 #include "PoseMath.h"
+#include "PowerArmor.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -2370,6 +2371,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
             ++_scan.seen;
             if(!human(actor.get())){++_scan.notHuman;continue;}
+            // A walking tank: his limbs stay keyframed (SCISSORS' suit hulls),
+            // and an owner who steps into a suit is released as not selected.
+            if(power_armor::inArmor(api,actor.get())){++_scan.powerArmor;continue;}
             const auto form=actor->GetFormID();bool owned=false,blocked=false;
             for(const auto& slot:_owned)owned|=slot.form==form&&slot.handle==handles[i];
             for(const auto& entry:_cooldowns)blocked|=entry.form==form;
@@ -2527,8 +2531,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const havok::physics::WorldReadGuard guard{api.havok.module(),api.havok.world()};
                 motionEntries=havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()}.motionPropertiesCount(guard);
             }
-            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units motionEntries={}",
-                _scan.seen,_scan.notHuman,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f,motionEntries);
+            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} powerArmor={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units motionEntries={}",
+                _scan.seen,_scan.notHuman,_scan.powerArmor,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f,motionEntries);
             _scan={};_scanReport=5.0f;
         }
         _logInterval-=delta;
