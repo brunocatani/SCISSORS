@@ -21,6 +21,9 @@ namespace scissors {
             std::uint32_t form{};
             std::uintptr_t root{};
             power_armor::Wearing wearing{};
+            // A machine, a large creature or a power armor wearer: his
+            // bodies are latch anchors (publishTouchTargets).
+            bool heavy{};
             std::array<Limb,npc::kBodyCapacity> limbs{};
         };
         std::array<Actor,npc::kActorCapacity> _actors{};
@@ -46,8 +49,8 @@ namespace scissors {
         power_armor::Shells _shells;
         void release(Services&,Actor&);
         void discover(Services&,const ni::Frame&);
-        // A power armor wearer's limb bodies as touch-grab anchors: the hand
-        // latches on and follows him, with no force on him.
+        // A heavy actor's limb bodies as touch-grab anchors: the hand latches
+        // on and follows him, with no force on him.
         void publishTouchTargets(Services&,const ni::Frame&);
         void clearTouchTargets(Services&);
         // Why scanned collision objects did not become limbs; logged once per

@@ -7,8 +7,11 @@
 
 namespace RE { class Actor; }
 
-// Active ragdoll for human NPCs (PLANCK's method on FO4VR's Havok Behavior
-// driver). SCISSORS adds the actor's own ragdoll to the world through the graph
+// Active ragdoll for every NPC actor_kinds sorts as Ragdoll: humans and children, ghouls,
+// super mutants, synths and small or medium creatures (PLANCK's method on
+// FO4VR's Havok Behavior driver). Features that need human bones (leg IK,
+// death falls, arm static pass, joint rooms) find them by name and leave any
+// other skeleton to its native ragdoll setup. SCISSORS adds the actor's own ragdoll to the world through the graph
 // manager and, in hkbRagdollDriver::driveToPose, turns on the keyframe
 // hierarchy (track 13) and powered (track 15) controls so the native driver
 // pulls dynamic limbs toward the animation; native postPhysics maps the
@@ -160,7 +163,7 @@ namespace scissors::active_ragdoll {
         std::uintptr_t _world{};
         float _discovery{},_logInterval{},_scanReport{},_trackingReport{},_probeReport{},_jointReport{};
         // Why discovery passed over actors since the last report (game thread).
-        struct ScanCounts {std::uint32_t seen{},notHuman{},powerArmor{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
+        struct ScanCounts {std::uint32_t seen{},heavy{},unknown{},knocked{},blocked{},outOfReach{},farIdle{};float nearest{-1};std::uint32_t nearestForm{};} _scan{};
         // FarIdle: a special idle or seated actor beyond the near reach, passed
         // over quietly; the scan tries the next actor.
         enum class Acquired {Added,Refused,FarIdle};

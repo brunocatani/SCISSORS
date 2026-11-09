@@ -1,4 +1,5 @@
 #include "NpcCollision.h"
+#include "ActorKinds.h"
 #include "Decals.h"
 #include "PhysicsMath.h"
 #include "Profile.h"
@@ -29,7 +30,7 @@ namespace scissors {
     }
     void NpcCollision::release(Services& api,Actor& actor) {
         for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
-        actor.handle={};actor.form=0;actor.root=0;actor.wearing={};
+        actor.handle={};actor.form=0;actor.root=0;actor.wearing={};actor.heavy=false;
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
@@ -52,7 +53,7 @@ namespace scissors {
         std::uint32_t count=0;
         if(sample.worldGeneration&&sample.skeletonGeneration&&sample.providerGeneration)
             for(const auto& actor:_actors) {
-                if(!actor.form||!actor.wearing.inArmor)continue;
+                if(!actor.form||!actor.heavy)continue;
                 for(std::size_t index=0;index<actor.limbs.size()&&count<_touchTargets.size();++index) {
                     // Only a body that collides and follows him: a latched hand
                     // is let go when his body leaves the list.
@@ -89,7 +90,7 @@ namespace scissors {
         if(!count){clearTouchTargets(api);return;}
         const auto status=api.touch->setTouchGrabTargetsForScope(api.owner,kTouchScope,_touchTargets.data(),count);
         if(status==Status::Ok){_touchPublished=true;_touchFailureLogged=false;return;}
-        if(!_touchFailureLogged){_touchFailureLogged=true;spdlog::warn("Power armor touch targets refused: status={} targets={}",static_cast<unsigned>(status),count);}
+        if(!_touchFailureLogged){_touchFailureLogged=true;spdlog::warn("Heavy actor touch targets refused: status={} targets={}",static_cast<unsigned>(status),count);}
     }
     void NpcCollision::scan(Services& api,Actor& actor,RE::NiAVObject* root,ScanTrace* trace) {
         const profile::Scope scope{profile::Section::NpcScan};
@@ -165,10 +166,12 @@ namespace scissors {
                 spdlog::info("NPC power armor changed: actor={:08X} inArmor={} pieces={:02X}",slot->form,wearing.inArmor,wearing.pieces);
             }
             slot->wearing=wearing;
+            const auto kind=wearing.inArmor?actor_kinds::Kind::Heavy:actor_kinds::ofRace(actor.get());
+            slot->heavy=kind==actor_kinds::Kind::Heavy;
             if(first) {
                 std::size_t limbs=0;for(const auto& limb:slot->limbs)limbs+=npc::valid(limb.source);
-                spdlog::info("NPC source discovery: actor={:08X} limbs={} powerArmor={} pieces={:02X} collisions={} resolveFailed={} ({}/{}) readFailed={} ({}/{}) notLimb={} (filter={:08X} flags={:08X})",
-                    slot->form,limbs,wearing.inArmor,wearing.pieces,trace.collisions,trace.resolveFailed,havok::toString(trace.firstResolve.stage),trace.firstResolve.status,
+                spdlog::info("NPC source discovery: actor={:08X} kind={} limbs={} powerArmor={} pieces={:02X} collisions={} resolveFailed={} ({}/{}) readFailed={} ({}/{}) notLimb={} (filter={:08X} flags={:08X})",
+                    slot->form,actor_kinds::name(kind),limbs,wearing.inArmor,wearing.pieces,trace.collisions,trace.resolveFailed,havok::toString(trace.firstResolve.stage),trace.firstResolve.status,
                     trace.readFailed,havok::toString(trace.firstRead.stage),trace.firstRead.status,trace.notLimb,trace.firstFilter,trace.firstFlags);
             }
         }

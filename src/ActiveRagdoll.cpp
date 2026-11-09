@@ -2,7 +2,7 @@
 #include "HookSites.h"
 #include "Decals.h"
 #include "PoseMath.h"
-#include "PowerArmor.h"
+#include "ActorKinds.h"
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -175,7 +175,6 @@ namespace scissors::active_ragdoll {
         // 0x140E13A10; Kill and RagdollStartHandler test the same 0x180000).
         constexpr std::uintptr_t kSitSleepFlags=0x134;
         constexpr std::uint32_t kSitSleepMask=0x180000;
-        constexpr std::uint32_t kHumanRace=0x00013746; // Fallout4.esm HumanRace; children excluded.
         // PLANCK's activeRagdollStartDistance / EndDistance (50 and 60 Havok
         // units, ~50 m), measured here from the HMD; the kActorCapacity
         // nearest take it.
@@ -1715,7 +1714,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             return turned;
         }
-        bool human(RE::Actor* actor) {const auto* race=actor->GetVisualsRace();return race&&race->GetFormID()==kHumanRace;}
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b) {const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
         // A call to `target`, or one another plugin redirected (its detour then
         // stands where the native call was; hooks call through it).
@@ -2444,10 +2442,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             auto actor=handles[i].get();
             if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
             ++_scan.seen;
-            if(!human(actor.get())){++_scan.notHuman;continue;}
-            // A walking tank: his limbs stay keyframed (SCISSORS' suit hulls),
-            // and an owner who steps into a suit is released as not selected.
-            if(power_armor::inArmor(api,actor.get())){++_scan.powerArmor;continue;}
+            // Machines, large creatures and power armor wearers are heavy: their
+            // limbs stay keyframed SCISSORS bodies (NpcCollision), and an owner
+            // who steps into a suit is released as not selected.
+            const auto kind=actor_kinds::classify(api,actor.get());
+            if(kind==actor_kinds::Kind::Heavy){++_scan.heavy;continue;}
+            if(kind!=actor_kinds::Kind::Ragdoll){++_scan.unknown;continue;}
             const auto form=actor->GetFormID();bool owned=false,blocked=false;
             for(const auto& slot:_owned)owned|=slot.form==form&&slot.handle==handles[i];
             for(const auto& entry:_cooldowns)blocked|=entry.form==form;
@@ -2605,8 +2605,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const havok::physics::WorldReadGuard guard{api.havok.module(),api.havok.world()};
                 motionEntries=havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()}.motionPropertiesCount(guard);
             }
-            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} notHuman={} powerArmor={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units motionEntries={}",
-                _scan.seen,_scan.notHuman,_scan.powerArmor,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f,motionEntries);
+            if(_scan.seen)spdlog::info("Active ragdoll scan: seen={} heavy={} unknown={} knocked={} blocked={} outOfReach={} farIdle={} nearest={:08X} at {:.0f} units motionEntries={}",
+                _scan.seen,_scan.heavy,_scan.unknown,_scan.knocked,_scan.blocked,_scan.outOfReach,_scan.farIdle,_scan.nearestForm,_scan.nearest>=0?std::sqrt(_scan.nearest):-1.0f,motionEntries);
             _scan={};_scanReport=5.0f;
         }
         _logInterval-=delta;
