@@ -16,7 +16,7 @@ namespace scissors {
     namespace {
         // SCISSORS' NPC shapes (33, and passive obstacles for its supplements)
         // and ragdoll limbs (8: active ragdolls and native knockdowns, which
-        // ROCK reports only while bActiveRagdoll asks for them).
+        // ROCK reports only while ActiveRagdoll asks for them).
         // 32: a corpse's limbs. A dead actor takes strikes like a live one, for his wounds and severing.
         bool strikable(std::uint32_t layer){return layer==33||layer==8||layer==32||layer==ni::kPassiveObstacleLayer;}
         std::uint64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}

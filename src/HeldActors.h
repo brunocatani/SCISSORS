@@ -24,7 +24,7 @@ namespace scissors::held_actors {
      * - knockdown: letting go with a fast hand, or dragging his foot far
      *   from under him, knocks him down through the native push;
      * - Action Points: holding drains the player's AP and lets go at zero
-     *   (bHeldNpcCostsActionPoints).
+     *   (HeldNpcCostsActionPoints).
      * Runs in ROCK's NativeInteraction update (game thread).
      */
     class Runtime {

@@ -317,7 +317,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::bleed_outs::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.
         (void)scissors::passive_npcs::install();
-        // Optional: a failed preflight leaves bActiveRagdoll without effect.
+        // Optional: a failed preflight leaves ActiveRagdoll without effect.
         (void)scissors::active_ragdoll::install();
         // Optional: a failed preflight leaves held NPCs off.
         (void)scissors::movement::install();

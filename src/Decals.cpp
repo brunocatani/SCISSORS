@@ -233,7 +233,7 @@ namespace scissors::decals {
         // triangles: the mark shows full of angular holes, even on a still
         // face (bench, 30 Oct 2026). The copy therefore stands off the skin
         // along each vertex normal (the record's UBYTE4 normal, bind space) by
-        // the developer INI's fFaceWoundLift, the same everywhere: a smaller
+        // the developer INI's FaceWoundLift, the same everywhere: a smaller
         // lift where the skin turns away brings the holes back there.
         // Which face triangles a wound covers. The decal builder (14071F0D0,
         // 140721790, 140721230) keeps every whole triangle that faces the

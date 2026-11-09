@@ -125,7 +125,7 @@ namespace scissors::held_actors {
             offset.y-held.rest.y+(held.wantedVelocity.y-velocity.y)*kSteerLookAheadSeconds,0.0f};
         const float distance=length(error);
         const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
-        // bHeldNpcFacesPlayer: he keeps facing whoever holds him and steps whichever
+        // HeldNpcFacesPlayer: he keeps facing whoever holds him and steps whichever
         // way the hand takes him. Otherwise he turns toward where he walks.
         const float face=std::atan2(player.x-root.x,player.y-root.y);
         if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):actor->data.angle.z,speed,facesPlayer?&face:nullptr)) {

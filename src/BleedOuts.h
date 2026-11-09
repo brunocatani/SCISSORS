@@ -15,7 +15,7 @@ namespace RE { class Actor; }
 //
 // Thread model: severed may be called from any thread (a locked list). update
 // runs on the frame callback's thread, where SCISSORS' native hits run, outside
-// any physics lock. Bleeds pause while the wound test mode (bDebugInvincibleNpcs)
+// any physics lock. Bleeds pause while the wound test mode (DebugInvincibleNpcs)
 // promises that NPCs take no damage, and end with disconnect.
 namespace scissors::bleed_outs {
     // Load time: checks the engine's damage function.

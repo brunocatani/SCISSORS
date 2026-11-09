@@ -58,7 +58,7 @@ namespace scissors::passive_npcs {
         if(!prefix(base,kToggleCombatAi,std::array<std::uint8_t,11>{0x48,0x83,0xec,0x28,0x80,0x3d,0x6d,0x32,0x27,0x03,0x00})||
            !prefix(base,kToggleDetection,std::array<std::uint8_t,15>{0x48,0x83,0xec,0x38,0x48,0x8b,0x0d,0x8d,0x7f,0x42,0x05,0x80,0x79,0x30,0x00})||
            !prefix(base,kStopCombatAlarm,std::array<std::uint8_t,12>{0x48,0x83,0xec,0x38,0x49,0x8b,0xc0,0x4d,0x85,0xc0,0x74,0x61})) {
-            spdlog::error("Passive NPCs preflight failed; bDebugPassiveNpcs unavailable");return false;
+            spdlog::error("Passive NPCs preflight failed; DebugPassiveNpcs unavailable");return false;
         }
         toggleCombatAi=reinterpret_cast<Execute>(base+kToggleCombatAi);toggleDetection=reinterpret_cast<Execute>(base+kToggleDetection);
         stopCombatAlarm=reinterpret_cast<Execute>(base+kStopCombatAlarm);combatAiOn=reinterpret_cast<const std::uint8_t*>(base+kCombatAiOn);

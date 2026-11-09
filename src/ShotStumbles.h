@@ -7,7 +7,7 @@
 
 namespace RE { class Actor; class NiAVObject; }
 
-// Balance of active ragdolls hit by shots (bActiveRagdollShotStumbles).
+// Balance of active ragdolls hit by shots (ActiveRagdollShotStumbles).
 // Each shot pushes the NPC's body along the shot: a velocity from the hit's
 // damage, the share of the struck limb that reaches his balance (body and
 // legs most, arms least) and the mass of his ragdoll. The body travels on

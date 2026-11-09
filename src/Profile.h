@@ -4,7 +4,7 @@
 #include <atomic>
 #include <cstdint>
 
-// Developer profiler (bDebugProfile): wall time of every SCISSORS entry point,
+// Developer profiler (DebugProfile): wall time of every SCISSORS entry point,
 // summed per second and logged by the frame callback. Sections run on any
 // thread (ROCK callbacks, graph and physics jobs), so the totals are atomics.
 // Off, each Scope costs one relaxed load.

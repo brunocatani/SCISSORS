@@ -4,7 +4,7 @@
 /*
  * Developer telemetry for the external FO4VR test bench (devbench `rps` tools).
  *
- * While the developer setting bDebugTestbenchTelemetry is on, SCISSORS publishes
+ * While the developer setting DebugTestbenchTelemetry is on, SCISSORS publishes
  * its melee events into the shared-memory ring `Local\RPS_Telemetry_SCISSORS`:
  * every NPC contact of a weapon slot or free hand with its admission outcome,
  * every strike with the damage the native hit built, and blade penetration

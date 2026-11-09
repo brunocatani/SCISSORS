@@ -1014,7 +1014,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(done.bones[i]<bones&&std::memcmp(at,done.written[i].data(),kPoseBoneBytes)==0)std::memcpy(at,done.original[i].data(),kPoseBoneBytes);
             }
         }
-        // Foot placement (bActiveRagdollFootIk). Only the graph's no-ragdoll update
+        // Foot placement (ActiveRagdollFootIk). Only the graph's no-ragdoll update
         // (1416A5360, both sites of 1416B0060) runs the engine's foot IK; the update of
         // a graph with a world and an owned ragdoll (1416A40B0) never does, so an owner's
         // feet would aim at the animation's flat ground. So it runs here, on the pose the
@@ -2175,7 +2175,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const bool manager=nativeSites&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
             callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor)&&callTargets(base,kResetDrivers+kFunctorCall,kResetDriversFunctor);
         if(!site||!movement||!route||!manager) {
-            spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); bActiveRagdoll unavailable",
+            spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); ActiveRagdoll unavailable",
                 site,movement,route,manager);return false;
         }
         // Optional: impacts loosen bones only through the verified skeleton getter.

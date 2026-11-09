@@ -1,0 +1,17 @@
+## SCISSORS_example.toml - every player option with its default and help
+## Reference only: SCISSORS never reads this file. The first time SCISSORS starts it writes this same text as
+## SCISSORS.toml in Documents\My Games\Fallout4VR\Mods_Config\SCISSORS.
+
+## === 01. NPC Interactions ===
+[NpcInteractions]
+## Dynamic hands and equipped weapons collide with NPCs, including supplemental animated limbs. Native NPC physics remains authoritative; no NPC surface grabs or bracing.
+NpcDynamicCollisions = true
+
+## Allows supported swords and knives to enter native NPC bodies tip-first. Requires NpcDynamicCollisions. Stops 3 cm ahead of the grip; disabling releases an embedded blade.
+BladePenetrationEnabled = true
+
+## Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood. Applies live.
+BloodEffects = true
+
+## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
+HeldNpcCostsActionPoints = false

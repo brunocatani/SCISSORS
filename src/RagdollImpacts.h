@@ -8,13 +8,13 @@
 
 namespace RE { class Actor; class HitData; }
 
-// Hits on active ragdolls (bActiveRagdoll with bActiveRagdollShotImpacts).
+// Hits on active ragdolls (ActiveRagdoll with ActiveRagdollShotImpacts).
 // A hit, shot or blow, on a human NPC whose ragdoll SCISSORS drives pushes the
 // ragdoll body it struck: an impulse at the hit, along its travel, sized by
 // the hit's damage, with a smaller shove on the bodies around it. The drive
 // loosens that bone and its neighbours and softens the rest of the body, all
 // of which then recover (active_ragdoll::loosen), so he flinches as one body
-// before the animation takes it back. With bActiveRagdollShotStumbles each hit
+// before the animation takes it back. With ActiveRagdollShotStumbles each hit
 // also pushes his balance (stumbles::Runtime): he steps along it. A hit that
 // kills him starts his fall (death_falls::Runtime).
 //

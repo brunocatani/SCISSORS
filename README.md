@@ -29,7 +29,7 @@ What it provides:
 - **Blade penetration** - a supported blade enters an NPC tip-first, slides along its own axis against friction, deals one deep hit and one skewer hit if the tip leaves the far side, and comes out when withdrawn. It stops 3 cm ahead of your grip.
 - **Physical melee** (experimental) - only a moving weapon or free hand that touches an NPC damages them, scaled by how fast it closes in. Supported blades cut or stab with the blade, other weapons strike with their whole body, guns only bash when the hit is hard, and a hand holding no weapon punches only when driven as hard as a bash. Nothing strikes while the game has your fighting controls turned off (scenes, pre-war Sanctuary). A stroke is judged as contact begins, so touching, resting or pushing afterwards never strikes. A fast edge slash can sever a limb or the head through the game's own dismemberment; the torso never severs. An NPC who loses an arm or a leg bleeds to death within seconds (a leg faster than an arm) and dies screaming. This replaces your native swing hits. Automatic melee, thrown weapons and NPC attacks stay native.
 - **Active ragdoll** (experimental) - the limbs of human NPCs near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. A hit pushes the limb it struck, the whole body flinches, and the NPC can stumble back a few steps, never fall. Where it landed shapes the pose: a torso hit bends them over and a free hand may go to the wound, a hit leg sinks them, a struck arm hangs. A dying NPC fights the fall for about a second as their knees give way, and may twitch once down. Knockdown and get-up ragdolls stay the game's, and the death ragdoll is the game's own, nudged by impulses.
-- **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds; followers do not mind. Pulling a held foot too far, or letting go with a fast hand, knocks them down, and a nearly dead NPC collapses when grabbed. Holding is free unless you turn on `bHeldNpcCostsActionPoints`, which drains Action Points, more while they are hostile and less when they are hurt, and lets go at zero.
+- **Held NPCs** (needs active ragdoll) - grab a living NPC's limb at close range. A calm NPC walks to keep that limb where it was relative to their body, complains, and turns hostile after about seven seconds; followers do not mind. Pulling a held foot too far, or letting go with a fast hand, knocks them down, and a nearly dead NPC collapses when grabbed. Holding is free unless you turn on `HeldNpcCostsActionPoints`, which drains Action Points, more while they are hostile and less when they are hurt, and lets go at zero.
 
 ## Install
 
@@ -57,7 +57,8 @@ Textures/SCISSORS/
 
 - **The original SCISSORS mod** is a different, retired mod that this one replaces under the same name and DLL; remove it before installing.
 - **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API SCISSORS was built for) stops the game: at the main menu an error box says ROCK and SCISSORS do not match, and the game closes when the box is closed. Install matching versions.
-- **Upgrading from ROCK 0.92:** ROCK no longer reads `npcDynamicCollisions` or `bBladePenetrationEnabled`, and SCISSORS never reads `ROCK.ini`. Set them in `SCISSORS.ini`.
+- **Upgrading from ROCK 0.92:** ROCK no longer reads `NpcDynamicCollisions` or `BladePenetrationEnabled`, and SCISSORS never reads ROCK's settings. Set them in `SCISSORS.toml`.
+- **Upgrading from a SCISSORS that used INI files:** the first start reads `SCISSORS.ini` and `SCISSORS_Developer.ini`, carries every option you changed into the TOML files, and deletes the INIs once the TOML files are written and read back. Nothing to do by hand.
 - **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With `SCISSORS_BrutalDeath.esp` (in [data/patches/BrutalDeath](data/patches/BrutalDeath/); install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
@@ -66,57 +67,57 @@ Textures/SCISSORS/
 SCISSORS reads two files under your Windows Documents folder:
 
 ```text
-My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS.ini
-My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS_Developer.ini
+My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS.toml
+My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS_Developer.toml
 ```
 
-SCISSORS creates `SCISSORS.ini` from its compiled defaults only when it is missing. The developer file is optional and holds only overrides. Both reload while the game runs, and changes apply on the next frame. Section labels are decorative: each key belongs to one file.
+SCISSORS creates `SCISSORS.toml` from its compiled defaults when it is missing, and at every start adds options a new version brings, with their defaults. Each option has its help above it as `##` lines, which SCISSORS rewrites; your own notes on single-`#` lines above an option stay with it. An option SCISSORS no longer reads moves to a commented block at the end of the file. The developer file is optional, holds only options changed from their defaults, and is removed when none remain. Both reload while the game runs, and changes apply on the next frame. A value of the wrong type is logged with its line, and that option keeps its last value.
 
-RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS, which rewrites only the changed key and removes a developer override set back to its default.
+RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS, which writes the changed option and removes a developer override set back to its default.
 
-`SCISSORS.ini`:
-
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `npcDynamicCollisions` | `true` | NPC collision. Blade penetration and physical melee need it. |
-| `bBladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
-| `bBloodEffects` | `true` | Blood and wounds. |
-| `bHeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
-
-`SCISSORS_Developer.ini`:
+`SCISSORS.toml`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `bPhysicalMelee` | `true` | Physical melee. |
-| `bActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
-| `bActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
-| `bActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
-| `bActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
-| `bActiveRagdollArmsPassStatics` | `true` | With active ragdoll, a living NPC's arms pass through walls, furniture and other fixed objects so they never catch on them. They still hit you, your hands and weapons, other actors and loose or moving objects. |
-| `bActiveRagdollFootIk` | `true` | With active ragdoll, the game's foot placement shapes the pose the ragdoll aims at, so feet follow stairs and slopes. |
-| `bCaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
-| `bHeldNpcFacesPlayer` | `false` | A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. |
-| `fRagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
-| `fRagdollStumbleForce` | `1.0` | How hard a hit pushes an NPC off balance (0 to 3). |
-| `fRagdollFlinch` | `1.0` | How far the rest of the body gives way when one limb is hit (0 to 3). |
-| `fRagdollHunch` | `1.0` | How far a hit bends an NPC over, and how far a hit leg sinks them (0 to 3). |
-| `fRagdollClutchChance` | `0.7` | The chance that a hit NPC's free hand goes to the wound (0 to 1). |
-| `fRagdollDeathSupport` | `1.0` | How long and how hard a dying NPC's legs hold them up (0 to 1.5). |
-| `fRagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
-| `fRagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
-| `fRagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
-| `bDebugShowColliders` | `false` | Master switch for SCISSORS' diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
-| `bDebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
-| `bDebugDrawNpcSupplementColliders` | `false` | SCISSORS' copies: magenta enabled, grey disabled. |
-| `bDebugDrawNpcColliderLabels` | `false` | NPC, bone and body labels with dimensions in game units. |
-| `bDebugInvincibleNpcs` | `false` | Testing wounds: hits deal no damage and never stagger or push. |
-| `bDebugPassiveNpcs` | `false` | No NPC notices you or fights. Sets the game's AI detection and combat AI off. |
-| `bDebugProfile` | `false` | Logs each system's time per frame, once per second. |
-| `bDebugTestbenchTelemetry` | `false` | Publishes melee contacts, strikes and blade entries to a shared-memory ring for recordings. |
-| `fFaceWoundLift` | `0.1` | How far a face wound stands off the skin, in game units (0 to 4). |
-| `fFaceWoundSeam` | `8.0` | How close to the neck seam, in game units (0 to 20), a body wound must be to run onto the head. |
+| `NpcDynamicCollisions` | `true` | NPC collision. Blade penetration and physical melee need it. |
+| `BladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
+| `BloodEffects` | `true` | Blood and wounds. |
+| `HeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
 
-[SCISSORS_example.ini](data/config/SCISSORS_example.ini) and [SCISSORS_Developer_example.ini](data/config/SCISSORS_Developer_example.ini) document every option. They are references only, never files to install.
+`SCISSORS_Developer.toml`:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `PhysicalMelee` | `true` | Physical melee. |
+| `ActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
+| `ActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
+| `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
+| `ActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
+| `ActiveRagdollArmsPassStatics` | `true` | With active ragdoll, a living NPC's arms pass through walls, furniture and other fixed objects so they never catch on them. They still hit you, your hands and weapons, other actors and loose or moving objects. |
+| `ActiveRagdollFootIk` | `true` | With active ragdoll, the game's foot placement shapes the pose the ragdoll aims at, so feet follow stairs and slopes. |
+| `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
+| `HeldNpcFacesPlayer` | `false` | A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. |
+| `RagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
+| `RagdollStumbleForce` | `1.0` | How hard a hit pushes an NPC off balance (0 to 3). |
+| `RagdollFlinch` | `1.0` | How far the rest of the body gives way when one limb is hit (0 to 3). |
+| `RagdollHunch` | `1.0` | How far a hit bends an NPC over, and how far a hit leg sinks them (0 to 3). |
+| `RagdollClutchChance` | `0.7` | The chance that a hit NPC's free hand goes to the wound (0 to 1). |
+| `RagdollDeathSupport` | `1.0` | How long and how hard a dying NPC's legs hold them up (0 to 1.5). |
+| `RagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
+| `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
+| `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
+| `DebugShowColliders` | `false` | Master switch for SCISSORS' diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
+| `DebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
+| `DebugDrawNpcSupplementColliders` | `false` | SCISSORS' copies: magenta enabled, grey disabled. |
+| `DebugDrawNpcColliderLabels` | `false` | NPC, bone and body labels with dimensions in game units. |
+| `DebugInvincibleNpcs` | `false` | Testing wounds: hits deal no damage and never stagger or push. |
+| `DebugPassiveNpcs` | `false` | No NPC notices you or fights. Sets the game's AI detection and combat AI off. |
+| `DebugProfile` | `false` | Logs each system's time per frame, once per second. |
+| `DebugTestbenchTelemetry` | `false` | Publishes melee contacts, strikes and blade entries to a shared-memory ring for recordings. |
+| `FaceWoundLift` | `0.1` | How far a face wound stands off the skin, in game units (0 to 4). |
+| `FaceWoundSeam` | `8.0` | How close to the neck seam, in game units (0 to 20), a body wound must be to run onto the head. |
+
+[SCISSORS_example.toml](data/config/SCISSORS_example.toml) and [SCISSORS_Developer_example.toml](data/config/SCISSORS_Developer_example.toml) document every option with its table. They are references only, never files to install.
 
 The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS.log`. When reporting a problem, include the weapon, the kind of NPC, the action that failed and the log from that game session.
 
@@ -137,8 +138,8 @@ if (auto* module = GetModuleHandleW(L"SCISSORS.dll")) {
 
 - The query returns null for anything but a matching major 2 request; major 1 is refused. If SCISSORS is not loaded or returns null, skip its settings.
 - `snapshot` runs on any thread and does no file I/O. `setValue` writes the file synchronously, so never call it from a physics or render callback.
-- `kSettings` lists every setting with its group, INI key, default and description. Read it rather than copying the list.
-- Change settings through this interface. Never write SCISSORS' INIs yourself.
+- `kSettings` lists every setting with its group, key, default and description. Read it rather than copying the list.
+- Change settings through this interface. Never write SCISSORS' settings files yourself.
 
 The [Configuration page](docs/api/Configuration.md) has the full reference.
 
@@ -187,7 +188,7 @@ cmake --build build-fast --config Release --target build_tests
 ctest --test-dir build-fast -C Release --output-on-failure
 ```
 
-They cover settings and INI handling, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
+They cover the settings files, the INI migration and the example files, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
 
 ### Release package
 
@@ -210,7 +211,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | --- | --- |
 | [include/SCISSORS](include/SCISSORS/) | Public Configuration header |
 | [docs/api](docs/api/) | Configuration interface page |
-| [data/config](data/config/) | Example INIs, references only |
+| [data/config](data/config/) | Example settings files, references only (regenerate with `ScissorsConfigurationTests --write-examples data/config`) |
 | [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS.esp` | Plugin source, blood art and the built plugin |
 | `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
 | `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and SCISSORS' own collision bodies |
@@ -222,7 +223,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | `src/Blood.cpp`, `src/Decals.cpp`, `src/ActorHits.cpp` | Wounds, blood and the hit hook |
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
 | `src/DeathVoices.cpp`, [data/patches/BrutalDeath](data/patches/BrutalDeath/), [tools/build_brutal_death_patch.py](tools/build_brutal_death_patch.py) | Death lines chosen by the killing blow, and the Brutal Death patch with its builder |
-| `src/Configuration.cpp` | INI ownership and the Configuration interface |
+| `src/Configuration.cpp` | The settings files (RPS Framework's `RPS::Settings`), their table layout and old INI keys, and the Configuration interface |
 | [tests](tests/) | Tests |
 | [cmake](cmake/) | Release packaging |
 

@@ -6,7 +6,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
-#include <fstream>
+#include <format>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -14,6 +14,7 @@
 
 namespace scissors {
     namespace {
+        namespace settings=RPS::Settings;
         struct Handle {
             HANDLE value{};
             ~Handle() { if(value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
@@ -21,118 +22,133 @@ namespace scissors {
             Handle& operator=(const Handle&) = delete;
             explicit Handle(HANDLE handle) : value(handle) {}
         };
-        std::string_view trim(std::string_view text) {
-            const auto first=text.find_first_not_of(" \t\r\n");
-            return first==text.npos ? text.substr(text.size()) : text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
-        }
-        bool equal(std::string_view a,std::string_view b) {
-            return a.size()==b.size() && _strnicmp(a.data(),b.data(),a.size())==0;
-        }
-        struct Entry { std::string_view key,value; std::size_t valueOffset{},valueLength{}; };
-        std::optional<Entry> entry(std::string_view line) {
-            const auto clean=trim(line);
-            if(clean.empty() || clean.front()==';' || clean.front()=='#' || clean.front()=='[')return {};
-            const auto separator=line.find('=');
-            if(separator==line.npos)return {};
-            auto value=line.substr(separator+1);
-            value=trim(value.substr(0,value.find_first_of(";#")));
-            return Entry{trim(line.substr(0,separator)),value,static_cast<std::size_t>(value.data()-line.data()),value.size()};
-        }
-        std::optional<bool> boolean(std::string_view value) {
-            for(const auto token:{"true","1","yes","on"})if(equal(value,token))return true;
-            for(const auto token:{"false","0","no","off"})if(equal(value,token))return false;
-            return {};
-        }
-        struct Document {
-            bool exists{};
-            std::string text;
+
+        // Where each catalog entry lives in the TOML files, in file order, and
+        // the INI key earlier versions wrote. previousDefault is the default an
+        // INI written before the owner's chosen defaults holds.
+        struct Placement {
+            bool number;
+            std::uint32_t id;
+            const char* table;
+            const char* category;
+            const char* oldKey;
+            const char* previousDefault=nullptr;
         };
-        Document read(const std::filesystem::path& path) {
-            if(!std::filesystem::exists(path))return {};
-            if(std::filesystem::file_size(path)>1024*1024)throw std::runtime_error("Configuration file exceeds 1 MiB");
-            std::ifstream input(path,std::ios::binary);
-            if(!input)throw std::runtime_error("Cannot read configuration file");
-            std::string text{std::istreambuf_iterator<char>(input),{}};
-            if(input.bad())throw std::runtime_error("Configuration read failed");
-            return {true,std::move(text)};
+        using S=config::Setting;using N=config::Number;
+        constexpr auto setting(S id,const char* table,const char* category,const char* oldKey,const char* previous=nullptr) {
+            return Placement{false,static_cast<std::uint32_t>(id),table,category,oldKey,previous};
         }
-        template<class F> void lines(std::string_view text,F&& visit) {
-            std::size_t offset=text.starts_with("\xef\xbb\xbf")?3:0;
-            while(offset<text.size()) {
-                auto end=text.find('\n',offset);if(end==text.npos)end=text.size();else ++end;
-                visit(offset,text.substr(offset,end-offset));offset=end;
-            }
+        constexpr auto number(N id,const char* table,const char* category,const char* oldKey) {
+            return Placement{true,static_cast<std::uint32_t>(id),table,category,oldKey};
         }
-        std::uint32_t parse(const Document& document,config::Group group) {
-            std::uint32_t bits{};
-            for(const auto& setting:config::kSettings)if(setting.group==group&&setting.defaultValue)bits|=config::bit(setting.id);
-            lines(document.text,[&](std::size_t,std::string_view line) {
-                const auto item=entry(line);if(!item)return;
-                for(const auto& setting:config::kSettings) {
-                    if(setting.group!=group||!equal(item->key,setting.key))continue;
-                    const auto value=boolean(item->value);
-                    if(!value)throw std::runtime_error(std::string("Invalid boolean: ")+setting.key);
-                    bits= *value ? bits|config::bit(setting.id) : bits&~config::bit(setting.id);
+        constexpr const char* kNpc="01. NPC Interactions";
+        constexpr const char* kVisualization="01. Visualization";
+        constexpr const char* kMelee="02. Physical Melee";
+        constexpr const char* kRagdoll="03. Active Ragdoll";
+        constexpr const char* kReactions="04. Ragdoll Reactions";
+        constexpr const char* kWounds="05. Wounds";
+        constexpr const char* kBullets="06. Bullets";
+        constexpr const char* kTesting="07. Testing";
+        constexpr std::array kPlacements{
+            setting(S::Collision,"NpcInteractions",kNpc,"npcDynamicCollisions"),
+            setting(S::Penetration,"NpcInteractions",kNpc,"bBladePenetrationEnabled","false"),
+            setting(S::Blood,"NpcInteractions",kNpc,"bBloodEffects"),
+            setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc,"bHeldNpcCostsActionPoints","true"),
+            setting(S::Visualizer,"Visualization",kVisualization,"bDebugShowColliders"),
+            setting(S::NativeShapes,"Visualization",kVisualization,"bDebugDrawNpcNativeColliders"),
+            setting(S::Supplements,"Visualization",kVisualization,"bDebugDrawNpcSupplementColliders"),
+            setting(S::Labels,"Visualization",kVisualization,"bDebugDrawNpcColliderLabels"),
+            setting(S::PhysicalMelee,"PhysicalMelee",kMelee,"bPhysicalMelee","false"),
+            setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll,"bActiveRagdoll","false"),
+            setting(S::ArmsPassStatics,"ActiveRagdoll",kRagdoll,"bActiveRagdollArmsPassStatics"),
+            setting(S::FootIk,"ActiveRagdoll",kRagdoll,"bActiveRagdollFootIk"),
+            setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotImpacts"),
+            setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotStumbles"),
+            setting(S::DeathFalls,"ActiveRagdoll",kRagdoll,"bActiveRagdollDeathFalls"),
+            setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll,"bHeldNpcFacesPlayer"),
+            number(N::ReactionStrength,"RagdollReactions",kReactions,"fRagdollReactionStrength"),
+            number(N::StumbleForce,"RagdollReactions",kReactions,"fRagdollStumbleForce"),
+            number(N::Flinch,"RagdollReactions",kReactions,"fRagdollFlinch"),
+            number(N::Hunch,"RagdollReactions",kReactions,"fRagdollHunch"),
+            number(N::ClutchChance,"RagdollReactions",kReactions,"fRagdollClutchChance"),
+            number(N::DeathSupport,"RagdollReactions",kReactions,"fRagdollDeathSupport"),
+            number(N::DeathClutchChance,"RagdollReactions",kReactions,"fRagdollDeathClutchChance"),
+            number(N::DeathSpasmChance,"RagdollReactions",kReactions,"fRagdollDeathSpasmChance"),
+            number(N::DeathThrow,"RagdollReactions",kReactions,"fRagdollDeathThrow"),
+            number(N::FaceWoundLift,"Wounds",kWounds,"fFaceWoundLift"),
+            number(N::FaceWoundSeam,"Wounds",kWounds,"fFaceWoundSeam"),
+            setting(S::CaliberForce,"Bullets",kBullets,"bCaliberBulletForce"),
+            setting(S::TestbenchTelemetry,"Testing",kTesting,"bDebugTestbenchTelemetry"),
+            setting(S::InvincibleNpcs,"Testing",kTesting,"bDebugInvincibleNpcs"),
+            setting(S::PassiveNpcs,"Testing",kTesting,"bDebugPassiveNpcs"),
+            setting(S::Profile,"Testing",kTesting,"bDebugProfile"),
+        };
+        static_assert(kPlacements.size()==config::kSettings.size()+config::kNumbers.size(),"every catalog entry has a place in the files");
+
+        settings::Group groupOf(config::Group group) {
+            return group==config::Group::Developer?settings::Group::Developer:settings::Group::Player;
+        }
+        const config::Metadata& metadataOf(S id) {return config::kSettings[static_cast<std::size_t>(id)];}
+        const config::NumberMetadata& metadataOf(N id) {return config::kNumbers[static_cast<std::size_t>(id)];}
+        const Placement& placementOf(bool isNumber,std::uint32_t id) {
+            for(const auto& placement:kPlacements)if(placement.number==isNumber&&placement.id==id)return placement;
+            throw std::logic_error("SCISSORS catalog entry without a place in the files");
+        }
+        std::string numberText(float value) {
+            std::array<char,32> text{};
+            const auto written=std::to_chars(text.data(),text.data()+text.size(),value);
+            return settings::normalizeValue(settings::ValueType::Float,std::string_view(text.data(),static_cast<std::size_t>(written.ptr-text.data()))).value_or("0.0");
+        }
+        std::string rangeText(float value) {
+            std::array<char,32> text{};
+            const auto written=std::to_chars(text.data(),text.data()+text.size(),value);
+            return std::string(text.data(),static_cast<std::size_t>(written.ptr-text.data()));
+        }
+        // The old INI keys, each with the default it had; built once, for the store's lifetime.
+        std::span<const settings::LegacyKey> legacyKeys() {
+            static const auto keys=[] {
+                std::vector<settings::LegacyKey> result;
+                static std::vector<std::string> defaults; // Owns the number defaults' text.
+                defaults.reserve(config::kNumbers.size());
+                for(const auto& placement:kPlacements) {
+                    settings::LegacyKey key{};
+                    key.oldKey=placement.oldKey;key.table=placement.table;
+                    if(placement.number) {
+                        const auto& metadata=metadataOf(static_cast<N>(placement.id));
+                        key.key=metadata.key;key.oldDefault=defaults.emplace_back(numberText(metadata.defaultValue));
+                    }else {
+                        const auto& metadata=metadataOf(static_cast<S>(placement.id));
+                        key.key=metadata.key;key.oldDefault=metadata.defaultValue?"true":"false";
+                        if(placement.previousDefault)key.otherOldDefault=placement.previousDefault;
+                    }
+                    result.push_back(key);
                 }
-            });
-            return bits;
+                return result;
+            }();
+            return keys;
         }
-        // A number key, clamped to its range; the default when absent.
-        float number(const Document& document,const config::NumberMetadata& setting) {
-            float result=setting.defaultValue;
-            lines(document.text,[&](std::size_t,std::string_view line) {
-                const auto item=entry(line);if(!item||!equal(item->key,setting.key))return;
-                float value{};const auto end=item->value.data()+item->value.size();
-                const auto parsed=std::from_chars(item->value.data(),end,value);
-                if(parsed.ec!=std::errc{}||parsed.ptr!=end||!std::isfinite(value))throw std::runtime_error(std::string("Invalid number: ")+setting.key);
-                result=std::clamp(value,setting.minimum,setting.maximum);
-            });
-            return result;
+        float clamped(const config::NumberMetadata& metadata,std::string_view value) {
+            float parsed=metadata.defaultValue;
+            std::from_chars(value.data(),value.data()+value.size(),parsed);
+            return std::isfinite(parsed)?std::clamp(parsed,metadata.minimum,metadata.maximum):metadata.defaultValue;
         }
-        void write(const std::filesystem::path& path,const std::string& text) {
-            // Preserve all unrelated bytes from the latest file. Replace only
-            // after a complete write, so failed writes cannot truncate the INI.
-            const auto temporary=path.wstring()+L".tmp";
-            try {
-                std::ofstream output(temporary,std::ios::binary|std::ios::trunc);
-                output.write(text.data(),static_cast<std::streamsize>(text.size()));output.close();
-                if(!output)throw std::runtime_error("Configuration write failed");
-                if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-                    throw std::runtime_error("Configuration replace failed: "+std::to_string(GetLastError()));
-            }catch(...) {std::error_code ignored;std::filesystem::remove(temporary,ignored);throw;}
-        }
-        bool hasKeys(const std::string& text) {
-            bool result=false;lines(text,[&](std::size_t,std::string_view line){result|=entry(line).has_value();});return result;
-        }
-        std::string edit(const std::string& text,std::string_view key,bool remove,std::string_view value) {
-            std::string result;bool found=false;
-            if(text.starts_with("\xef\xbb\xbf"))result="\xef\xbb\xbf";
-            lines(text,[&](std::size_t,std::string_view line) {
-                const auto item=entry(line);
-                if(!item||!equal(item->key,key)){result+=line;return;}
-                // Update every occurrence: moving section labels never revives
-                // a stale duplicate. Remove only this key when resetting it.
-                found=true;if(remove)return;
-                result+=line.substr(0,item->valueOffset);result+=value;
-                result+=line.substr(item->valueOffset+item->valueLength);
-            });
-            if(!found&&!remove) {
-                const auto newline=text.find("\r\n")!=text.npos?"\r\n":"\n";
-                if(!result.empty()&&result.back()!='\n')result+=newline;
-                result+=key;result+=" = ";result+=value;result+=newline;
+    }
+
+    std::vector<RPS::Settings::Definition> Configuration::definitions() {
+        std::vector<settings::Definition> result;
+        for(const auto& placement:kPlacements) {
+            if(placement.number) {
+                const auto& metadata=metadataOf(static_cast<N>(placement.id));
+                result.push_back({placement.table,metadata.key,placement.category,
+                    std::format("{}\nRange: {} to {}.",metadata.description,rangeText(metadata.minimum),rangeText(metadata.maximum)),
+                    groupOf(metadata.group),settings::ValueType::Float,numberText(metadata.defaultValue)});
+            }else {
+                const auto& metadata=metadataOf(static_cast<S>(placement.id));
+                result.push_back({placement.table,metadata.key,placement.category,metadata.description,
+                    groupOf(metadata.group),settings::ValueType::Boolean,metadata.defaultValue?"true":"false"});
             }
-            return result;
         }
-        // Validated before persistence: a malformed unrelated setting must not turn a
-        // rejected UI edit into a partially successful write. A developer file with no keys left goes away.
-        void store(const std::filesystem::path& file,const std::filesystem::path& otherFile,config::Group group,const Document& current,const std::string& updated) {
-            (void)parse(Document{true,updated},group);
-            const auto other=group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer;
-            (void)parse(read(otherFile),other);
-            if(group==config::Group::Developer&&!hasKeys(updated)) {
-                if(current.exists)std::filesystem::remove(file);
-            }else if(updated!=current.text||!current.exists)write(file,updated);
-        }
+        return result;
     }
 
     // One event-driven worker, no polling/timer and no engine access. Watches
@@ -165,7 +181,7 @@ namespace scissors {
                         const auto* event=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(_buffer.data()+offset);
                         if(offset+offsetof(FILE_NOTIFY_INFORMATION,FileName)+event->FileNameLength>size) {relevant=true;break;}
                         const std::wstring_view name(event->FileName,event->FileNameLength/sizeof(wchar_t));
-                        for(const auto file:{L"SCISSORS.ini",L"SCISSORS_Developer.ini"})
+                        for(const auto file:{L"SCISSORS.toml",L"SCISSORS_Developer.toml"})
                             relevant|=name.size()==wcslen(file)&&_wcsnicmp(name.data(),file,name.size())==0;
                         if(!event->NextEntryOffset)break;
                         offset+=event->NextEntryOffset;
@@ -202,51 +218,70 @@ namespace scissors {
         for(const auto& setting:config::kNumbers)_numbers[static_cast<std::size_t>(setting.id)].store(setting.defaultValue,std::memory_order_relaxed);
     }
     Configuration::~Configuration()=default;
-    std::filesystem::path Configuration::path(config::Group group) const {
-        return _directory/(group==config::Group::Consumer?L"SCISSORS.ini":L"SCISSORS_Developer.ini");
-    }
     bool Configuration::initialize(const std::filesystem::path& directory,bool watch) {
         if(directory.empty()||!_directory.empty())return false;
         try {
-            _directory=directory;std::filesystem::create_directories(_directory);
-            if(!std::filesystem::exists(path(config::Group::Consumer))) {
-                std::string defaults="; SCISSORS NPC interactions. Changes apply live.\n[PhysicsInteraction]\n";
-                for(const auto& setting:config::kSettings)if(setting.group==config::Group::Consumer) {
-                    defaults+="; ";defaults+=setting.description;defaults+='\n';defaults+=setting.key;defaults+=" = ";
-                    defaults+=setting.defaultValue?"true\n":"false\n";
-                }
-                write(path(config::Group::Consumer),defaults);
+            std::filesystem::create_directories(directory);
+            {
+                std::scoped_lock lock(_mutex);
+                _directory=directory;
+                _store=std::make_unique<settings::Store>(
+                    settings::Files{directory,"SCISSORS",std::string(kPlayerFileName),std::string(kDeveloperFileName),
+                        "## SCISSORS.toml - player options for NPC interactions\n"
+                        "## Change these in game in the RobCo PALM wheel menu, or edit this file. Changes apply while the game runs.\n"
+                        "## Each option has its help above it. Values are true or false, or numbers.\n"
+                        "## When SCISSORS starts it adds new options with their defaults and rewrites its help lines (##).\n"
+                        "## Your own notes are kept when they start with a single # on the lines above an option.\n"
+                        "## Developer options live in SCISSORS_Developer.toml, which exists only while one is changed.\n",
+                        "## SCISSORS_Developer.toml - developer options for NPC interactions\n"
+                        "## PALM saves only developer options that differ from their defaults; this file is removed when none remain.\n"
+                        "## Changes apply while the game runs. Your own notes start with a single # above an option.\n"},
+                    definitions(),settings::LegacyIni{{directory/"SCISSORS.ini",directory/"SCISSORS_Developer.ini"},legacyKeys()});
+                // Problems are logged; options a file cannot give keep their defaults.
+                (void)loadLocked(true);
             }
-            if(!reload())return false;
             if(watch)_watcher=std::make_unique<Watcher>(*this,_directory);
-            if(!reload()){_watcher.reset();return false;} // Close initial watch-registration gap.
+            (void)reload(); // Close initial watch-registration gap.
             spdlog::info("SCISSORS configuration owner: {}",_directory.string());return true;
         }catch(const std::exception& error){spdlog::error("SCISSORS configuration initialization failed: {}",error.what());return false;}
     }
-    bool Configuration::loadLocked() {
-        const auto consumer=read(path(config::Group::Consumer)),developer=read(path(config::Group::Developer));
-        const auto bits=parse(consumer,config::Group::Consumer)|parse(developer,config::Group::Developer);
-        // Read all first: a malformed number keeps every last valid value.
-        std::array<float,config::kNumbers.size()> loaded{};
-        for(const auto& setting:config::kNumbers)loaded[static_cast<std::size_t>(setting.id)]=number(setting.group==config::Group::Consumer?consumer:developer,setting);
+    bool Configuration::loadLocked(bool startup) {
+        _store->load(startup);
+        for(const auto& notice:_store->notices())spdlog::info("SCISSORS configuration: {}",notice);
+        // A file that cannot be read keeps its options' last values; report
+        // each distinct set of problems once, not on every retry.
+        const auto& problems=_store->messages();
+        if(problems!=_lastProblems) {
+            for(const auto& problem:problems)spdlog::warn("SCISSORS configuration: {}",problem);
+            _lastProblems=problems;
+        }
+        std::uint32_t bits{};
+        for(const auto& metadata:config::kSettings) {
+            const auto& placement=placementOf(false,static_cast<std::uint32_t>(metadata.id));
+            if(const auto* value=_store->find(placement.table,metadata.key);value&&value->value=="true")bits|=config::bit(metadata.id);
+        }
         bool numbersChanged=false;
-        for(std::size_t i=0;i<loaded.size();++i)numbersChanged|=_numbers[i].exchange(loaded[i],std::memory_order_relaxed)!=loaded[i];
+        for(const auto& metadata:config::kNumbers) {
+            const auto& placement=placementOf(true,static_cast<std::uint32_t>(metadata.id));
+            const auto* value=_store->find(placement.table,metadata.key);
+            const auto loaded=value?clamped(metadata,value->value):metadata.defaultValue;
+            numbersChanged|=_numbers[static_cast<std::size_t>(metadata.id)].exchange(loaded,std::memory_order_relaxed)!=loaded;
+        }
         const auto old=_published.load(std::memory_order_relaxed);
-        if(old&&static_cast<std::uint32_t>(old)==bits&&!numbersChanged)return true;
-        if(old&&numbersChanged)for(const auto& setting:config::kNumbers)spdlog::info("SCISSORS tuning: {} = {:.2f}",setting.key,loaded[static_cast<std::size_t>(setting.id)]);
-        auto revision=static_cast<std::uint32_t>(old>>32)+1;if(!revision)revision=1;
-        _published.store((std::uint64_t{revision}<<32)|bits,std::memory_order_release);return true;
+        if(!old||static_cast<std::uint32_t>(old)!=bits||numbersChanged) {
+            if(old&&numbersChanged)for(const auto& metadata:config::kNumbers)
+                spdlog::info("SCISSORS tuning: {} = {:.2f}",metadata.key,_numbers[static_cast<std::size_t>(metadata.id)].load(std::memory_order_relaxed));
+            auto revision=static_cast<std::uint32_t>(old>>32)+1;if(!revision)revision=1;
+            _published.store((std::uint64_t{revision}<<32)|bits,std::memory_order_release);
+        }
+        return problems.empty();
     }
     bool Configuration::reload() {
         std::scoped_lock lock(_mutex);
         try {
-            if(_directory.empty()||!loadLocked())return false;
-            _loadError.clear();return true;
+            return _store&&loadLocked(false);
         }catch(const std::exception& error) {
-            if(_loadError!=error.what()) {
-                _loadError=error.what();
-                spdlog::warn("SCISSORS configuration read failed at '{}': {}; retaining last valid settings",_directory.string(),_loadError);
-            }
+            spdlog::warn("SCISSORS configuration read failed at '{}': {}; retaining last valid settings",_directory.string(),error.what());
             return false;
         }
     }
@@ -259,13 +294,14 @@ namespace scissors {
     config::Status Configuration::setValue(config::Setting id,std::uint32_t value,std::string& error) {
         if(static_cast<std::uint32_t>(id)>=config::kSettings.size()||value>1)return config::Status::InvalidArgument;
         std::scoped_lock lock(_mutex);
-        if(!_published.load(std::memory_order_acquire))return config::Status::NotReady;
+        if(!_published.load(std::memory_order_acquire)||!_store)return config::Status::NotReady;
         try {
-            const auto& setting=config::kSettings[static_cast<std::uint32_t>(id)];
-            const auto file=path(setting.group);const auto current=read(file);
-            const auto updated=edit(current.text,setting.key,setting.group==config::Group::Developer&&(value!=0)==setting.defaultValue,value?"true":"false");
-            store(file,path(setting.group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer),setting.group,current,updated);
-            loadLocked();return config::Status::Ok;
+            const auto& metadata=metadataOf(id);
+            // The store removes a developer override set back to its default.
+            if(!_store->setValue(groupOf(metadata.group),placementOf(false,static_cast<std::uint32_t>(id)).table,metadata.key,value?"true":"false")) {
+                error=_store->error();return config::Status::IoError;
+            }
+            loadLocked(false);return config::Status::Ok;
         }catch(const std::exception& exception){error=exception.what();return config::Status::IoError;}
     }
     config::Status Configuration::numbers(config::NumberSnapshot* result) const noexcept {
@@ -278,19 +314,17 @@ namespace scissors {
     }
     config::Status Configuration::setNumber(config::Number id,float value,std::string& error) {
         if(static_cast<std::uint32_t>(id)>=config::kNumbers.size()||!std::isfinite(value))return config::Status::InvalidArgument;
-        const auto& setting=config::kNumbers[static_cast<std::uint32_t>(id)];
-        if(value<setting.minimum||value>setting.maximum)return config::Status::InvalidArgument;
+        const auto& metadata=metadataOf(id);
+        if(value<metadata.minimum||value>metadata.maximum)return config::Status::InvalidArgument;
         std::scoped_lock lock(_mutex);
-        if(!_published.load(std::memory_order_acquire))return config::Status::NotReady;
+        if(!_published.load(std::memory_order_acquire)||!_store)return config::Status::NotReady;
         try {
-            const auto file=path(setting.group);const auto current=read(file);
-            std::array<char,32> text{};
-            const auto written=std::to_chars(text.data(),text.data()+text.size(),value,std::chars_format::fixed,3);
-            if(written.ec!=std::errc{})return config::Status::InvalidArgument;
-            const auto updated=edit(current.text,setting.key,setting.group==config::Group::Developer&&std::fabs(value-setting.defaultValue)<1.0e-4f,std::string_view(text.data(),static_cast<std::size_t>(written.ptr-text.data())));
-            (void)number(Document{true,updated},setting);
-            store(file,path(setting.group==config::Group::Consumer?config::Group::Developer:config::Group::Consumer),setting.group,current,updated);
-            loadLocked();return config::Status::Ok;
+            // A value within a rounding step of the default is the default, so the override goes.
+            const auto text=std::fabs(value-metadata.defaultValue)<1.0e-4f?numberText(metadata.defaultValue):numberText(value);
+            if(!_store->setValue(groupOf(metadata.group),placementOf(true,static_cast<std::uint32_t>(id)).table,metadata.key,text)) {
+                error=_store->error();return config::Status::IoError;
+            }
+            loadLocked(false);return config::Status::Ok;
         }catch(const std::exception& exception){error=exception.what();return config::Status::IoError;}
     }
     Configuration& Configuration::instance(){static Configuration value;return value;}

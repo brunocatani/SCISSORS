@@ -1,7 +1,7 @@
 #pragma once
 
 namespace scissors::test_targets {
-    // Developer test mode (bDebugInvincibleNpcs): hits on NPCs keep their wounds,
+    // Developer test mode (DebugInvincibleNpcs): hits on NPCs keep their wounds,
     // blood and hit events but deal no health or limb damage, never stagger and
     // never push the NPC. Hooks only calls inside the actor hit processing
     // (140E526D0); every other damage source is untouched.

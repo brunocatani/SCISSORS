@@ -7,7 +7,7 @@
 
 namespace RE { class Actor; class NiAVObject; }
 
-// A dying body fights the fall (with bActiveRagdollShotImpacts). The engine's
+// A dying body fights the fall (with ActiveRagdollShotImpacts). The engine's
 // death ragdoll stays the engine's: its add runs inside the kill function and
 // nothing about it is delayed. Once its bodies are dynamic, SCISSORS acts on them
 // with impulses only, so stopping at any moment leaves a normal corpse:
@@ -25,14 +25,14 @@ namespace RE { class Actor; class NiAVObject; }
 //   with rests between that grow as he weakens, and a few last twitches. How
 //   long and how hard follows death_voices' verdict: loud deaths (belly,
 //   pelvis, limbs, a lost limb) fight longest, quiet ones (neck, chest)
-//   briefly, a head shot or overkill not at all; fRagdollDeathSpasmChance
+//   briefly, a head shot or overkill not at all; RagdollDeathSpasmChance
 //   decides whether a body fights at all.
 // A head shot drops him at once. A very heavy hit gets no support. A hand that
 // grabs him ends it, because he is then the player's to move.
 //
 // A killing hit can throw the whole body along the shot, 4 to 6 m/s from a pistol,
 // and no support survives that. The first such throw goes back but for a share
-// (fRagdollDeathThrow) as one change to every body, so it bends nothing and leaves
+// (RagdollDeathThrow) as one change to every body, so it bends nothing and leaves
 // the speed he was already moving at. A very heavy hit keeps its whole throw.
 //
 // Thread model: ROCK's NativeInteraction Update, under the world write lock.

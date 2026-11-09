@@ -57,12 +57,12 @@ namespace scissors::test_targets {
             bool agrees=callees[i]!=0;
             for(std::size_t j=0;j<i&&agrees;++j)agrees=sites[j].target!=sites[i].target||callees[j]==callees[i];
             if(!agrees) {
-                spdlog::error("Test targets call-site mismatch at RVA {:X}; bDebugInvincibleNpcs unavailable",sites[i].rva);return false;
+                spdlog::error("Test targets call-site mismatch at RVA {:X}; DebugInvincibleNpcs unavailable",sites[i].rva);return false;
             }
         }
         // The push skip relies on the null test right after the controller call.
         if(std::memcmp(reinterpret_cast<void*>(base+0xE53C67),"\x48\x85\xc0\x74",4)!=0) {
-            spdlog::error("Test targets push preflight failed; bDebugInvincibleNpcs unavailable");return false;
+            spdlog::error("Test targets push preflight failed; DebugInvincibleNpcs unavailable");return false;
         }
         static_assert(sites.size()==6);
         doDamage=reinterpret_cast<DoDamage>(callees[0]);limbDamage=reinterpret_cast<LimbDamage>(callees[1]);
