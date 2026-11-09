@@ -193,6 +193,17 @@ namespace scissors::blood_pools {
         constexpr float kRoughness=0.06f;         // smooth unevenness of the ground, units
         constexpr double kBuildSeconds=kStepSeconds*0.9,kSettledBuildSeconds=15.0,kDarkenSeconds=300.0,kLongestSimulation=240.0;
         constexpr std::size_t kMaxPools=8;
+        // Rebuilds are what pools cost (about 100 us each, 90 of them the outline mesh; a step is
+        // 5 us), so the simulation keeps its 45 Hz everywhere and only the redraw is scheduled:
+        // at most kBuildsPerFrame a frame, the most overdue first, at 45 Hz within kNearGame of
+        // the headset, kMidSeconds out to kMidGame and kFarSeconds beyond, and not at all while
+        // the pool is off screen (it is redrawn first as it comes back into view).
+        constexpr std::size_t kBuildsPerFrame=2;
+        constexpr float kNearGame=400.0f,kMidGame=1000.0f;
+        constexpr double kMidSeconds=1.0/20.0,kFarSeconds=1.0/8.0;
+        // Half the widest headset view plus margin; a pool this close is always on screen.
+        constexpr float kViewHalfAngle=1.31f,kAlwaysVisibleGame=150.0f;
+        struct View {Vec position{},forward{};bool valid{};};
         constexpr float kDropDistance=8000.0f;
         enum class Ground : std::uint8_t {Floor,Wall,Void};
 
@@ -206,6 +217,8 @@ namespace scissors::blood_pools {
             double created{},simulationStart{},lastBuild{},quietSince{};float clock{},accumulated{};
             float movedSinceBuild{},dripped{},poured{};
             bool simulating{},settled{},sourcesStopped{};
+            // Set by advance() when a redraw is wanted; overdue is how far past its interval it is.
+            bool buildWanted{};double overdue{};
             std::uint32_t builds{},vertices{},triangles{};float radius{};
             // fade: the corpse's fade node, which the pool's material fades
             // with (a plain pointer in the material, so held here; declared
@@ -223,7 +236,7 @@ namespace scissors::blood_pools {
         // model: the loaded template; blueprint: its shape once prepared, which each pool copies.
         RE::NiPointer<RE::NiNode> model;RE::NiPointer<RE::NiAVObject> blueprint;bool blueprintFailed{};
         Random random{};
-        std::uint64_t steps{},builds{},refused{},frames{};
+        std::uint64_t steps{},builds{},refused{},frames{},hidden{},deferred{};
         double simulationMicroseconds{},buildMicroseconds{},meshMicroseconds{},frameMicroseconds{},worstFrameMicroseconds{},lastReport{};
 
         // The template shape: its material (Materials/SCISSORS/BloodPool.bgsm)
@@ -660,10 +673,10 @@ namespace scissors::blood_pools {
             float radius=0.0f;for(const auto& p:pools)if(p&&p->attached)radius=std::max(radius,p->radius);
             const auto each=[](double total,std::uint64_t count){return count?total/static_cast<double>(count):0.0;};
             spdlog::info("BLOOD pools={} shown={} triangles={} radius={:.1f} steps={} ({:.1f}us each) builds={} ({:.1f}us each: mesh {:.1f}, shape {:.1f}) "
-                "frames={} ({:.1f}us each, worst {:.1f}) refused={}",active,shown,triangles,radius,steps,each(simulationMicroseconds,steps),builds,
+                "frames={} ({:.1f}us each, worst {:.1f}) offScreen={} deferred={} refused={}",active,shown,triangles,radius,steps,each(simulationMicroseconds,steps),builds,
                 each(buildMicroseconds,builds),each(meshMicroseconds,builds),each(buildMicroseconds-meshMicroseconds,builds),
-                frames,each(frameMicroseconds,frames),worstFrameMicroseconds,refused);
-            steps=builds=refused=frames=0;simulationMicroseconds=buildMicroseconds=meshMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
+                frames,each(frameMicroseconds,frames),worstFrameMicroseconds,hidden,deferred,refused);
+            steps=builds=refused=frames=hidden=deferred=0;simulationMicroseconds=buildMicroseconds=meshMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
         }
         double microsecondsSince(const LARGE_INTEGER& start) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
@@ -674,8 +687,21 @@ namespace scissors::blood_pools {
             spdlog::info("Blood pool for {:08X} removed ({}): poured {:.0f} units^3, dripped {:.0f}, {} builds",pool->victim,why,pool->poured,pool->dripped,pool->builds);
             pool.reset();
         }
-        void advance(Services& services,const rock::api::core::Snapshot& frame,std::unique_ptr<Pool>& owner,std::uint32_t& raycasts,double now,float frameSeconds,const Vec& player) {
-            Pool& pool=*owner;
+        // The redraw interval for a pool seen from the headset, or a negative value while it is off screen.
+        double redrawInterval(const Pool& pool,const View& view) {
+            if(!view.valid)return kBuildSeconds;
+            const Vec toward=sub(pool.origin,view.position);
+            const float distance=std::sqrt(dot(toward,toward));
+            if(distance>kAlwaysVisibleGame) {
+                const float facing=std::clamp(dot(toward,view.forward)/distance,-1.0f,1.0f);
+                const float reach=std::asin(std::min(1.0f,(kHalf+kAlwaysVisibleGame)/distance));
+                if(std::acos(facing)>kViewHalfAngle+reach)return -1.0;
+            }
+            return distance<=kNearGame?kBuildSeconds:distance<=kMidGame?kMidSeconds:kFarSeconds;
+        }
+        void advance(Services& services,const rock::api::core::Snapshot& frame,std::unique_ptr<Pool>& owner,std::uint32_t& raycasts,double now,float frameSeconds,const Vec& player,
+            const View& view) {
+            Pool& pool=*owner;pool.buildWanted=false;
             if(pool.attached&&pool.shape->parent!=pool.parent.get()){drop(owner,"its cell unloaded");return;}
             if(dot(sub(pool.origin,player),sub(pool.origin,player))>kDropDistance*kDropDistance){drop(owner,"far away");return;}
             // A rebuilt corpse 3D (after the death fall, on a reload) leaves the
@@ -735,16 +761,25 @@ namespace scissors::blood_pools {
                     spdlog::info("Blood pool for {:08X} settled after {:.1f}s: poured {:.0f} units^3, dripped {:.0f}",pool.victim,age,pool.poured,pool.dripped);
                 }
             }
-            const bool due=pool.simulating?now-pool.lastBuild>=kBuildSeconds&&pool.movedSinceBuild>0.02f
-                :now-pool.lastBuild>=kSettledBuildSeconds&&age<kDarkenSeconds+kSettledBuildSeconds;
+            const double interval=pool.simulating?redrawInterval(pool,view):kSettledBuildSeconds;
+            if(interval<0.0){++hidden;return;}
+            const bool due=pool.simulating?now-pool.lastBuild>=interval&&pool.movedSinceBuild>0.02f
+                :now-pool.lastBuild>=interval&&age<kDarkenSeconds+kSettledBuildSeconds;
             if(!due)return;
+            pool.buildWanted=true;pool.overdue=(now-pool.lastBuild)/interval;
+        }
+        void redraw(std::unique_ptr<Pool>& owner,double now) {
+            Pool& pool=*owner;pool.buildWanted=false;
+            const float age=static_cast<float>(now-pool.simulationStart);
             LARGE_INTEGER start{};QueryPerformanceCounter(&start);
             buildMesh(pool,age);
             meshMicroseconds+=microsecondsSince(start);
             const bool shown=show(pool);
             buildMicroseconds+=microsecondsSince(start);++builds;
             pool.lastBuild=now;pool.movedSinceBuild=0;
-            if(!shown)drop(owner,"renderer data refused");
+            if(!shown){drop(owner,"renderer data refused");return;}
+            // The new shape is placed before it is drawn, as advance's anchor did for the old one.
+            if(pool.attached)anchor(pool);
         }
     }
 
@@ -867,10 +902,22 @@ namespace scissors::blood_pools {
                 if(!blueprint){victim.pooled=true;continue;} // prepare() found no template at data ready
                 start(victim,*actor,bones,now);
             }
+            View view{};
+            if(auto* hmd=player?player->vrNodes.hmdNode:nullptr) {
+                const auto& row=hmd->world.rotate.entry[1]; // a node's rows are its axes in world space; +Y looks ahead
+                view={hmd->world.translate,Vec{row[0],row[1],row[2]},true};
+            }
             for(auto& pool:pools) {
-                if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here);
+                if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here,view);
                 if(pool&&pool->attached)anchor(*pool);
             }
+            for(std::size_t built=0;built<kBuildsPerFrame;++built) {
+                std::unique_ptr<Pool>* next=nullptr;
+                for(auto& pool:pools)if(pool&&pool->buildWanted&&(!next||pool->overdue>(*next)->overdue))next=&pool;
+                if(!next)break;
+                redraw(*next,now);
+            }
+            for(auto& pool:pools)if(pool&&pool->buildWanted){pool->buildWanted=false;++deferred;}
             if(std::any_of(pools.begin(),pools.end(),[](const auto& p){return p!=nullptr;})) {
                 const double spent=microsecondsSince(frameStart);
                 frameMicroseconds+=spent;worstFrameMicroseconds=std::max(worstFrameMicroseconds,spent);++frames;
