@@ -87,6 +87,32 @@ namespace scissors {
         // builds (BladePolicy kCatchMs): the contact, the weapon in the
         // struck body's frame at that moment and when.
         struct Catch {bool active{};Contact contact{};RE::NiTransform weaponInTarget{};std::uint64_t start{};} _catch;
+        // The slider's zero, measured from the first contact along the blade:
+        // 0 for an entry, the depth already reached for a resumed blade.
+        float _sliderShift{};
+        RE::NiTransform _lastPhysical{};
+        // A blade let go while in him (ROCK keeps it lodged: WeaponCommand
+        // lodged): where it was, so taking it again resumes inside him rather
+        // than striking or colliding. Kept kResumeMs.
+        struct Lodge {
+            bool valid{};
+            std::uint32_t form{};
+            std::uint64_t milliseconds{};
+            Contact contact{};
+            RE::NiTransform entry{},weaponInTarget{};
+            float reached{},skinGap{},exitDepth{},entrySpeed{};
+            RE::NiPoint3 skinLocal{};
+            blade::Part part{};
+            bool deep{},skewered{};
+        } _lodge;
+        static constexpr std::uint64_t kResumeMs=600000,kResumeWindowMs=500;
+        // This frame's command carried the lodge mark; when the weapon then
+        // retires, ROCK has lodged it.
+        bool _lodgeMarked{};
+        std::uint64_t _equippedAt{};
+        bool attach(Services&,const havok::BodySample& weapon,const havok::BodySample& target,const RE::NiPoint3& pivot,
+            const RE::NiPoint3& axis,float minimumGame,float maximumGame);
+        bool resume(Services&,const ni::WeaponFrame&,const RE::NiTransform& physical,const havok::BodySample& weapon,float depth);
         bool _skinUnavailableLogged{};
         std::uint64_t _lastRefusalLog{};
         // Why the physics step gave up the slider (0 = it did not), for the release log.

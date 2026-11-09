@@ -33,7 +33,7 @@ namespace scissors {
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
         result={};
         if(_generation!=frame.generation) {
-            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_unavailable=false;
+            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_unavailable=false;_equippedAt=milliseconds();
             const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
             _resistance=blade::resistance(family);
             std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count=0;
@@ -111,11 +111,77 @@ namespace scissors {
             }
         }
         _depth=_reached=_friction=_skinGap=0;_exitDepth=kNaN;_skinLocal={};
-        _deep=_skewered=_inSkin=_pushing=false;_offLine=0;_push={};
+        _deep=_skewered=_inSkin=_pushing=_lodgeMarked=false;_offLine=0;_push={};
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_catch={};_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
+    bool BladePenetration::attach(Services& api,const havok::BodySample& weaponBody,const havok::BodySample& targetBody,const RE::NiPoint3& pivot,
+        const RE::NiPoint3& axis,float minimumGame,float maximumGame) {
+        // The guide follows the target body; the slider joins the weapon to it.
+        _unavailable=true;
+        const auto fail=[&](const char* what){spdlog::warn("BLADE {}: slot={}",what,_slot);_contact={};_unavailable=false;return false;};
+        if(!_anchor.valid()) {
+            const RPS::Runtime::Physics::ShapeFactory shapes{api.havok.module()};
+            const float s=kAnchorHalfExtentHavok;
+            const std::array<havok::physics::Vector4,8> corners{{{-s,-s,-s,0},{s,-s,-s,0},{-s,s,-s,0},{s,s,-s,0},{-s,-s,s,0},{s,-s,s,0},{-s,s,s,0},{s,s,s,0}}};
+            auto shape=shapes.buildConvex(corners,kAnchorConvexRadiusHavok);
+            if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_BladeGuide"))return fail("guide creation unavailable");
+        }
+        if(!_anchor.place(api.havok,targetBody.raw))return fail("guide placement failed");
+        havok::BodySample anchorPose{};
+        if(!api.read(_anchor.id(),anchorPose)||physics_math::translationDeltaGameUnits(targetBody.world,anchorPose.world)>0.05f||
+            physics_math::rotationDeltaDegrees(targetBody.world,anchorPose.world)>0.5f)return fail("guide readback mismatch");
+        const float toHavok=api.havok.gameToHavok();
+        havok::physics::PrismaticConstraintInfo slider{};
+        slider.bodyAWorld=weaponBody.raw;slider.bodyBWorld=anchorPose.raw;
+        slider.worldPivot=havokPoint(pivot,toHavok);slider.worldAxis={axis.x,axis.y,axis.z,0};
+        slider.minimumRelativeDistanceHavok=minimumGame*toHavok;slider.maximumRelativeDistanceHavok=maximumGame*toHavok;
+        slider.bodyA={_weapon};slider.bodyB={_anchor.id()};
+        {
+            havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
+            auto created=guard.active()?api.havok.constraints.createAdjustablePrismatic(guard,slider):havok::physics::OwnedConstraintCreateResult{};
+            if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};_unavailable=false;return false;}
+            _slider=std::move(created.constraint);
+        }
+        if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");_unavailable=false;return false;}
+        return true;
+    }
+    bool BladePenetration::resume(Services& api,const ni::WeaponFrame& frame,const RE::NiTransform& physical,const havok::BodySample& weaponBody,float depth) {
+        // The same blade taken again where ROCK kept it lodged: it is already
+        // through his skin, so the slider picks up at the depth it reached.
+        const auto now=milliseconds();
+        if(!_lodge.valid||now<_lodge.milliseconds||now-_lodge.milliseconds>kResumeMs){_lodge={};return false;}
+        // Only as the hand takes it: a weapon equipped where it was left.
+        // Later, the same wound takes a new stab.
+        if(frame.form!=_lodge.form||now-_equippedAt>kResumeWindowMs)return false;
+        _contact=_lodge.contact;_contact.world=_world;_contact.weapon=_weapon;_contact.generation=_generation;
+        havok::BodySample targetBody{};
+        if(!target(api,targetBody)){_contact={};_lodge={};return false;}
+        const auto seat=math::composeTransforms(targetBody.world,_lodge.weaponInTarget);
+        RE::NiPoint3 axis{},seatAxis{};
+        if(!blade::axisWorld(_blade,physical,axis)||!blade::axisWorld(_blade,seat,seatAxis)){_contact={};return false;}
+        const auto tipError=blade::difference(math::localPointToWorld(physical,_blade.tipLocal),math::localPointToWorld(seat,_blade.tipLocal));
+        // Not where it was left: an ordinary weapon now.
+        if(blade::dot(tipError,tipError)>4.0f*4.0f||blade::dot(axis,seatAxis)<0.97f){_contact={};return false;}
+        const float extent=(std::max)(depth,blade::kWithdrawalClearanceGame+1);
+        const auto tip=math::localPointToWorld(physical,_blade.tipLocal);
+        if(!attach(api,weaponBody,targetBody,tip,axis,-extent-_lodge.reached,depth+_lodge.skinGap-_lodge.reached))return false;
+        _sliderShift=_lodge.reached;_pair=true;
+        _entry=_lodge.entry;_lastTarget=targetBody.world;_reached=_lodge.reached;_friction=0;
+        _skinGap=_lodge.skinGap;_exitDepth=_lodge.exitDepth;_skinLocal=_lodge.skinLocal;_entrySpeed=_lodge.entrySpeed;_part=_lodge.part;
+        _deep=_lodge.deep;_skewered=_lodge.skewered;_inSkin=true;_pushing=false;_offLine=0;_push={};
+        _physicsFailed.store(StepFailure::None,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
+        spdlog::info("BLADE resumed: slot={} target={} depth={:.1f}gu after={}ms",_slot,_contact.target.body,_reached-_skinGap,now-_lodge.milliseconds);
+        _lodge={};
+        return true;
+    }
     void BladePenetration::retire(Services& api) {
+        // Let go while in him: ROCK keeps the loose blade lodged (the mark we
+        // sent this frame); remember it for when the hand takes it again.
+        if(_slider.valid()&&_lodgeMarked&&_contact.valid) {
+            _lodge={true,_form,milliseconds(),_contact,_entry,math::composeTransforms(math::invertTransform(_lastTarget),_lastPhysical),
+                _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_deep,_skewered};
+        }
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
         _source=_weapon=ni::kInvalidBody;_unavailable=false;
     }
@@ -170,7 +236,8 @@ namespace scissors {
         // gap to the skin, then in until the hand's clearance.
         if(active&&depth!=_depth) {
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
-            if(!guard.active()||!api.havok.constraints.setPrismaticLimits(guard,_slider,-extent*toHavok,(depth+_skinGap)*toHavok)){abandon("slider-limits-unavailable");return;}
+            if(!guard.active()||!api.havok.constraints.setPrismaticLimits(guard,_slider,(-extent-_sliderShift)*toHavok,
+                (depth+_skinGap-_sliderShift)*toHavok)){abandon("slider-limits-unavailable");return;}
             api.native->activateWeapon(api.owner,_slot);
         }
         _depth=depth;
@@ -178,7 +245,11 @@ namespace scissors {
         if(!api.read(_weapon,weaponBody)){if(active)abandon("weapon-body-unavailable");return;}
         const auto physical=blade::weaponFromBody(weaponBody.world,_center,_scale);
         havok::BodySample targetBody{};
-        if(!active) {
+        bool resumed=false;
+        if(!active&&_lodge.valid&&!_catch.active)resumed=resume(api,frame,physical,weaponBody,depth);
+        if(resumed) {
+            if(!target(api,targetBody)){abandon("target-lost");return;}
+        } else if(!active) {
             Contact candidate{};const auto now=milliseconds();
             // The pose that judges the stab: the blade as it is, or as it
             // was caught.
@@ -265,33 +336,11 @@ namespace scissors {
                 return;
             }
             if(!entry.accepted){notTaken("skin-angle");return;}
-            _unavailable=true;
-            if(!_anchor.valid()) {
-                const RPS::Runtime::Physics::ShapeFactory shapes{api.havok.module()};
-                const float s=kAnchorHalfExtentHavok;
-                const std::array<havok::physics::Vector4,8> corners{{{-s,-s,-s,0},{s,-s,-s,0},{-s,s,-s,0},{s,s,-s,0},{-s,-s,s,0},{s,-s,s,0},{-s,s,s,0},{s,s,s,0}}};
-                auto shape=shapes.buildConvex(corners,kAnchorConvexRadiusHavok);
-                if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_BladeGuide")){spdlog::warn("BLADE guide creation unavailable: slot={}",_slot);_contact={};_unavailable=false;return;}
-            }
-            if(!_anchor.place(api.havok,targetBody.raw)){spdlog::warn("BLADE guide placement failed: slot={}",_slot);_contact={};_unavailable=false;return;}
-            havok::BodySample anchorPose{};
-            if(!api.read(_anchor.id(),anchorPose)||physics_math::translationDeltaGameUnits(targetPose,anchorPose.world)>0.05f||
-                physics_math::rotationDeltaDegrees(targetPose,anchorPose.world)>0.5f){spdlog::warn("BLADE guide readback mismatch: slot={}",_slot);_contact={};_unavailable=false;return;}
             // The slider runs from the tip at first contact: out by the
             // withdrawal extent, in through the gap and up to the grip; its
             // axial friction is the resistance once inside the skin.
-            havok::physics::PrismaticConstraintInfo slider{};
-            slider.bodyAWorld=weaponBody.raw;slider.bodyBWorld=anchorPose.raw;
-            slider.worldPivot=havokPoint(tip,toHavok);slider.worldAxis={axis.x,axis.y,axis.z,0};
-            slider.minimumRelativeDistanceHavok=-extent*toHavok;slider.maximumRelativeDistanceHavok=(depth+gap)*toHavok;
-            slider.bodyA={_weapon};slider.bodyB={_anchor.id()};
-            {
-                havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
-                auto created=guard.active()?api.havok.constraints.createAdjustablePrismatic(guard,slider):havok::physics::OwnedConstraintCreateResult{};
-                if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};_unavailable=false;return;}
-                _slider=std::move(created.constraint);
-            }
-            if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");_unavailable=false;return;}
+            if(!attach(api,weaponBody,targetBody,tip,axis,-extent,depth+gap))return;
+            _sliderShift=0;
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
             _deep=_skewered=_inSkin=_pushing=false;_offLine=0;_push={};
             _skinGap=gap;_exitDepth=crossing.exit>crossing.entry+0.5f?crossing.exit-crossing.entry:kNaN;
@@ -383,8 +432,12 @@ namespace scissors {
             // Blade & Sorcery's skewer: the tip has left the skin on the far side.
             _skewered=true;event(penetration.skewerDamageScale,"skewer",native_melee::Phase::Skewer);
         }
-        _reached=reached;
+        _reached=reached;_lastPhysical=physical;
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);
+        // Past his skin the blade is held by him: let go now and ROCK leaves it
+        // lodged in this body instead of dropping it.
+        _lodgeMarked=_inSkin&&inSkin>0;
+        if(_lodgeMarked){output.lodged=1;output.lodgeTarget=_contact.target;}
     }
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {
         if(!_slider.valid())return true;
