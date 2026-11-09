@@ -623,7 +623,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::uintptr_t kSkeletonParents=0x18,kSkeletonBones=0x28,kSkeletonBoneCount=0x30,kBoneStride=0x10;
         constexpr const char* kHandBones[]{"RArm_Hand","LArm_Hand"};
         // Per postPhysics thread: the hand indices and the bones below them for
-        // the last skeleton seen (skeletons are shared per rig).
+        // the last skeleton seen (skeletons are shared per rig). A skeleton
+        // without human hands (a creature's) maps with none: map-back, tracking
+        // and the turned bones it has still run.
         struct HandMap {std::uintptr_t skeleton{},parents{},bones{};std::int32_t count{};std::array<std::int16_t,2> hands{-1,-1};std::array<bool,kMaxPoseBones> below{};};
         const char* boneName(std::uintptr_t bones,std::int32_t index) {
             const auto name=read<std::uintptr_t>(bones+static_cast<std::uintptr_t>(index)*kBoneStride)&~std::uintptr_t{1}; // hkStringPtr owner bit
@@ -637,11 +639,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto bones=skeleton?read<std::uintptr_t>(skeleton+kSkeletonBones):0,parents=skeleton?read<std::uintptr_t>(skeleton+kSkeletonParents):0;
             if(!bones||!parents||poseBones<=0||poseBones>count||count>static_cast<std::int32_t>(kMaxPoseBones))return nullptr;
             const auto present=[&]()->const HandMap*{return map.hands[0]<poseBones&&map.hands[1]<poseBones?&map:nullptr;};
-            const auto still=[&](std::int16_t hand,const char* name){const auto* found=hand>=0?boneName(bones,hand):nullptr;return found&&std::strcmp(found,name)==0;};
-            if(map.skeleton==skeleton&&map.count==count&&still(map.hands[0],kHandBones[0])&&still(map.hands[1],kHandBones[1]))return present();
+            // A hand that is no longer the named bone means the skeleton was freed and its address reused.
+            const auto still=[&](std::int16_t hand,const char* name){const auto* found=hand>=0?boneName(bones,hand):nullptr;return hand<0||(found&&std::strcmp(found,name)==0);};
+            if(map.skeleton==skeleton&&map.count==count&&map.bones==bones&&map.parents==parents&&still(map.hands[0],kHandBones[0])&&still(map.hands[1],kHandBones[1]))return present();
             map={};
             for(std::int32_t i=0;i<count;++i)for(std::size_t h=0;h<2;++h){const auto* name=boneName(bones,i);if(name&&std::strcmp(name,kHandBones[h])==0)map.hands[h]=static_cast<std::int16_t>(i);}
-            if(map.hands[0]<0||map.hands[1]<0)return nullptr;
             for(std::int32_t i=0;i<count;++i) {
                 // Parents precede children in Havok skeletons; the depth bound guards a malformed array.
                 auto parent=read<std::int16_t>(parents+static_cast<std::uintptr_t>(i)*2);
