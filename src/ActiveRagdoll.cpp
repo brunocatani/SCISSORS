@@ -1267,6 +1267,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // what it had. The scan report's motionEntries shows the library staying level.
         constexpr std::uint32_t kLiftTries=90;
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> weightlessBodies{},weightlessEntries{};
+        // The shape each listed body had when it was lifted. A body id outlives its body: the
+        // engine can take a ragdoll apart (a load tears its world down before any hand-back) and
+        // give the id to another body, which a restore by id alone would then re-weigh.
+        std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity*kMaxRagdollBones> weightlessShapes{};
+        // Per owner: restores refused because the body was no longer his, reported as he is released.
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> goneBodies{};
+        // The shape the body with this id has now, 0 when none can be read.
+        std::uintptr_t bodyShape(const RPS::Runtime::RuntimeModule& module,void* world,std::uint32_t id) noexcept {
+            const havok::physics::WorldReadGuard guard{module,world};
+            if(!guard.active())return 0;
+            const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{id});
+            return state.valid?state.body.shapeAddress:0;
+        }
         // Library ids are 16 bits and per world. weightlessTwin: 0 is none (a twin is always
         // added after the engine's first entry). normalTwin holds id + 1, 0 is none, because
         // a body can start on entry 0. Update thread only.
@@ -1295,7 +1308,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     const havok::physics::WorldReadGuard guard{physicsWorld.module(),physicsWorld.world()};
                     if(guard.active())now=gravity.read(guard,body);
                 }
-                if(!now.valid){lastLiftRefusal=havok::physics::BodyGravityWriteStatus::BodyUnavailable;all=false;continue;}
+                const auto shape=now.valid?bodyShape(physicsWorld.module(),physicsWorld.world(),id):0;
+                if(!now.valid||!shape){lastLiftRefusal=havok::physics::BodyGravityWriteStatus::BodyUnavailable;all=false;continue;}
                 const auto entry=now.motionPropertiesId;
                 std::uint16_t restore=entry;
                 if(const auto normal=normalTwin[entry])restore=static_cast<std::uint16_t>(normal-1); // Still on a twin: a restore never got through.
@@ -1309,19 +1323,22 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     weightlessTwin[entry]=result.after.motionPropertiesId;normalTwin[result.after.motionPropertiesId]=std::uint32_t{entry}+1;
                 }
                 weightlessEntries[owner*kMaxRagdollBones+bone].store(restore,std::memory_order_relaxed);
+                weightlessShapes[owner*kMaxRagdollBones+bone].store(shape,std::memory_order_relaxed);
                 listed.store(id,std::memory_order_release);
             }
             return all;
         }
         // A retired owner's bodies whose restore was refused, retried by Update.
         // Update thread only.
-        struct LateWeight {RE::ActorHandle actor{};std::uintptr_t root{};std::uint32_t form{},body{},entry{};};
+        struct LateWeight {RE::ActorHandle actor{};std::uintptr_t root{},shape{};std::uint32_t form{},body{},entry{};};
         std::array<LateWeight,kMaxRagdollBones*2> lateWeights{};
-        void retryLateWeights(const havok::physics::BodyGravityApi& gravity) noexcept {
+        void retryLateWeights(const RPS::Runtime::RuntimeModule& module,void* world) noexcept {
+            const havok::physics::BodyGravityApi gravity{module,world};
             for(auto& late:lateWeights) {
                 if(!late.form)continue;
                 auto actor=late.actor.get();
                 if(!actor||actor->GetFormID()!=late.form||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=late.root){late={};continue;}
+                if(bodyShape(module,world,late.body)!=late.shape){late={};continue;}
                 if(gravity.setBodyProperties(havok::physics::BodyId{late.body},static_cast<std::uint16_t>(late.entry)).applied())late={};
             }
         }
@@ -1339,12 +1356,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto id=listed.load(std::memory_order_acquire);
                 if(!id)continue;
                 const auto entry=weightlessEntries[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
-                if(module&&world) {
+                const auto shape=weightlessShapes[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
+                if(module&&world&&bodyShape(*module,world,id)!=shape)goneBodies[owner].fetch_add(1,std::memory_order_relaxed);
+                else if(module&&world) {
                     const havok::physics::BodyGravityApi gravity{*module,world};
                     if(!gravity.setBodyProperties(havok::physics::BodyId{id},static_cast<std::uint16_t>(entry)).applied()) {
                         if(!actor)continue;
                         bool kept=false;
-                        for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),actor->GetFormID(),id,entry};kept=true;break;}
+                        for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),shape,actor->GetFormID(),id,entry};kept=true;break;}
                         if(!kept)spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: no room to retry",id);
                     }
                 }
@@ -1392,18 +1411,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Most a pivot may wander from where the engine put it, in Havok units (metres).
         constexpr float kMaxPivotMove=0.15f;
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
-        void restoreJoints(std::size_t owner) noexcept {
+        // How many saved joints a restore met, and how many of them the world no longer held.
+        struct JointRestore {std::uint32_t saved{},gone{};};
+        JointRestore restoreJoints(std::size_t owner) noexcept {
             const auto world=jointWorld.load(std::memory_order_acquire);const auto base=REL::Module::get().base();
+            JointRestore result{};
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
                 auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
                 const auto data=saved.data.exchange(0,std::memory_order_acq_rel);
                 if(!data)continue;
-                if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);continue;}
+                ++result.saved;
+                if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);++result.gone;continue;}
                 if(saved.follows)std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&saved.pivot,sizeof(saved.pivot));
                 if(saved.hinge){writeFloat(data+kHingeRange,saved.limits[0]);writeFloat(data+kHingeRange+4,saved.limits[1]);continue;}
                 writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
                 writeFloat(data+kJointTwist,saved.limits[3]);writeFloat(data+kJointTwist+4,saved.limits[4]);
             }
+            return result;
         }
         // A shoulder moves with its collarbone in the animation, and the ragdoll has no
         // collarbone: the joint's pivot is fixed to the chest, so wherever the animation
@@ -1655,6 +1679,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             return false;
         }
         std::atomic<std::uint32_t> handedBack{};
+        // Per owner: the hand-back left removal to the engine, which had already taken the ragdoll out.
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> skippedRemovals{};
         // The hooked call that called us: its call instruction is the 5 bytes
         // before the return address.
         std::uint32_t callSite(const void* returnAddress) {
@@ -1665,8 +1691,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void handBack(void* manager,std::uint32_t site) {
             std::size_t owner=0;
             if(claimOwner(reinterpret_cast<std::uintptr_t>(manager),site,&owner)) {
-                restoreWeight(owner);restoreJoints(owner);
-                bool removed=false;(void)removeRagdoll(manager,&removed);
+                restoreWeight(owner);
+                // Every joint already gone from the world: the engine took the ragdoll out
+                // first (a load tears the world down before it clears the graphs' world), and
+                // removing it again would hand the world bodies and constraints it no longer has.
+                const auto joints=restoreJoints(owner);
+                bool removed=false;
+                if(joints.saved&&joints.gone==joints.saved)skippedRemovals[owner].store(true,std::memory_order_relaxed);
+                else (void)removeRagdoll(manager,&removed);
                 handedBack.fetch_add(1,std::memory_order_relaxed);
             }
         }
@@ -1699,6 +1731,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 break;
             }
             return setWorldSites.at(_ReturnAddress(),setWorld)(manager,args);
+        }
+        // Where the actor's skeleton stands relative to him: the first node with a
+        // collision object breadth-first from his 3D (the ragdoll's root bone, above any
+        // weapon), minus his position. Zero when there is none to measure.
+        RE::NiPoint3 skeletonOffset(const RE::Actor* actor) {
+            auto* root=actor?actor->Get3D():nullptr;if(!root)return {};
+            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
+            for(std::size_t cursor=0;cursor<count;++cursor) {
+                auto* node=nodes[cursor];
+                if(node->collisionObject.get())return node->world.translate-actor->GetPosition();
+                if(auto* branch=node->IsNode()) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t c=0;c<children.size()&&count<nodes.size();++c)
+                        if(auto* child=children[static_cast<std::uint16_t>(c)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
+                }
+            }
+            return {};
         }
         // The turned bones' nodes of the actor's 3D, found by name with a bounded
         // breadth-first walk (decal nodes skipped).
@@ -2300,12 +2349,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const bool claimed=claimOwner(owned.manager);
         // Weight first, while the bodies are still dynamic in the world. Another
         // 3D means the bodies went with the old one.
+        JointRestore joints{};
         {
             auto actor=owned.handle.get();
-            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root){restoreWeight(index,actor.get(),owned.handle);restoreJoints(index);}
+            if(actor&&actor->GetFormID()==owned.form&&reinterpret_cast<std::uintptr_t>(actor->Get3D())==owned.root){restoreWeight(index,actor.get(),owned.handle);joints=restoreJoints(index);}
             else {forgetWeight(index);forgetJoints(index);}
         }
-        if(claimed&&removeNative) {
+        // As in handBack: a ragdoll whose every joint the world no longer holds is out already.
+        if(claimed&&removeNative&&joints.saved&&joints.gone==joints.saved)skippedRemovals[index].store(true,std::memory_order_relaxed);
+        else if(claimed&&removeNative) {
             // Only the same live 3D and graph manager; anything else was torn
             // down by the engine together with its ragdoll.
             auto actor=owned.handle.get();RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
@@ -2321,6 +2373,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         else spdlog::info("Active ragdoll released: actor={:08X} reason={} nativeRemove={} removed={}",owned.form,reason,removeNative,removed);
         if(const auto gone=goneJoints[index].exchange(0,std::memory_order_relaxed))
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: refused {} writes to joint blocks the engine had freed or replaced",owned.form,reason,gone);
+        if(const auto gone=goneBodies[index].exchange(0,std::memory_order_relaxed))
+            spdlog::warn("Active ragdoll: actor={:08X} reason={}: left the weight of {} bodies alone, their ids no longer his",owned.form,reason,gone);
+        if(skippedRemovals[index].exchange(false,std::memory_order_relaxed))
+            spdlog::info("Active ragdoll: actor={:08X} reason={}: the engine had taken his ragdoll out already, so it was not removed again",owned.form,reason);
         owned={};
     }
     void Runtime::retire(const ni::Frame& frame) {
@@ -2398,6 +2454,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             needsWorld|=!read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);removeWhenIdle|=read<std::uint8_t>(graphs.drivers[i]+kDriverRemoveWhenIdle)!=0;
         }
         if((needsWorld||seated(actor))&&distance2>kNearReachGame*kNearReachGame){block(actor->GetFormID(),kFarIdleSeconds);return Acquired::FarIdle;}
+        // A warp (moveto, setpos, a spawn's placement) moves the actor at once and his
+        // skeleton only with his next update: bodies placed now land on the old pose,
+        // hundreds of units off, and the lost-body check has to reseat him a second later.
+        if(const auto off=skeletonOffset(actor);off.x*off.x+off.y*off.y>kLostAwayGame*kLostAwayGame||off.z<kLostBelowGame) {
+            spdlog::info("Active ragdoll waits: actor={:08X} his skeleton stands {:.0f} units from him, {:.0f} over his root (just placed)",actor->GetFormID(),
+                std::sqrt(off.x*off.x+off.y*off.y),off.z);
+            block(actor->GetFormID(),kDiscoverySeconds);return Acquired::Refused;
+        }
         // The graph's world must be set for its physics step listener and for
         // add-to-world; SCISSORS clears it again only if it set it (PLANCK's rule).
         // The engine withholds it from seated actors and special idles, whose
@@ -2503,7 +2567,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const bool havokHere=api.havok.ready()&&reinterpret_cast<std::uintptr_t>(api.havok.world())==frame.world;
         gravityModule.store(&api.havok.module(),std::memory_order_release);
         gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
-        if(havokHere)retryLateWeights(havok::physics::BodyGravityApi{api.havok.module(),api.havok.world()});
+        if(havokHere)retryLateWeights(api.havok.module(),api.havok.world());
         jointHavokToGame.store(frame.havokToGame,std::memory_order_relaxed);
         footIkOn.store(api.settings.footIk,std::memory_order_relaxed);
         for(auto& slot:_owned) {
