@@ -26,4 +26,6 @@ namespace scissors::blood_pools {
     // Steps every pool. Raycasts come out of the caller's per-frame budget;
     // blood turned off removes every pool.
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept;
+    // Game thread, first frame after a save load or new game: every pool and victim was the old session's.
+    void clearSession() noexcept;
 }

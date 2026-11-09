@@ -201,4 +201,5 @@ namespace scissors::death_voices {
         }catch(...) {spdlog::error("Death voices: hit hook installation failed; death lines stay as the voice mod picks them");return false;}
         installed=true;return true;
     }
+    void clearSession() noexcept {std::scoped_lock lock(tableLock);verdicts={};maimedList={};nextVerdict=nextMaimed=0;}
 }

@@ -870,6 +870,12 @@ namespace scissors::blood_pools {
         try{if(ready)prepareBlueprint();}catch(...){spdlog::error("Blood pool template failed to load; blood pools disabled");}
     }
 
+    void clearSession() noexcept {
+        try {
+            for(auto& p:pools)if(p)drop(p,"a game was loaded");
+            victims.fill(Victim{});
+        }catch(...){++refused;}
+    }
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept {
         try {
             if(!ready)return;

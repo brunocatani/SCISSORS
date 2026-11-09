@@ -58,7 +58,7 @@ namespace scissors {
         std::array<PhysicalMelee,2> _fists{PhysicalMelee{Striker::Hand,0},PhysicalMelee{Striker::Hand,1}}; // right, left
         std::uint64_t _frameCallback{};
         bool _registered{},_registrationFailureLogged{},_grabEventsBound{};
-        std::atomic<bool> _faulted{};
+        std::atomic<bool> _faulted{},_sessionChanged{};
         template<class F> bool run(F&& function,bool cleanup=false) noexcept {
             if(!cleanup&&_faulted.load(std::memory_order_acquire))return false;
             try {function();return true;}
@@ -90,6 +90,11 @@ namespace scissors {
             // Only atomically published SCISSORS settings, never files. Native step
             // callbacks consume the state published by the next update.
             _services.refreshSettings();
+            // The first frame of a loaded or new game: what remembers the old session's actors goes.
+            if(_sessionChanged.exchange(false,std::memory_order_acq_rel)) {
+                blood::clearSession();bleed_outs::clear();thrown_hits::clear();death_voices::clearSession();
+                spdlog::info("Session changed: blood, pools, bleed-outs, throws and death verdicts of the old game cleared");
+            }
             // The bench's telemetry key also samples the profiler and the ragdoll's bone tracking.
             profile::report(_services.settings.profile||_services.settings.telemetry);
             const profile::Scope scope{profile::Section::Frame};
@@ -206,6 +211,8 @@ namespace scissors {
         // The movement controller saves its mode: nobody is saved led by a
         // hand or a stumble (a stumble takes him again next update).
         void saving() noexcept {run([&]{_held.releaseMovement();movement::releaseAll();},true);}
+        // Any thread (F4SE delivers loads off the game thread): the next frame clears the old session.
+        void sessionChanged() noexcept {_sessionChanged.store(true,std::memory_order_release);}
         // Load time; without it NPC bodies stay off while other features run.
         void initialize() noexcept {run([&]{(void)_services.havok.initialize();},true);}
         void connect() noexcept {
@@ -271,9 +278,10 @@ namespace scissors {
             if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
             blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
+        case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
+        case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;
         case F4SE::MessagingInterface::kGameLoaded:
-        case F4SE::MessagingInterface::kPostLoadGame:
-        case F4SE::MessagingInterface::kNewGame:runtime().connect();break;
+        case F4SE::MessagingInterface::kPostLoadGame:runtime().connect();break;
         // ROCK retires extension resources before world teardown and keeps the
         // registration across loading; the next ready update repopulates it.
         default:break;

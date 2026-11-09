@@ -903,6 +903,12 @@ namespace scissors::blood {
     void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
         received(target,data,vanillaHandlerTicks);
     }
+    void clearSession() noexcept {
+        {std::scoped_lock lock(queueLock);queued=0;}
+        {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
+        dropCount=0;stainCount=0;
+        blood_pools::clearSession();
+    }
     void swingPath(const SwingPath& path) noexcept {
         std::scoped_lock lock(swingLock);
         if(pathCount<paths.size())paths[pathCount++]=path;

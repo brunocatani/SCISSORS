@@ -37,4 +37,7 @@ namespace scissors::blood {
     // Cuts rather than clubs, by the keywords and animation types wounds read,
     // so other mods' blades count. Any thread after game data ready.
     bool bladed(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance) noexcept;
+    // Game thread, first frame after a save load or new game: queued hits, flying drops, stains,
+    // cuts waiting for their swing and every pool belong to actors of the old session.
+    void clearSession() noexcept;
 }

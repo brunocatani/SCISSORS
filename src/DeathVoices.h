@@ -36,4 +36,6 @@ namespace scissors::death_voices {
     // The bleed of a lost limb is about to take his last health (bleed_outs): a loud death.
     // The thread that applies the bleed, before the damage call.
     void bledOut(RE::Actor* target) noexcept;
+    // A save load or new game: verdicts and lost limbs were the old session's actors.
+    void clearSession() noexcept;
 }
