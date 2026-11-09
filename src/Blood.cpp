@@ -142,6 +142,11 @@ namespace scissors::blood {
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{},bloodless{};
+        // Worst single hit in the report window: one slow hit is a hitch the totals hide.
+        std::atomic<std::uint64_t> vanillaPeak{},woundPeak{};
+        void raise(std::atomic<std::uint64_t>& peak,std::uint64_t value) noexcept {
+            for(auto seen=peak.load(std::memory_order_relaxed);value>seen&&!peak.compare_exchange_weak(seen,value,std::memory_order_relaxed););
+        }
         // Placed wounds per Spray.
         std::array<std::atomic<std::uint64_t>,6> kinds{};
 
@@ -620,7 +625,7 @@ namespace scissors::blood {
         }
         // Hit thread, after the vanilla handler ran.
         void received(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
-            vanillaTicks.fetch_add(static_cast<std::uint64_t>(vanillaHandlerTicks),std::memory_order_relaxed);
+            vanillaTicks.fetch_add(static_cast<std::uint64_t>(vanillaHandlerTicks),std::memory_order_relaxed);raise(vanillaPeak,static_cast<std::uint64_t>(vanillaHandlerTicks));
             if(!enabled.load(std::memory_order_acquire)||!target||!data||target==RE::PlayerCharacter::GetSingleton())return;
             LARGE_INTEGER middle{},end{};QueryPerformanceCounter(&middle);
             try {
@@ -659,7 +664,7 @@ namespace scissors::blood {
                     if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
                 }
             }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
-            QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);
+            QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);raise(woundPeak,static_cast<std::uint64_t>(end.QuadPart-middle.QuadPart));
         }
 
         // Game thread only below.
@@ -869,20 +874,23 @@ namespace scissors::blood {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
             return static_cast<double>(ticks)*1.0e6/frequency;
         }
-        void report(double now,double updateMicroseconds) {
-            static double updateTotal{};static std::uint64_t updates{};
-            updateTotal+=updateMicroseconds;++updates;
+        void report(double now,double updateMicroseconds,double poolMicroseconds) {
+            static double updateTotal{},updatePeak{},poolTotal{},poolPeak{};static std::uint64_t updates{};
+            updateTotal+=updateMicroseconds;updatePeak=std::max(updatePeak,updateMicroseconds);poolTotal+=poolMicroseconds;poolPeak=std::max(poolPeak,poolMicroseconds);++updates;
             if(now-lastReport<5.0)return;
             lastReport=now;
             const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
-            const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0);
-            if(!h&&!spawned&&!placed&&!rw&&!f)return;
-            const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-            spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
-                "vanillaHandler={:.1f}us woundPlacement={:.1f}us update={:.1f}us/frame",
-                h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,ticksToMicroseconds(vanilla),ticksToMicroseconds(ours),
-                updates?updateTotal/static_cast<double>(updates):0.0);
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=0;updates=0;
+            const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
+            const double frames=updates?static_cast<double>(updates):1.0;
+            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&poolPeak<1.0;
+            if(!quiet) {
+                const auto k=[](std::size_t i){return kinds[i].exchange(0);};
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+                    "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
+                    ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
+            }
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
@@ -952,9 +960,10 @@ namespace scissors::blood {
             decals::followHeads();
             castArcs(services,frame,budget);
             placeStains(now);
+            LARGE_INTEGER pools{};QueryPerformanceCounter(&pools);
             blood_pools::update(services,frame,budget,enabled.load(std::memory_order_acquire));
             QueryPerformanceCounter(&end);
-            report(now,ticksToMicroseconds(end.QuadPart-start.QuadPart));
+            report(now,ticksToMicroseconds(end.QuadPart-start.QuadPart),ticksToMicroseconds(end.QuadPart-pools.QuadPart));
         }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
     }
 }
