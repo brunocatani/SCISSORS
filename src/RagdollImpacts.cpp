@@ -2,6 +2,7 @@
 #include "ActiveRagdoll.h"
 #include "BulletForce.h"
 #include "Decals.h"
+#include "NativeMeleeBridge.h"
 #include "ThrownHits.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/Events.h>
@@ -84,7 +85,7 @@ namespace scissors::ragdoll_impacts {
         std::atomic<bool> enabled{},stumbling{};
         std::mutex queueLock;
         std::array<Runtime::Shot,kQueue> queue{};std::size_t queued{};
-        std::atomic<std::uint64_t> received{},overflow{},failures{},noDirection{};
+        std::atomic<std::uint64_t> received{},overflow{},failures{},noDirection{},bladeHeld{};
 
         Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
         Vec add(const Vec& a,const Vec& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
@@ -203,6 +204,13 @@ namespace scissors::ragdoll_impacts {
             if(!(shot.damage>0.0f))return;
             shot.handle=target->GetHandle();
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);
+            // A blade going into him (entry, deep, skewer) moves him through
+            // the blade itself (BladePenetration's slider and push); a shove
+            // sized by its damage would throw the limb off the blade.
+            if(native_melee::Submitted strike{};shot.close&&native_melee::submitted(shot.form,shot.point,strike)&&
+                (strike.phase==native_melee::Phase::Entry||strike.phase==native_melee::Phase::Deep||strike.phase==native_melee::Phase::Skewer)) {
+                bladeHeld.fetch_add(1,std::memory_order_relaxed);return;
+            }
             if(const auto* projectile=data.ammo?data.ammo->data.projectile:nullptr) {
                 const auto* explosion=projectile->data.explosionType;
                 shot.recordForce=bullet_force::effectiveForce(data.ammo,projectile);
@@ -279,10 +287,11 @@ namespace scissors::ragdoll_impacts {
         _report=kReportSeconds;
         const auto in=received.exchange(0,std::memory_order_relaxed),full=overflow.exchange(0,std::memory_order_relaxed);
         const auto failed=failures.exchange(0,std::memory_order_relaxed),undirected=noDirection.exchange(0,std::memory_order_relaxed);
+        const auto held=bladeHeld.exchange(0,std::memory_order_relaxed);
         const auto& c=_counts;
-        if(in||full||failed||undirected||c.dropped)
-            spdlog::info("Ragdoll shots: received={} applied={} missed={} notOwned={} noLimbs={} unmappedBone={} guardFailed={} impulseFailed={} dropped={} noDirection={} queueOverflow={} failures={}",
-                in,c.applied,c.missed,c.notOwned,c.noLimbs,c.unmapped,c.guardFailed,c.impulseFailed,c.dropped,undirected,full,failed);
+        if(in||full||failed||undirected||held||c.dropped)
+            spdlog::info("Ragdoll shots: received={} applied={} missed={} notOwned={} noLimbs={} unmappedBone={} guardFailed={} impulseFailed={} dropped={} noDirection={} bladeInsertions={} queueOverflow={} failures={}",
+                in,c.applied,c.missed,c.notOwned,c.noLimbs,c.unmapped,c.guardFailed,c.impulseFailed,c.dropped,undirected,held,full,failed);
         _counts={};_skeletonReported=0;
     }
     void Runtime::process(Services& api,const Shot* const* shots,std::size_t count) {

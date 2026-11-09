@@ -1,10 +1,14 @@
 #include "BladePenetration.h"
+#include "ActiveRagdoll.h"
+#include "Decals.h"
 #include "PhysicalMeleePolicy.h"
 #include "Telemetry.h"
 #include <RE/Bethesda/Actor.h>
+#include <RPS/Runtime/PhysicsApi.h>
 #include <RPS/Runtime/Shape.h>
 #include <RPS/Runtime/WorldAccess.h>
 #include <chrono>
+#include <limits>
 #include <spdlog/spdlog.h>
 
 namespace scissors {
@@ -18,14 +22,13 @@ namespace scissors {
         // ragdoll limbs (8 or 33, active ragdolls and native knockdowns).
         // 33 keyframed native limbs, 8 an active ragdoll's limbs, 32 a corpse's.
         bool penetrable(std::uint32_t layer){return layer==33||layer==8||layer==32;}
-        // A stabbed dynamic limb closes this share of its distance from the
-        // blade's requested line each physics step, at most this fast: the
-        // limb follows the hand with weight instead of snapping to it.
-        constexpr float kDragGain=0.35f,kDragMaxSpeedHavok=3.0f;
-        // A pressed-in entry still breaks the skin: at least a fifth of the
+        // A pushed-in entry still breaks the skin: at least a fifth of the
         // weapon's damage (the deep hit that follows deals the rest).
         constexpr float kEntryMinimumDamageScale=0.2f;
+        constexpr float kNaN=std::numeric_limits<float>::quiet_NaN();
         havok::physics::Vector4 havokPoint(const RE::NiPoint3& game,float scale){return {game.x*scale,game.y*scale,game.z*scale,0};}
+        RE::NiPoint3 scaled(const RE::NiPoint3& v,float s){return {v.x*s,v.y*s,v.z*s};}
+        RE::NiPoint3 sum(const RE::NiPoint3& a,const RE::NiPoint3& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
     }
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
         result={};
@@ -66,48 +69,62 @@ namespace scissors {
     void BladePenetration::contact(Services& api,const ni::Contact& event) {
         if(!_blade.valid||event.weaponSlot!=_slot||event.frame.world!=_world||event.weapon!=_weapon||!penetrable(event.targetLayer)||
             !event.normalValid||!physics_math::isFinitePoint(fromApi(event.pointWorld)))return;
-        havok::BodySample targetBody{};
-        if(!api.read(event.target,targetBody))return;
+        havok::BodySample targetBody{},weaponBody{};
+        if(!api.read(event.target,targetBody)||!api.read(event.weapon,weaponBody)||!targetBody.motionValid||!weaponBody.motionValid)return;
+        const auto point=fromApi(event.pointWorld);
+        // B&S's impact velocity: the blade's material at the point against the body's.
+        const auto a=weaponBody.pointVelocity(point),b=targetBody.pointVelocity(point);
+        RE::NiPoint3 impact{a.x-b.x,a.y-b.y,a.z-b.z};
+        if(!physics_math::isFinitePoint(impact))return;
         // ROCK's normal points from the target toward the weapon.
         const auto normal=fromApi(event.normalWorld);
+        const float closing=-blade::dot(impact,normal);
+        const auto time=milliseconds();
+        const bool speculative=event.separationValid&&std::isfinite(event.separationGame)&&event.separationGame>physical_melee::kTouchSlopGame;
+        if(_contacts.busy.test_and_set(std::memory_order_acquire))return;
+        auto& approach=_contacts.approach;
+        const bool recent=approach.body==event.target&&time>=approach.milliseconds&&time-approach.milliseconds<=physical_melee::kApproachMs;
+        if(speculative) {
+            // Not touching yet: remember how fast it came, for the touch.
+            if(!recent||closing>approach.closing)approach={event.target,time,closing,impact};else approach.milliseconds=time;
+            _contacts.busy.clear(std::memory_order_release);return;
+        }
+        if(recent&&approach.closing>closing)impact=approach.impact;
         Contact contact{};contact.valid=true;contact.world=_world;contact.generation=_generation;contact.weapon=_weapon;contact.layer=event.targetLayer;
-        contact.milliseconds=milliseconds();contact.target=targetBody.identity;
-        contact.pointLocal=math::worldPointToLocal(targetBody.world,fromApi(event.pointWorld));
+        contact.milliseconds=time;contact.target=targetBody.identity;contact.impact=impact;
+        contact.pointLocal=math::worldPointToLocal(targetBody.world,point);
         contact.intoLocal=math::worldVectorToLocal(targetBody.world,RE::NiPoint3{-normal.x,-normal.y,-normal.z});
-        _contacts.publish(contact);
+        _contacts.value=contact;
+        _contacts.busy.clear(std::memory_order_release);
     }
     void BladePenetration::release(Services& api,const char* reason) {
         if(_slider.valid()) {
             // Off the constraint owner thread the framework queues the removal.
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             if(!guard.active()||!api.havok.constraints.retire(guard,_slider))_slider={};
-            spdlog::info("BLADE released: slot={} target={} depth={:.1f}gu reason={}",_slot,_contact.target.body,_reached,reason);
+            spdlog::info("BLADE released: slot={} target={} depth={:.1f}gu skin={} reason={}",_slot,_contact.target.body,_reached-_skinGap,_inSkin,reason);
             if(telemetry::active()) {
                 telemetry::Payload p{};p.event=telemetry::Event::BladeRelease;p.index=static_cast<std::uint8_t>(_slot);
-                p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.targetBody=_contact.target.body;p.value[0]=_depth;
+                p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.targetBody=_contact.target.body;p.value[0]=_depth;p.value[1]=_reached-_skinGap;
                 std::snprintf(p.label,sizeof(p.label),"%s",reason);
                 telemetry::write(_frameIndex,p);
             }
         }
-        _depth=_reached=_friction=0;_deep=_skewered=_drag=_entryPending=false;
+        _depth=_reached=_friction=_skinGap=0;_exitDepth=kNaN;_skinLocal={};
+        _deep=_skewered=_inSkin=_pushing=false;_offLine=0;_push={};
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
-        _contact={};_contacts.clear();_physicsFailed.store(StepFailure::None,std::memory_order_release);
+        _contact={};_contacts.clear();_catch={};_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
     void BladePenetration::retire(Services& api) {
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
-        _source=_weapon=ni::kInvalidBody;_unavailable=false;_previousValid=false;_shapes.reset();
+        _source=_weapon=ni::kInvalidBody;_unavailable=false;
     }
     void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output,Insertion& insertion) {
         insertion={};
         // Leaving penetration hands the weapon back to ROCK's own drive this frame.
         const auto abandon=[&](const char* reason){spdlog::warn("BLADE abandoned: slot={} {}",_slot,reason);release(api,reason);};
         _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
-        // Motion history for the impact test, kept every frame so a skipped
-        // frame never reads as a fast stroke.
-        const auto requested=fromApi(frame.requestedWeapon);const auto hmd=fromApi(frame.frame.hmdPosition);
-        const auto previousRequest=_previousRequest;const auto previousHmd=_previousHmd;const bool history=_previousValid;
-        _previousRequest=requested;_previousHmd=hmd;
-        _previousValid=frame.frame.hmdValid&&physics_math::isFiniteTransform(requested)&&physics_math::isFinitePoint(hmd);
+        const auto requested=fromApi(frame.requestedWeapon);
         const bool active=_slider.valid();
         if(!api.settings.penetration||!api.settings.collision||!api.havok.ready()) {
             if(active){abandon("disabled");return;}
@@ -141,7 +158,7 @@ namespace scissors {
             if(reason){abandon(reason);return;}
         }
         _blade=next;_world=frame.frame.world;_weapon=frame.body;_scale=frame.requestedWeapon.scale;_center=fromApi(frame.centerWeaponLocal);
-        if(!_blade.valid||frame.supportOwnsPose||_unavailable)return;
+        if(!_blade.valid||frame.supportOwnsPose||_unavailable){_catch={};return;}
         const float depth=frame.primaryGripValid?blade::maximumDepth(_blade,fromApi(frame.primaryGripLocal),_scale,frame.frame.havokToGame):0;
         if(depth<=0){if(active)abandon("grip-depth-unavailable");return;}
         const float extent=(std::max)(depth,blade::kWithdrawalClearanceGame+1);
@@ -149,9 +166,11 @@ namespace scissors {
         const float perMeter=frame.frame.havokToGame>0?frame.frame.havokToGame:1;
         const float delta=frame.frame.deltaSeconds;
         const bool timed=std::isfinite(delta)&&delta>0.000001f&&delta<=0.1f;
+        // The slider's travel runs from the tip's first contact: through the
+        // gap to the skin, then in until the hand's clearance.
         if(active&&depth!=_depth) {
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
-            if(!guard.active()||!api.havok.constraints.setPrismaticLimits(guard,_slider,-extent*toHavok,depth*toHavok)){abandon("slider-limits-unavailable");return;}
+            if(!guard.active()||!api.havok.constraints.setPrismaticLimits(guard,_slider,-extent*toHavok,(depth+_skinGap)*toHavok)){abandon("slider-limits-unavailable");return;}
             api.native->activateWeapon(api.owner,_slot);
         }
         _depth=depth;
@@ -161,110 +180,207 @@ namespace scissors {
         havok::BodySample targetBody{};
         if(!active) {
             Contact candidate{};const auto now=milliseconds();
-            if(!_contacts.read(candidate)||!candidate.valid||candidate.world!=_world||candidate.generation!=_generation||candidate.weapon!=_weapon||
-                now<candidate.milliseconds||now-candidate.milliseconds>100)return;
-            _contact=candidate;if(!target(api,targetBody)){_contact={};return;}
+            // The pose that judges the stab: the blade as it is, or as it
+            // was caught.
+            RE::NiTransform gauge=physical;
+            float caughtSpeed=-1.0f;
+            if(_catch.active) {
+                _contact=_catch.contact;
+                if(!target(api,targetBody)){_catch={};_contact={};return;}
+                gauge=math::composeTransforms(targetBody.world,_catch.weaponInTarget);
+                RE::NiPoint3 caught{};
+                if(!blade::axisWorld(_blade,gauge,caught)){_catch={};_contact={};return;}
+                const auto offset=blade::difference(math::localPointToWorld(requested,_blade.tipLocal),math::localPointToWorld(gauge,_blade.tipLocal));
+                const float along=blade::dot(offset,caught);
+                const auto side=blade::difference(offset,scaled(caught,along));
+                const float slip=std::sqrt(blade::dot(side,side));
+                const char* letGo=along<-blade::kCatchBackGame?"drawn-back":!(slip<=blade::kCatchSlipGame)?"off-line":
+                    now-_catch.start>blade::kCatchMs?"timeout":nullptr;
+                if(letGo) {
+                    spdlog::info("BLADE catch released: slot={} target={} reason={} press={:.1f}gu slip={:.1f}gu after={}ms",
+                        _slot,_catch.contact.target.body,letGo,along,slip,now-_catch.start);
+                    _catch={};_contact={};return;
+                }
+                if(along<blade::pressureLead(0.0f)) {
+                    // Hold the tip where it met him, nudged on along the blade.
+                    auto hold=gauge;hold.translate=sum(hold.translate,scaled(caught,0.3f));
+                    output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(hold);output.presentation=toApi(physical);
+                    return;
+                }
+                // It enters on the push; it struck him at the speed it arrived with.
+                caughtSpeed=std::sqrt(blade::dot(_catch.contact.impact,_catch.contact.impact))/perMeter;
+                candidate=_catch.contact;candidate.milliseconds=now;candidate.impact={};_catch={};
+            } else {
+                if(_contacts.busy.test_and_set(std::memory_order_acquire))return;
+                candidate=_contacts.value;
+                _contacts.busy.clear(std::memory_order_release);
+                if(!candidate.valid||candidate.world!=_world||candidate.generation!=_generation||candidate.weapon!=_weapon||
+                    now<candidate.milliseconds||now-candidate.milliseconds>100)return;
+                _contact=candidate;if(!target(api,targetBody)){_contact={};return;}
+            }
             auto* reference=api.havok.reference(targetBody);
             if(!reference||reference->GetFormType()!=RE::ENUM_FORM_ID::kACHR||reference==RE::PlayerCharacter::GetSingleton()){_contact={};return;}
             const auto& targetPose=targetBody.world;
             const auto point=math::localPointToWorld(targetPose,candidate.pointLocal);
             RE::NiPoint3 into{};
             if(!blade::normalized(math::localVectorToWorld(targetPose,candidate.intoLocal),into)){_contact={};return;}
-            // The tip's tracked travel this frame, head translation removed.
-            RE::NiPoint3 tipVelocity{};
-            if(history&&timed) {
-                const auto tipNow=math::localPointToWorld(requested,_blade.tipLocal),before=math::localPointToWorld(previousRequest,_blade.tipLocal);
-                tipVelocity={(tipNow.x-before.x-(hmd.x-previousHmd.x))/delta,(tipNow.y-before.y-(hmd.y-previousHmd.y))/delta,(tipNow.z-before.z-(hmd.z-previousHmd.z))/delta};
-                if(!physics_math::isFinitePoint(tipVelocity))tipVelocity={};
+            auto entry=blade::evaluateEntry(_blade,gauge,requested,point,into,candidate.impact,perMeter);
+            const auto notTaken=[&](const char* reason) {
+                // Rate-limited: a blade resting on him is a candidate every frame.
+                if(const auto now=milliseconds();now-_lastRefusalLog>=1000) {
+                    _lastRefusalLog=now;
+                    spdlog::info("BLADE entry not taken: slot={} target={} reason={} tipDistance={:.1f}gu normal={:.2f} speed={:.2f}m/s travel={:.2f} press={:.1f}gu pressCos={:.2f}",
+                        _slot,candidate.target.body,reason,entry.tipDistance,entry.normalCosine,entry.speedMeters,entry.travelCosine,entry.pressure,entry.pressureCosine);
+                }
+                _contact={};
+            };
+            if(!entry.moving&&!entry.catchable){notTaken("motion");return;}
+            RE::NiPoint3 axis{};if(!blade::axisWorld(_blade,gauge,axis)){_contact={};return;}
+            // The skin along the blade's line, posed as drawn: the shape the
+            // tip met can stand off it or lie inside it. Searched only for a
+            // stab moving, pressed or catching, since it skins the mesh on the CPU.
+            const auto tip=math::localPointToWorld(gauge,_blade.tipLocal);
+            auto* root=reference->Get3D();
+            decals::Crossing crossing{};
+            const auto start=sum(tip,scaled(axis,-blade::kSkinSearchBackGame));
+            const float length=blade::kSkinSearchBackGame+blade::kSkinMaximumGapGame+depth+2.0f;
+            if(!root||!decals::crossSkin(root,start,axis,length,0.0f,crossing)||!crossing.found) {
+                if(!_skinUnavailableLogged&&!root){_skinUnavailableLogged=true;spdlog::warn("BLADE entry: target without 3D; slot={}",_slot);}
+                notTaken("no-skin-on-line");return;
             }
-            const auto entry=blade::evaluateEntry(_blade,physical,requested,point,into,tipVelocity,perMeter);
-            if(!entry.accepted){_contact={};return;}
+            const float gap=crossing.entry-blade::kSkinSearchBackGame;
+            if(gap>blade::kSkinMaximumGapGame){notTaken("skin-too-far");return;}
+            if(depth+gap<=0.5f){notTaken("no-room-past-skin");return;}
+            // The angle is judged against his skin, not the shape the tip met.
+            RE::NiPoint3 skinInto{};
+            if(!blade::normalized(scaled(crossing.entryNormal,-1.0f),skinInto)){notTaken("skin-normal");return;}
+            entry=blade::evaluateEntry(_blade,gauge,requested,point,skinInto,candidate.impact,perMeter);
+            if(entry.catchable&&entry.normalCosine>=blade::kEntryNormalCosine) {
+                // A slow tip on his skin: it catches there while the push builds.
+                _catch={true,candidate,math::composeTransforms(math::invertTransform(targetPose),physical),now};
+                spdlog::info("BLADE caught: slot={} target={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu",
+                    _slot,candidate.target.body,entry.speedMeters,entry.travelCosine,entry.normalCosine,entry.pressure*entry.pressureCosine,gap);
+                auto hold=physical;hold.translate=sum(hold.translate,scaled(axis,0.3f));
+                output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(hold);output.presentation=toApi(physical);
+                return;
+            }
+            if(!entry.accepted){notTaken("skin-angle");return;}
             _unavailable=true;
             if(!_anchor.valid()) {
                 const RPS::Runtime::Physics::ShapeFactory shapes{api.havok.module()};
                 const float s=kAnchorHalfExtentHavok;
                 const std::array<havok::physics::Vector4,8> corners{{{-s,-s,-s,0},{s,-s,-s,0},{-s,s,-s,0},{s,s,-s,0},{-s,-s,s,0},{s,-s,s,0},{-s,s,s,0},{s,s,s,0}}};
                 auto shape=shapes.buildConvex(corners,kAnchorConvexRadiusHavok);
-                if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_BladeGuide")){spdlog::warn("BLADE guide creation unavailable: slot={}",_slot);_contact={};return;}
+                if(!shape||!_anchor.create(api.havok,shape.get(),kAnchorFilter,0,targetBody.raw,"SCISSORS_BladeGuide")){spdlog::warn("BLADE guide creation unavailable: slot={}",_slot);_contact={};_unavailable=false;return;}
             }
-            if(!_anchor.place(api.havok,targetBody.raw)){spdlog::warn("BLADE guide placement failed: slot={}",_slot);_contact={};return;}
+            if(!_anchor.place(api.havok,targetBody.raw)){spdlog::warn("BLADE guide placement failed: slot={}",_slot);_contact={};_unavailable=false;return;}
             havok::BodySample anchorPose{};
             if(!api.read(_anchor.id(),anchorPose)||physics_math::translationDeltaGameUnits(targetPose,anchorPose.world)>0.05f||
-                physics_math::rotationDeltaDegrees(targetPose,anchorPose.world)>0.5f){spdlog::warn("BLADE guide readback mismatch: slot={}",_slot);_contact={};return;}
-            RE::NiPoint3 axis{};if(!blade::axisWorld(_blade,physical,axis)){_contact={};return;}
-            // The slider runs from the tip at entry: out by the withdrawal
-            // extent, in up to the grip; its axial friction is the resistance.
+                physics_math::rotationDeltaDegrees(targetPose,anchorPose.world)>0.5f){spdlog::warn("BLADE guide readback mismatch: slot={}",_slot);_contact={};_unavailable=false;return;}
+            // The slider runs from the tip at first contact: out by the
+            // withdrawal extent, in through the gap and up to the grip; its
+            // axial friction is the resistance once inside the skin.
             havok::physics::PrismaticConstraintInfo slider{};
             slider.bodyAWorld=weaponBody.raw;slider.bodyBWorld=anchorPose.raw;
-            slider.worldPivot=havokPoint(math::localPointToWorld(physical,_blade.tipLocal),toHavok);slider.worldAxis={axis.x,axis.y,axis.z,0};
-            slider.minimumRelativeDistanceHavok=-extent*toHavok;slider.maximumRelativeDistanceHavok=depth*toHavok;
+            slider.worldPivot=havokPoint(tip,toHavok);slider.worldAxis={axis.x,axis.y,axis.z,0};
+            slider.minimumRelativeDistanceHavok=-extent*toHavok;slider.maximumRelativeDistanceHavok=(depth+gap)*toHavok;
             slider.bodyA={_weapon};slider.bodyB={_anchor.id()};
             {
                 havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
                 auto created=guard.active()?api.havok.constraints.createAdjustablePrismatic(guard,slider):havok::physics::OwnedConstraintCreateResult{};
-                if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};return;}
+                if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};_unavailable=false;return;}
                 _slider=std::move(created.constraint);
             }
-            if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return;}
+            if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");_unavailable=false;return;}
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
-            _deep=_skewered=_drag=false;_entryWeaponLocal=math::worldPointToLocal(physical,point);
-            _entryPending=true;_entrySpeed=entry.speedMeters;
+            _deep=_skewered=_inSkin=_pushing=false;_offLine=0;_push={};
+            _skinGap=gap;_exitDepth=crossing.exit>crossing.entry+0.5f?crossing.exit-crossing.entry:kNaN;
+            _skinLocal=math::worldPointToLocal(targetPose,sum(tip,scaled(axis,gap)));
+            _entrySpeed=caughtSpeed>=0.0f&&std::isfinite(caughtSpeed)?caughtSpeed:entry.speedMeters;
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);
             const std::string_view bone=owner&&owner->name.c_str()?owner->name.c_str():"";
             _part=blade::part(bone);
             _physicsFailed.store(StepFailure::None,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
-            spdlog::info("BLADE entered: slot={} weapon={} target={} layer={} bone={} by={} speed={:.2f}m/s travel={:.2f} normal={:.2f} pressure={:.1f}gu maximumDepth={:.1f}gu",
-                _slot,_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,entry.pressure,depth);
+            spdlog::info("BLADE entered: slot={} weapon={} target={} layer={} bone={} by={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu through={:.1f}gu maximumDepth={:.1f}gu",
+                _slot,_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,
+                entry.pressure*entry.pressureCosine,gap,std::isfinite(_exitDepth)?_exitDepth:-1.0f,depth);
             if(telemetry::active()) {
                 telemetry::Payload p{};p.event=telemetry::Event::BladeEnter;p.index=static_cast<std::uint8_t>(_slot);
                 p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.actorForm=reference->GetFormID();
-                p.targetBody=_contact.target.body;p.targetLayer=_contact.layer;p.value[0]=depth;
+                p.targetBody=_contact.target.body;p.targetLayer=_contact.layer;p.value[0]=depth;p.value[1]=gap;
                 for(int i=0;i<3;++i)p.point[i]=(&point.x)[i];
                 telemetry::write(_frameIndex,p);
             }
         } else if(!target(api,targetBody)){abandon("target-lost");return;}
         else _contact.layer=targetBody.filter&0x7F;
         const auto& targetPose=targetBody.world;
-        const auto command=blade::guide(_blade,_entry,targetPose,requested,depth);
-        const auto actual=blade::guide(_blade,_entry,targetPose,physical,depth);
+        const float limit=depth+_skinGap;
+        const auto command=blade::guide(_blade,_entry,targetPose,requested,limit);
+        const auto actual=blade::guide(_blade,_entry,targetPose,physical,limit);
         if(!command.valid||!actual.valid){abandon("invalid-guide");return;}
-        if(blade::withdrawn(command.requestedDepth,actual.requestedDepth)){release(api,"withdrawn");return;}
+        if(blade::withdrawn(command.requestedDepth,actual.requestedDepth)){release(api,_inSkin?"withdrawn":"withdrawn-before-skin");return;}
         if(physics_math::translationDeltaGameUnits(requested,physical)>frame.recoveryDistanceGame){abandon("tracking-discontinuity");return;}
-        // The physical point, not the controller, decides depth.
+        // The physical point, not the controller, decides depth: from the
+        // first contact, and past the skin.
         const float reached=actual.requestedDepth;
+        const float inSkin=reached-_skinGap;
+        RE::NiPoint3 axis{};
+        const bool axial=blade::axisWorld(_blade,actual.weaponWorld,axis);
         // Resistance: Blade & Sorcery's damper on the blade's axial speed,
-        // in or out, as the slider's axial friction for the next step.
+        // in or out, as the slider's axial friction for the next step. Only
+        // flesh resists: through the shape's gap and once the tip is back
+        // out of the skin, the blade slides free.
         if(timed) {
             const float rate=(reached-_reached)/delta/perMeter;
-            // Only flesh resists: once the tip is back out of the entry, the
-            // blade slides free until it clears and releases.
-            const float friction=std::isfinite(rate)&&reached>0?(rate>=0?_resistance.in:_resistance.out)*std::abs(rate):0.0f;
-            if(std::abs(friction-_friction)>1.0f) {
+            const float friction=std::isfinite(rate)&&inSkin>0?(rate>=0?_resistance.in:_resistance.out)*std::abs(rate):0.0f;
+            if(std::abs(friction-_friction)>1.0f||(friction==0.0f&&_friction!=0.0f)) {
                 havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
                 if(guard.active()&&api.havok.constraints.setPrismaticFriction(guard,_slider,friction))_friction=friction;
             }
         }
-        RE::NiPoint3 axis{};
-        const bool axial=blade::axisWorld(_blade,actual.weaponWorld,axis);
-        // The limb does not hold the blade: the hand carries the entry point
-        // and the next physics steps pull the limb after it.
-        _drag=axial;
-        if(_drag){_dragTarget=math::localPointToWorld(requested,_entryWeaponLocal);_dragAxis=axis;}
+        // The hand off the blade's line. A stuck blade holds the hand only so
+        // far: past the tear-out distance or turn it comes out, never dragging
+        // the hand after a moving NPC without limit. Short of that, the hand
+        // pushes a dynamic limb sideways with a limited force (B&S couples
+        // two force-limited drives: the hand's and the creature's pins).
+        RE::NiPoint3 lateral{};float lateralDistance=0;
+        if(axial) {
+            const auto offset=blade::difference(requested.translate,physical.translate);
+            const float along=blade::dot(offset,axis);
+            lateral={offset.x-axis.x*along,offset.y-axis.y*along,offset.z-axis.z*along};
+            lateralDistance=std::sqrt(blade::dot(lateral,lateral));
+            RE::NiPoint3 requestedAxis{};
+            const bool turned=blade::axisWorld(_blade,requested,requestedAxis)&&blade::dot(requestedAxis,axis)<blade::kTearOutCosine;
+            _offLine=(std::isfinite(lateralDistance)&&lateralDistance>blade::kTearOutGame)||turned?_offLine+1:0;
+            if(_offLine>=blade::kTearOutFrames) {
+                spdlog::info("BLADE torn out: slot={} target={} off={:.1f}gu turned={} depth={:.1f}gu",_slot,_contact.target.body,lateralDistance,turned,inSkin);
+                release(api,"torn-out");return;
+            }
+        }
+        _pushing=false;
+        if(axial&&inSkin>0&&(targetBody.flags&6)==2&&std::isfinite(lateralDistance)&&lateralDistance>0.05f) {
+            const float force=(std::min)(blade::kPushMaxNewtons,lateralDistance/perMeter*blade::kPushNewtonsPerMeter);
+            _push=scaled(lateral,force/lateralDistance);_pushing=true;
+            // His limb gives way to the blade as it does to a hand holding it.
+            if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR)
+                active_ragdoll::giveWay(reference,_contact.target.body,(std::min)(1.0f,lateralDistance/blade::kTearOutGame));
+        }
         const float speed=timed?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
         const auto penetration=blade::penetration(_part);
+        const auto skin=math::localPointToWorld(targetPose,_skinLocal);
         const auto event=[&](float scale,const char* kind,native_melee::Phase phase) {
-            insertion={_contact.target,math::localPointToWorld(targetPose,_contact.pointLocal),axis,{axis.x*speed,axis.y*speed,axis.z*speed},scale,reached,phase,true};
-            spdlog::info("BLADE {}: slot={} target={} depth={:.1f}gu speed={:.2f}m/s damageScale={:.2f}",kind,_slot,_contact.target.body,reached,speed/perMeter,scale);
+            insertion={_contact.target,skin,axis,scaled(axis,speed),scale,inSkin,phase,true};
+            spdlog::info("BLADE {}: slot={} target={} depth={:.1f}gu speed={:.2f}m/s damageScale={:.2f}",kind,_slot,_contact.target.body,inSkin,speed/perMeter,scale);
         };
-        // A slow or pressed-in entry strikes as it went in (PhysicalMelee
+        // The tip breaking the skin strikes once, as it went in (PhysicalMelee
         // skips it when the stroke's own contact already struck him).
-        if(axial&&_entryPending) {
-            _entryPending=false;event((std::max)(physical_melee::damageScale(_entrySpeed),kEntryMinimumDamageScale),"entry",native_melee::Phase::Entry);
-        } else if(axial&&!_deep&&reached>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
+        if(axial&&!_inSkin&&inSkin>0) {
+            _inSkin=true;
+            event((std::max)(physical_melee::damageScale(physical_melee::Kind::Pierce,_entrySpeed),kEntryMinimumDamageScale),"entry",native_melee::Phase::Entry);
+        } else if(axial&&_inSkin&&!_deep&&inSkin>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
             _deep=true;event(penetration.deepDamageScale,"deep",native_melee::Phase::Deep);
-        } else if(axial&&_deep&&!_skewered&&reached>=blade::kSkewerDepthMeters*perMeter&&
-            !_shapes.contains(api.havok,targetBody,math::localPointToWorld(actual.weaponWorld,_blade.tipLocal))) {
-            // Blade & Sorcery's skewer: the tip has left the body on the far side.
+        } else if(axial&&_deep&&!_skewered&&std::isfinite(_exitDepth)&&inSkin>=(std::max)(_exitDepth,blade::kSkewerDepthMeters*perMeter)) {
+            // Blade & Sorcery's skewer: the tip has left the skin on the far side.
             _skewered=true;event(penetration.skewerDamageScale,"skewer",native_melee::Phase::Skewer);
         }
         _reached=reached;
@@ -284,30 +400,18 @@ namespace scissors {
         if(!_anchor.drive(api.havok,body.raw,frame.substepSeconds))return fail(StepFailure::Anchor);
         _lastTarget=body.world;
         // hknp body flags: 2 dynamic, 4 keyframed. A keyframed shape follows its bone.
-        if(_drag&&(body.flags&6)==2&&!drag(api,body,frame.substepSeconds))_drag=false;
+        if(_pushing&&(body.flags&6)==2&&!push(api,body,frame.substepSeconds))_pushing=false;
         return true;
     }
-    bool BladePenetration::drag(Services& api,const havok::BodySample& body,float seconds) {
-        const float toHavok=api.havok.gameToHavok();
-        const auto current=math::localPointToWorld(body.world,_contact.pointLocal);
-        auto error=blade::difference(_dragTarget,current);
-        const float along=blade::dot(error,_dragAxis);
-        // Along the axis the blade slides; only the sideways error drags.
-        error={error.x-_dragAxis.x*along,error.y-_dragAxis.y*along,error.z-_dragAxis.z*along};
-        RE::NiPoint3 drive{error.x*toHavok*kDragGain/seconds,error.y*toHavok*kDragGain/seconds,error.z*toHavok*kDragGain/seconds};
-        const float speed=std::sqrt(blade::dot(drive,drive));
-        if(!std::isfinite(speed))return false;
-        if(speed>kDragMaxSpeedHavok){const float s=kDragMaxSpeedHavok/speed;drive={drive.x*s,drive.y*s,drive.z*s};}
+    bool BladePenetration::push(Services& api,const havok::BodySample& body,float seconds) {
+        // The hand's push for this substep, at the wound.
+        const auto at=math::localPointToWorld(body.world,_skinLocal);
+        const RE::NiPoint3 impulse=scaled(_push,seconds);
+        if(!physics_math::isFinitePoint(impulse)||!physics_math::isFinitePoint(at))return false;
         havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
         if(!guard.active())return false;
-        const havok::physics::BodyId id{_contact.target.body};
-        const auto snapshot=havok::physics::snapshotBodyDuringSafeEpoch(api.havok.world(),id);
-        if(!snapshot.valid||!snapshot.motion.valid||snapshot.body.bodyId.value!=id.value)return false;
-        // The blade holds the limb across its axis: the sideways velocity is
-        // replaced, motion along the blade and spin stay.
-        const auto& v=snapshot.motion.linearVelocity;
-        const float vAlong=v.x*_dragAxis.x+v.y*_dragAxis.y+v.z*_dragAxis.z;
-        const havok::physics::Vector4 linear{_dragAxis.x*vAlong+drive.x,_dragAxis.y*vAlong+drive.y,_dragAxis.z*vAlong+drive.z,0};
-        return havok::physics::Api{api.havok.module(),api.havok.world()}.setVelocityDeferred(guard,id,linear,snapshot.motion.angularVelocity);
+        const float toHavok=api.havok.gameToHavok();
+        return havok::physics::Api{api.havok.module(),api.havok.world()}.applyImpulseAt(guard,havok::physics::BodyId{_contact.target.body},
+            {impulse.x,impulse.y,impulse.z,0.0f},havokPoint(at,toHavok));
     }
 }

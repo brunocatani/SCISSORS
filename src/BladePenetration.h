@@ -1,22 +1,25 @@
 #pragma once
 #include "BladePolicy.h"
 #include "NativeMeleeBridge.h"
-#include "ShapeView.h"
+#include "Services.h"
 #include <atomic>
 
 namespace scissors {
     // Blade penetration for one weapon slot (0 right equip, 1 left equip), as
-    // Blade & Sorcery's pierce damagers: a tip that strikes or presses into an
-    // NPC body (SCISSORS' NPC shapes, layer 33, or ragdoll limbs, layer 8) slides
-    // along its own axis inside it, against axial friction that grows with
-    // speed, deals deep damage once past the part's deep depth and skewer
-    // damage once the tip leaves the far side. A stabbed ragdoll limb is
-    // dragged across the blade's axis toward the hand.
+    // Blade & Sorcery's pierce damagers, measured against the actor's posed
+    // skin rather than his collision shapes: a tip that strikes or is pushed
+    // hard into an NPC body (SCISSORS' NPC shapes, layer 33, or ragdoll limbs,
+    // layer 8 or 32) slides along its own axis through the gap between shape
+    // and skin, enters at the skin, then moves inside against axial friction
+    // that grows with speed, deals deep damage once past the part's deep
+    // depth and skewer damage once the tip leaves the skin on the far side.
+    // The hand pushes a stabbed dynamic limb with a limited force, and a hand
+    // pulled too far off the blade's line tears it out instead of following.
     class BladePenetration {
     public:
-        // A pierce damage event: the struck body, the entry point on it, the
+        // A pierce damage event: the struck body, the point on his skin, the
         // blade axis into it, the tip velocity (game units per second), the
-        // native hit scale, the tip's depth past the entry (game units) and
+        // native hit scale, the tip's depth past the skin (game units) and
         // which event it is (entry, deep or skewer).
         struct Insertion {
             ni::BodyIdentity target{};
@@ -32,16 +35,22 @@ namespace scissors {
             std::uint64_t generation{},milliseconds{};
             std::uint32_t weapon{ni::kInvalidBody},layer{};
             RE::NiPoint3 pointLocal{},intoLocal{}; // contact and surface normal into the body, in the body's frame
+            // The tip's impact velocity (its point velocity minus the body's),
+            // game units per second, world; or the faster approach before it.
+            RE::NiPoint3 impact{};
             bool valid{};
         };
+        // The fastest speculative approach of this blade to one body
+        // (ROCK's contact separation over the slop): the solver slows the
+        // blade before the shapes meet, so a touch inherits it.
+        struct Approach {std::uint32_t body{ni::kInvalidBody};std::uint64_t milliseconds{};float closing{};RE::NiPoint3 impact{};};
         // Nonblocking producer/consumer channel; ROCK drains callbacks before
         // clear or structural edits.
         struct Channel {
             std::atomic_flag busy=ATOMIC_FLAG_INIT;
             Contact value{};
-            void publish(const Contact& contact){if(busy.test_and_set(std::memory_order_acquire))return;value=contact;busy.clear(std::memory_order_release);}
-            bool read(Contact& out){if(busy.test_and_set(std::memory_order_acquire))return false;out=value;busy.clear(std::memory_order_release);return out.valid;}
-            void clear(){value={};}
+            Approach approach{};
+            void clear(){value={};approach={};}
         } _contacts;
         std::uint32_t _slot{};
         std::uint64_t _generation{},_frameIndex{};
@@ -55,29 +64,37 @@ namespace scissors {
         havok::OwnedBody _anchor;
         havok::physics::OwnedConstraint _slider;
         bool _pair{},_unavailable{},_deep{},_skewered{};
-        // The entry is reported once, on the frame after it, as a strike
-        // when no stroke struck him (a slow or pressed-in stab).
-        bool _entryPending{};
+        // The skin along the blade's line at entry: where it lies past the
+        // tip's first contact (game units, positive when the shape stood off
+        // the skin), the entry point in the body's frame, and how far past
+        // the entry the line leaves the skin again (the far side; NaN when it
+        // does not within the blade's reach).
+        float _skinGap{},_exitDepth{};
+        RE::NiPoint3 _skinLocal{};
+        bool _inSkin{};
         float _entrySpeed{};
         blade::Part _part{};
         blade::Resistance _resistance{};
         RE::NiTransform _entry{},_lastTarget{};
-        // Ragdoll drag: the entry point in the weapon frame, and where the
-        // requested weapon carries it this frame (game units, world).
-        RE::NiPoint3 _entryWeaponLocal{},_dragTarget{},_dragAxis{};
-        bool _drag{};
-        // The previous frame's requested weapon and head position: the tip's
-        // impact velocity with locomotion removed.
-        RE::NiTransform _previousRequest{};
-        RE::NiPoint3 _previousHmd{};
-        bool _previousValid{};
-        ShapeView _shapes;
+        // How long the hand has been off the blade's line past the tear-out
+        // distance, in frames.
+        std::uint32_t _offLine{};
+        // The hand's push on a stabbed dynamic limb for the next physics
+        // steps: force (Havok newtons) and where it acts in the body's frame.
+        RE::NiPoint3 _push{};
+        bool _pushing{};
+        // A slow tip-first touch held where it met him while the hand's push
+        // builds (BladePolicy kCatchMs): the contact, the weapon in the
+        // struck body's frame at that moment and when.
+        struct Catch {bool active{};Contact contact{};RE::NiTransform weaponInTarget{};std::uint64_t start{};} _catch;
+        bool _skinUnavailableLogged{};
+        std::uint64_t _lastRefusalLog{};
         // Why the physics step gave up the slider (0 = it did not), for the release log.
         enum class StepFailure : std::uint8_t { None, World, TargetRead, TargetIdentity, Timing, Teleport, Rotation, Anchor };
         std::atomic<StepFailure> _physicsFailed{StepFailure::None};
         bool resolve(Services&,const ni::WeaponFrame&,blade::Blade&);
         bool target(Services&,havok::BodySample&);
-        bool drag(Services&,const havok::BodySample&,float seconds);
+        bool push(Services&,const havok::BodySample&,float seconds);
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}

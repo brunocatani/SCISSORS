@@ -1,4 +1,5 @@
 #include "Havok.h"
+#include <ROCK/TransformMath.h>
 #include <RPS/Runtime/BodyAccess.h>
 #include <RPS/Runtime/Memory.h>
 #include <RPS/Runtime/NativeReference.h>
@@ -10,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace scissors::havok {
     namespace {
@@ -116,6 +118,22 @@ namespace scissors::havok {
         out.raw=native.transform;out.world=toGame(native.transform,_havokToGame);
         out.filter=native.collisionFilterInfo;out.flags=native.flags;out.island=native.deactivationIslandId;
         out.material=native.materialId;out.motionProperties=native.motionPropertiesId;
+        if(const auto& motion=snapshot.motion;motion.valid) {
+            const auto& v=motion.linearVelocity;const auto& c=motion.position;
+            out.linearVelocity={v.x*_havokToGame,v.y*_havokToGame,v.z*_havokToGame};
+            // hknpMotion keeps angular velocity in its own frame (ROCK's
+            // RigidTargetFeedForward turns it to world the same way).
+            const float q[4]{motion.orientation.x,motion.orientation.y,motion.orientation.z,motion.orientation.w};
+            const float lengthSquared=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+            if(std::isfinite(lengthSquared)&&std::abs(lengthSquared-1.0f)<=0.01f) {
+                namespace tm=rock::transform_math;
+                const auto rotation=tm::transposeRotation(tm::havokQuaternionToNiRows<RE::NiMatrix3>(q));
+                out.angularVelocity=tm::rotateLocalVectorToWorld(rotation,RE::NiPoint3{motion.angularVelocity.x,motion.angularVelocity.y,motion.angularVelocity.z});
+            } else out.angularVelocity={std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f};
+            out.centerOfMass={c.x*_havokToGame,c.y*_havokToGame,c.z*_havokToGame};
+            out.motionValid=std::isfinite(out.linearVelocity.x+out.linearVelocity.y+out.linearVelocity.z+
+                out.angularVelocity.x+out.angularVelocity.y+out.angularVelocity.z+out.centerOfMass.x+out.centerOfMass.y+out.centerOfMass.z);
+        }
         out.valid=true;return true;
     }
     const void* Runtime::retainShape(const ni::BodyIdentity& identity) const {

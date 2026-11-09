@@ -28,6 +28,18 @@ namespace scissors::havok {
         std::uint16_t material{};
         std::uint8_t motionProperties{};
         bool valid{};
+        // The body's motion as the step left it (before this step's solve
+        // when read from a contact callback): game units per second,
+        // radians per second, and its centre of mass in game units.
+        RE::NiPoint3 linearVelocity{}, angularVelocity{}, centerOfMass{};
+        bool motionValid{};
+        // The velocity of the body's material at a world point, game units per second.
+        [[nodiscard]] RE::NiPoint3 pointVelocity(const RE::NiPoint3& point) const {
+            const RE::NiPoint3 r{ point.x - centerOfMass.x, point.y - centerOfMass.y, point.z - centerOfMass.z };
+            const auto& w = angularVelocity;
+            return { linearVelocity.x + w.y * r.z - w.z * r.y, linearVelocity.y + w.z * r.x - w.x * r.z,
+                linearVelocity.z + w.x * r.y - w.y * r.x };
+        }
     };
 
     // NiStoredAxes row i is hknp body column i (ROCK TransformMath

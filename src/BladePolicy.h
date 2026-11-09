@@ -170,13 +170,33 @@ namespace scissors::blade
     // Blade & Sorcery's pierce entry (Damager.TryHit and TryHitByPressure,
     // DaggerPierce/SwordPierce tiers, flesh modifier): the tip meets the
     // surface with its axis within maxNormalAngle (60 degrees) of the
-    // surface normal, and either the impact travels within the 35-degree
-    // pierce cone at penetrationMinVelocity (1 m/s) or more, or the hand
-    // presses the stopped tip on within that cone (pressure entry).
+    // surface normal, and either the impact (the tip's velocity against the
+    // body's) travels within the 35-degree pierce cone at
+    // penetrationMinVelocity (1 m/s) or more, or the hand pushes the stopped
+    // tip on within that cone hard enough (pressure entry).
+    // The surface is his skin where the blade's line crosses it: the
+    // collision shape the tip met only nominates the stab (`moving`), since
+    // its curve is not the skin's. The tip zone allows for the blade's tip
+    // brushing a shape that stands off the skin.
     inline constexpr float kEntryNormalCosine = 0.5f;
     inline constexpr float kEntryMinimumSpeedMeters = 1.0f;
-    inline constexpr float kEntryTipZoneGame = 3.5f;   // contact on the tip's last 5 cm
-    inline constexpr float kEntryPressureGame = 1.0f;  // the hand 1.4 cm past the stopped tip
+    inline constexpr float kEntryTipZoneGame = 6.0f;   // contact on the tip's last 8 cm
+
+    // B&S's penetrationPressureForceCurve (DaggerPierce, SwordPierce): the
+    // push a pressure entry needs falls steeply with the tip's speed, 5 still,
+    // 1.5 at 0.5 m/s, 0.25 at 1 m/s. ROCK's weapon motor pushes harder the
+    // farther the controller leads the stopped blade, so the same curve is
+    // that lead along the blade, game units: a still tip needs a firm push
+    // (about 4 cm), a moving one much less. A slow tip on a rounded body
+    // slides off it within a few centimetres of lead, so the still push is
+    // no larger.
+    inline float pressureLead(float axialSpeedMeters)
+    {
+        const float s = std::isfinite(axialSpeedMeters) ? (std::max)(0.0f, axialSpeedMeters) : 0.0f;
+        if (s <= 0.5f) return 3.0f + (1.5f - 3.0f) * (s / 0.5f);
+        if (s <= 1.0f) return 1.5f + (0.6f - 1.5f) * ((s - 0.5f) / 0.5f);
+        return 0.6f;
+    }
 
     struct Entry
     {
@@ -188,58 +208,107 @@ namespace scissors::blade
         float pressureCosine{ 0.0f };  // that offset against the blade axis
         bool impact{ false };
         bool pressed{ false };
-        bool accepted{ false };
+        bool moving{ false };   // tip zone and impact or press: worth finding the skin for
+        bool accepted{ false }; // and the blade faces the surface
+        bool catchable{ false }; // a slow tip-first touch with the hand behind it: the tip catches (below)
     };
 
+    // A slow tip-first touch catches: a rigid tip on a rounded collision
+    // shape skates off it within a frame or two, long before the hand's push
+    // builds, where a real tip digs into skin. While caught, the blade is
+    // held where the tip met him (ROCK's force-limited drive), for at most
+    // kCatchMs, until the hand's lead along it reaches the still pressure
+    // entry; it lets go when the hand draws back past kCatchBackGame or
+    // moves kCatchSlipGame off the blade's line.
+    inline constexpr std::uint64_t kCatchMs = 600;
+    inline constexpr float kCatchBackGame = 1.0f;
+    inline constexpr float kCatchSlipGame = 4.0f;
+    inline constexpr float kCatchStillMeters = 0.2f;
+
     // normalIntoBody: unit surface normal pointing into the struck body.
-    // tipVelocity: the tracked tip velocity, game units per second.
+    // impact: the tip's velocity against the body's, game units per second.
     inline Entry evaluateEntry(const Blade& blade, const RE::NiTransform& physicalWeapon,
         const RE::NiTransform& requestedWeapon, const RE::NiPoint3& contact, const RE::NiPoint3& normalIntoBody,
-        const RE::NiPoint3& tipVelocity, float gameUnitsPerMeter)
+        const RE::NiPoint3& impact, float gameUnitsPerMeter)
     {
         Entry result{};
         RE::NiPoint3 axis{};
         if (!axisWorld(blade, physicalWeapon, axis) || !physics_math::isFiniteTransform(requestedWeapon) ||
             !physics_math::isFinitePoint(contact) || !physics_math::isFinitePoint(normalIntoBody) ||
-            !physics_math::isFinitePoint(tipVelocity) || !std::isfinite(gameUnitsPerMeter) || gameUnitsPerMeter <= 0.0f) return result;
+            !physics_math::isFinitePoint(impact) || !std::isfinite(gameUnitsPerMeter) || gameUnitsPerMeter <= 0.0f) return result;
         const auto tip = math::localPointToWorld(physicalWeapon, blade.tipLocal);
         const auto contactError = difference(tip, contact);
         result.tipDistance = std::sqrt(dot(contactError, contactError));
         result.normalCosine = dot(axis, normalIntoBody);
-        const float speed = std::sqrt(dot(tipVelocity, tipVelocity));
+        const float speed = std::sqrt(dot(impact, impact));
         result.speedMeters = speed / gameUnitsPerMeter;
-        result.travelCosine = speed > 1.0e-3f ? dot(tipVelocity, axis) / speed : 0.0f;
+        result.travelCosine = speed > 1.0e-3f ? dot(impact, axis) / speed : 0.0f;
         const auto pressure = difference(math::localPointToWorld(requestedWeapon, blade.tipLocal), tip);
         result.pressure = std::sqrt(dot(pressure, pressure));
         result.pressureCosine = result.pressure > 1.0e-3f ? dot(pressure, axis) / result.pressure : 0.0f;
         result.impact = result.speedMeters >= kEntryMinimumSpeedMeters && result.travelCosine >= kPierceCosine;
-        result.pressed = result.pressure >= kEntryPressureGame && result.pressureCosine >= kPierceCosine;
-        result.accepted = std::isfinite(result.tipDistance) && std::isfinite(result.normalCosine) &&
-            std::isfinite(result.travelCosine) && std::isfinite(result.pressureCosine) &&
-            result.tipDistance <= kEntryTipZoneGame && result.normalCosine >= kEntryNormalCosine &&
-            (result.impact || result.pressed);
+        const float axialSpeed = result.speedMeters * (std::max)(0.0f, result.travelCosine);
+        result.pressed = result.pressureCosine >= kPierceCosine && result.pressure * result.pressureCosine >= pressureLead(axialSpeed);
+        result.moving = std::isfinite(result.tipDistance) && std::isfinite(result.travelCosine) &&
+            std::isfinite(result.pressureCosine) && result.tipDistance <= kEntryTipZoneGame && (result.impact || result.pressed);
+        result.accepted = result.moving && std::isfinite(result.normalCosine) && result.normalCosine >= kEntryNormalCosine;
+        result.catchable = !result.moving && std::isfinite(result.tipDistance) && std::isfinite(result.travelCosine) &&
+            std::isfinite(result.pressureCosine) && result.tipDistance <= kEntryTipZoneGame &&
+            (result.speedMeters < kCatchStillMeters || result.travelCosine >= kPierceCosine) &&
+            result.pressureCosine >= kPierceCosine;
         return result;
     }
 
-    // A slash severs the limb it lands on (Blade & Sorcery's slice) when its
-    // edge leads and it closes at least this fast, m/s. Ours, not B&S's:
-    // heavy edges sever with a committed swing, knives need a very fast one.
-    inline float severSpeedMeters(Family weaponFamily)
+    // The skin along the blade's line: how far past the tip's first contact
+    // it may lie for the blade to pass the shape's gap (a fat capsule stands
+    // about 8-10 units off the skin), and how far behind the tip the search
+    // starts (a thin capsule lets the tip into the skin before contact).
+    inline constexpr float kSkinSearchBackGame = 12.0f;
+    inline constexpr float kSkinMaximumGapGame = 12.0f;
+
+    // The hand off the blade's line: past kTearOutGame (about 11 cm) for
+    // kTearOutFrames frames, or turned more than kTearOutCosine off the
+    // blade, it tears the blade out instead of the stuck blade holding the
+    // hand. Below that it pushes a dynamic limb with up to kPushMaxNewtons,
+    // kPushNewtonsPerMeter of lateral lead, against his own motors.
+    inline constexpr float kTearOutGame = 8.0f;
+    inline constexpr std::uint32_t kTearOutFrames = 3;
+    inline constexpr float kTearOutCosine = 0.766f; // cos 40 degrees
+    inline constexpr float kPushNewtonsPerMeter = 1500.0f;
+    inline constexpr float kPushMaxNewtons = 150.0f;
+
+    // A slash severs the limb it lands on as Blade & Sorcery's slice
+    // (Damager.TryHit, CheckSlice): an impact at least the weapon's
+    // dismembermentMinVelocity, with the cut crossing the limb, so the bone's
+    // axis lies across the blade's length (|bone . blade| under `along`) and
+    // across its edge (|bone . edge| under `across`). B&S states both limits
+    // in degrees and tests them as dot products against degrees / 90.
+    // DaggerSlash 13 m/s, 35 and 60 degrees; ChopperSlash1H 9, 45 and 90;
+    // SaberSlash1H 12, 40 and 90; SwordSlash1H 12, 35 and 90.
+    struct SliceRule { float speedMeters; float across; float along; };
+    inline SliceRule sliceRule(Family weaponFamily)
     {
         switch (weaponFamily) {
         case Family::Switchblade:
-        case Family::Knife: return 9.0f;
-        case Family::Machete:
-        case Family::Shishkebab: return 7.0f;
+        case Family::Knife: return { 13.0f, 35.0f / 90.0f, 60.0f / 90.0f };
+        case Family::Machete: return { 9.0f, 45.0f / 90.0f, 1.0f };
         case Family::ChineseSword:
-        case Family::RevolutionarySword: return 7.5f;
-        default: return 0.0f;
+        case Family::RevolutionarySword: return { 12.0f, 40.0f / 90.0f, 1.0f };
+        case Family::Shishkebab: return { 12.0f, 35.0f / 90.0f, 1.0f };
+        default: return { 0.0f, 0.0f, 0.0f };
         }
     }
-    inline bool severs(Family weaponFamily, Stroke cut, float closingMeters)
+    // boneAxis, bladeAxis, edgeAxis: unit world directions of the struck
+    // bone (its local X, the ragdoll capsules' long axis), the blade toward
+    // its tip and across its edges.
+    inline bool severs(Family weaponFamily, Stroke cut, float impactMeters, const RE::NiPoint3& boneAxis,
+        const RE::NiPoint3& bladeAxis, const RE::NiPoint3& edgeAxis)
     {
-        const float minimum = severSpeedMeters(weaponFamily);
-        return cut == Stroke::Slash && minimum > 0.0f && std::isfinite(closingMeters) && closingMeters >= minimum;
+        const auto rule = sliceRule(weaponFamily);
+        if (cut != Stroke::Slash || rule.speedMeters <= 0.0f || !std::isfinite(impactMeters) || impactMeters < rule.speedMeters)
+            return false;
+        const float along = std::abs(dot(boneAxis, bladeAxis)), across = std::abs(dot(boneAxis, edgeAxis));
+        return std::isfinite(along) && std::isfinite(across) && along < rule.along + 1.0e-4f && across < rule.across;
     }
 
     // Blade & Sorcery's held penetration dampers, our starting values:

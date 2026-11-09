@@ -21,8 +21,12 @@ namespace scissors {
             ni::BodyIdentity body{};
             std::uintptr_t world{};
             std::uint64_t generation{},frame{},time{};
+            // velocity: the impact velocity, game units per second (the striker's
+            // point velocity minus the struck body's, or its faster approach).
             RE::NiPoint3 point{},normal{},velocity{};
             float speed{},closing{}; // m/s; closing is NaN without a contact normal.
+            float lead{}; // How far the controller carries the striking point past it into him, game units.
+            RE::NiPoint3 axis{}; // World, along a profiled blade toward its tip; zero for other strikers.
             telemetry::Surface surface{};
             std::uint32_t layer{};
             blade::Stroke stroke{};
@@ -51,7 +55,7 @@ namespace scissors {
             float damageScale{};
             native_melee::Phase phase{}; // Deep or Skewer: a blade driven home rather than a stroke's contact.
             float depth{};
-            RE::NiPoint3 localEdge{}; // In the struck node's frame, as localNormal.
+            RE::NiPoint3 localEdge{},localAxis{}; // In the struck node's frame, as localNormal.
             std::uint32_t swing{}; // The swing it belongs to; 0 for insertions.
             float along{std::numeric_limits<float>::quiet_NaN()},tipGap{std::numeric_limits<float>::quiet_NaN()}; // As Contact's.
         };
@@ -124,10 +128,14 @@ namespace scissors {
         [[nodiscard]] const char* label() const {return _striker==Striker::Weapon?"slot":"hand";}
         Surface resolveSurface(Services&,const ni::WeaponFrame&);
         void track(bool valid,const RE::NiTransform& requested,const RE::NiPoint3& hmd,float delta,float gamePerMeter,float recoveryDistance);
-        void record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
-            RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,
-            bool rejected=false,telemetry::Outcome reason={},const RE::NiTransform* bladeWorld=nullptr,const RE::NiPoint3* bladePoint=nullptr,
-            float substepSeconds=0.0f);
+        // A touching contact, or (separation over the slop) an approach only.
+        // striker: the physical striking body's sample; impact velocity is
+        // its point velocity minus the target's.
+        void record(const havok::BodySample& target,const havok::BodySample& striker,std::uintptr_t world,std::uint64_t frame,
+            const RE::NiPoint3& point,RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,
+            bool separationValid,float separation,bool rejected=false,telemetry::Outcome reason={},const RE::NiTransform* bladeWorld=nullptr,
+            const RE::NiPoint3* bladePoint=nullptr,float substepSeconds=0.0f);
+        physical_melee::Approaches<RE::NiPoint3> _approaches;
         void emit(std::uint64_t frameIndex,const Contact&,telemetry::Outcome,std::uint32_t actor,const char* bone) const;
         void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
         void closeSwing(bool publish);

@@ -49,7 +49,7 @@ namespace scissors {
     }
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;
-        _contactCount=_pendingCount=0;_episodes.clear();closeSwing(false);_draw={};
+        _contactCount=_pendingCount=0;_episodes.clear();_approaches.clear();closeSwing(false);_draw={};
         _speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;
         _hitMarkers={};_nextHitMarker=0;
         _touches={};_nextTouch=0;_tipAlong=0;
@@ -122,25 +122,54 @@ namespace scissors {
         if(bone)std::snprintf(p.label,sizeof(p.label),"%s",bone);
         telemetry::write(frameIndex,p);
     }
-    void PhysicalMelee::record(const havok::BodySample& target,std::uintptr_t world,std::uint64_t frame,const RE::NiPoint3& point,
-        RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,bool rejected,telemetry::Outcome reason,
-        const RE::NiTransform* bladeWorld,const RE::NiPoint3* bladePoint,float substepSeconds) {
-        const auto previous=math::localPointToWorld(_previousRequest,pointInRequest);
-        const auto requested=math::localPointToWorld(_request,pointInRequest);
-        const RE::NiPoint3 velocity{(requested.x-previous.x-_hmdDelta.x)/_delta,
-            (requested.y-previous.y-_hmdDelta.y)/_delta,(requested.z-previous.z-_hmdDelta.z)/_delta};
+    void PhysicalMelee::record(const havok::BodySample& target,const havok::BodySample& striker,std::uintptr_t world,std::uint64_t frame,
+        const RE::NiPoint3& point,RE::NiPoint3 normal,const RE::NiPoint3& pointInRequest,std::uint32_t layer,telemetry::Surface surface,
+        bool separationValid,float separation,bool rejected,telemetry::Outcome reason,const RE::NiTransform* bladeWorld,const RE::NiPoint3* bladePoint,
+        float substepSeconds) {
+        // B&S's impact velocity: the striker's material at the point against
+        // the struck body's there, as both moved into this step. Without both
+        // motions there is no measured stroke: fail closed.
+        if(!striker.motionValid||!target.motionValid||!(_gamePerMeter>0))return;
+        const auto a=striker.pointVelocity(point),b=target.pointVelocity(point);
+        RE::NiPoint3 velocity{a.x-b.x,a.y-b.y,a.z-b.z};
         if(!physics_math::isFinitePoint(velocity))return;
-        const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
         // ROCK orients the normal from the target toward the striker; its sign
         // is what separates a stroke into the body from a withdrawal.
         RE::NiPoint3 unit{};
-        const float closing=blade::normalized(normal,unit)?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
+        const bool hasNormal=blade::normalized(normal,unit);
+        float closing=hasNormal?-blade::dot(velocity,unit)/_gamePerMeter:std::numeric_limits<float>::quiet_NaN();
+        const auto time=now();
+        const bool speculative=separationValid&&std::isfinite(separation)&&separation>physical_melee::kTouchSlopGame;
+        if(_queueBusy.test_and_set(std::memory_order_acquire)){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
+        if(speculative) {
+            // Not touching yet: only the approach, for the touch that follows.
+            if(!rejected&&hasNormal)_approaches.note(target.identity.body,time,closing,velocity);
+            _queueBusy.clear(std::memory_order_release);return;
+        }
+        // The solver slows a striker as the shapes meet: the touch keeps its
+        // approach's impact when that closed faster.
+        if(!rejected&&hasNormal) {
+            float faster{};RE::NiPoint3 impact{};
+            if(_approaches.faster(target.identity.body,time,closing,faster,impact)){closing=faster;velocity=impact;}
+        }
+        _queueBusy.clear(std::memory_order_release);
+        const float speed=std::sqrt(blade::dot(velocity,velocity))/_gamePerMeter;
+        // How far the controller carries this point of the striker past it,
+        // into him: the hand's press.
+        const auto requested=math::localPointToWorld(_request,pointInRequest);
+        const float lead=hasNormal&&physics_math::isFinitePoint(requested)?-blade::dot(blade::difference(requested,point),unit):0.0f;
         const auto bladeVelocity=bladeWorld?math::worldVectorToLocal(*bladeWorld,velocity):RE::NiPoint3{};
         const auto stroke=bladeWorld&&bladePoint?blade::stroke(bladeVelocity,*bladePoint,_maximum.y,substepSeconds):blade::Stroke::Unknown;
-        // The blade source's X axis lies across its edges: a stab's slit runs along it.
-        RE::NiPoint3 edge{};
+        // The blade source's X axis lies across its edges (a stab's slit runs
+        // along it), its Y axis toward the tip.
+        RE::NiPoint3 edge{},axis{};
         if(!bladeWorld||!blade::normalized(math::localVectorToWorld(*bladeWorld,RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
-        Contact sample{target.identity,world,_generation,frame,now(),point,unit,velocity,speed,closing,surface,layer,stroke,rejected,reason,_strikerSpeed,edge};
+        if(!bladeWorld||!blade::normalized(math::localVectorToWorld(*bladeWorld,RE::NiPoint3{0.0f,1.0f,0.0f}),axis))axis={};
+        Contact sample{};
+        sample.body=target.identity;sample.world=world;sample.generation=_generation;sample.frame=frame;sample.time=time;
+        sample.point=point;sample.normal=unit;sample.velocity=velocity;sample.speed=speed;sample.closing=closing;
+        sample.lead=std::isfinite(lead)?lead:0.0f;sample.axis=axis;sample.surface=surface;sample.layer=layer;sample.stroke=stroke;
+        sample.rejected=rejected;sample.reason=reason;sample.strikerSpeed=_strikerSpeed;sample.edge=edge;
         if(bladePoint)sample.bladeLocal=*bladePoint;
         if(bladeWorld&&bladePoint) {
             const float bladeSpeed=std::sqrt(blade::dot(bladeVelocity,bladeVelocity));
@@ -168,16 +197,17 @@ namespace scissors {
             if(local.x<_minimum.x-boundary||local.x>_maximum.x+boundary||local.y<_minimum.y-boundary||
                 local.y>_maximum.y+boundary||local.z<_minimum.z-boundary||local.z>_maximum.z+boundary) {
                 _outside.fetch_add(1,std::memory_order_relaxed);
-                if(telemetry::active()||_showBlade.load(std::memory_order_acquire))record(body,event.frame.world,event.frame.sample.frameIndex,point,
-                    fromApi(event.normalWorld),pointWeapon,event.targetLayer,telemetry::Surface::Blade,true,telemetry::Outcome::OffSurface,nullptr,&local);
+                if(telemetry::active()||_showBlade.load(std::memory_order_acquire))record(body,weapon,event.frame.world,event.frame.sample.frameIndex,point,
+                    fromApi(event.normalWorld),pointWeapon,event.targetLayer,telemetry::Surface::Blade,event.separationValid!=0,event.separationGame,
+                    true,telemetry::Outcome::OffSurface,nullptr,&local);
                 return;
             }
         }
         const bool edged=_surface==Surface::Blade;
         const auto bladeWorld=edged?math::composeTransforms(physical,_sourceInWeapon):RE::NiTransform{};
-        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,event.targetLayer,
-            edged?telemetry::Surface::Blade:telemetry::Surface::Body,false,{},edged?&bladeWorld:nullptr,edged?&local:nullptr,
-            event.frame.substepSeconds>0.0f?event.frame.substepSeconds:_delta);
+        record(body,weapon,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),pointWeapon,event.targetLayer,
+            edged?telemetry::Surface::Blade:telemetry::Surface::Body,event.separationValid!=0,event.separationGame,false,{},
+            edged?&bladeWorld:nullptr,edged?&local:nullptr,event.frame.substepSeconds>0.0f?event.frame.substepSeconds:_delta);
     }
     void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
         if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
@@ -185,19 +215,23 @@ namespace scissors {
         // Palm and fingers strike; the forearm only blocks.
         const bool forearm=event.part==ni::HandPart::Forearm;
         if(forearm){_outside.fetch_add(1,std::memory_order_relaxed);if(!telemetry::active())return;}
-        havok::BodySample body{};
-        if(!api.read(event.target,body))return;
+        havok::BodySample body{},hand{};
+        if(!api.read(event.target,body)||!api.read(event.handBody,hand))return;
         const auto point=fromApi(event.pointWorld);
         if(!physics_math::isFinitePoint(point))return;
         const auto surface=forearm?telemetry::Surface::Forearm:event.part==ni::HandPart::Palm?telemetry::Surface::Palm:telemetry::Surface::Finger;
-        record(body,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point),
-            event.targetLayer,surface,forearm,telemetry::Outcome::Forearm);
+        record(body,hand,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point),
+            event.targetLayer,surface,event.separationValid!=0,event.separationGame,forearm,telemetry::Outcome::Forearm);
     }
     void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
         // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
         using physical_melee::Kind;
-        const auto kind=_striker==Striker::Hand?Kind::Hand:_surface==Surface::Bash?Kind::Bash:Kind::Melee;
+        // A profiled blade strikes as its stroke, every other melee weapon blunt.
+        const auto kindOf=[&](const Contact& contact) {
+            return _striker==Striker::Hand?Kind::Hand:_surface==Surface::Bash?Kind::Bash:
+                _surface!=Surface::Blade?Kind::Blunt:contact.stroke==blade::Stroke::Pierce?Kind::Pierce:Kind::Slash;
+        };
         const float perMeter=_gamePerMeter>0?_gamePerMeter:1;
         using Outcome=telemetry::Outcome;
         for(std::size_t i=0;i<count;++i) {
@@ -236,7 +270,11 @@ namespace scissors {
                 emit(frameIndex,contact,Outcome::WeaponClash,actor->GetFormID(),bone);continue;
             }
             if(!std::isfinite(contact.closing)){emit(frameIndex,contact,Outcome::NoNormal,actor->GetFormID(),bone);continue;}
-            const bool qualified=physical_melee::accepts({true,true,true,true,contact.closing,currentTime-contact.time,kind,contact.strikerSpeed});
+            const auto kind=kindOf(contact);
+            // A tip-first stroke strikes where it breaks his skin (BladePenetration's
+            // entry), never where it met his collision shape.
+            const bool stab=kind==Kind::Pierce&&api.settings.penetration;
+            const bool qualified=!stab&&physical_melee::accepts({true,true,true,true,contact.speed,contact.closing,currentTime-contact.time,kind,contact.strikerSpeed});
             if(!qualified)_stationary.fetch_add(1,std::memory_order_relaxed);
             const auto local=math::worldPointToLocal(root->world,contact.point);
             const auto localNormal=math::worldVectorToLocal(root->world,contact.normal);
@@ -250,7 +288,9 @@ namespace scissors {
                 const auto& v=contact.velocity;const auto& n=contact.normal;const float into=blade::dot(v,n);
                 const RE::NiPoint3 along{v.x-n.x*into,v.y-n.y*into,v.z-n.z*into};
                 const float speed=std::sqrt(blade::dot(along,along))/perMeter;
-                if(seconds>0.0f&&std::abs(blade::dot(n,contact.edge))>=kEdgeFacing&&speed>=kMinimumDrawSpeedMeters) {
+                // Only an edge pressed into him cuts as it slides (B&S slash pressure).
+                if(seconds>0.0f&&std::abs(blade::dot(n,contact.edge))>=kEdgeFacing&&speed>=kMinimumDrawSpeedMeters&&
+                    contact.lead>=drawPressure(speed)) {
                     slide=math::worldVectorToLocal(root->world,RE::NiPoint3{along.x*seconds,along.y*seconds,along.z*seconds});
                     _draw.slid+=speed*perMeter*seconds;_draw.speed=speed;
                     _draw.travel={_draw.travel.x+slide.x,_draw.travel.y+slide.y,_draw.travel.z+slide.z};
@@ -268,7 +308,8 @@ namespace scissors {
                 _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),source.ownerNode,source.collisionObject,
                     contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                     math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,closing,contact.body.body,contact.layer,
-                    contact.surface,stroke,damageScale,phase,0.0f,math::worldVectorToLocal(node->world,contact.edge),_swing.id,contact.along,contact.tipGap};
+                    contact.surface,stroke,damageScale,phase,0.0f,math::worldVectorToLocal(node->world,contact.edge),
+                    math::worldVectorToLocal(node->world,contact.axis),_swing.id,contact.along,contact.tipGap};
             };
             if(!_episodes.visit(actor->GetFormID(),contact.time,qualified)) {
                 // An edge drawn far enough along him cuts once, however slowly.
@@ -291,7 +332,7 @@ namespace scissors {
                 closeSwing(true);
                 _swing={handle,actor->GetFormID(),nextSwing.fetch_add(1,std::memory_order_relaxed),1,local,local,localNormal,contact.time,contact.time,true,false};
             }
-            queue(contact.stroke,contact.closing,physical_melee::damageScale(contact.closing),native_melee::Phase::Contact);
+            queue(contact.stroke,contact.speed,physical_melee::damageScale(kind,contact.speed),native_melee::Phase::Contact);
         }
         // A drawn cut stays open as long as the edge keeps sliding on him.
         if(_swing.open&&(currentTime-_swing.last>kSwingGapMs||currentTime-_swing.opened>(_swing.drawn?kDrawnSwingMaxMs:kSwingMaxMs)))closeSwing(true);
@@ -328,7 +369,8 @@ namespace scissors {
         if(!blade::normalized(math::localVectorToWorld(math::composeTransforms(_request,_sourceInWeapon),RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
         _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),target.ownerNode,target.collisionObject,time,_generation,_form,
             math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
-            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,phase,depth,math::worldVectorToLocal(node->world,edge)};
+            target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,phase,depth,math::worldVectorToLocal(node->world,edge),
+            math::worldVectorToLocal(node->world,axis)};
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
@@ -425,11 +467,23 @@ namespace scissors {
             // Native damage can dismember/detach this node before returning.
             // Keep it alive only for this synchronous dispatch and its log.
             const RE::NiPointer<RE::NiAVObject> nodeOwner{node};
+            // The struck bone's long axis: its local X (row 0 holds it in world).
+            RE::NiPoint3 bone{},bladeAxis{},edgeAxis{};
+            const bool axes=blade::normalized(RE::NiPoint3{node->world.rotate.entry[0][0],node->world.rotate.entry[0][1],node->world.rotate.entry[0][2]},bone)&&
+                blade::normalized(math::localVectorToWorld(node->world,pending.localAxis),bladeAxis)&&
+                blade::normalized(math::localVectorToWorld(node->world,pending.localEdge),edgeAxis);
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
                 pending.damageScale,pending.stroke,
-                pending.phase==native_melee::Phase::Contact&&blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing),
+                pending.phase==native_melee::Phase::Contact&&axes&&
+                    blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
+            // A slash fast enough to sever is rare: log how the cut lay across the bone.
+            if(const auto rule=blade::sliceRule(blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
+                pending.stroke==blade::Stroke::Slash&&rule.speedMeters>0.0f&&pending.closing>=rule.speedMeters)
+                spdlog::info("PHYSICAL_MELEE slice: slot={} bone={} speed={:.2f}m/s boneAlongBlade={:.2f} (under {:.2f}) boneAlongEdge={:.2f} (under {:.2f}) severs={}",
+                    _index,node->name.c_str(),pending.closing,axes?std::abs(blade::dot(bone,bladeAxis)):-1.0f,rule.along,
+                    axes?std::abs(blade::dot(bone,edgeAxis)):-1.0f,rule.across,strike.sever);
             RE::NiPoint3 normal{};
             if(!blade::normalized(strike.normal,normal))continue;
             strike.normal=normal;

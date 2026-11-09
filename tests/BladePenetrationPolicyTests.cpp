@@ -71,7 +71,14 @@ int main()
     const RE::NiPoint3 still{};
     ok &= check(evaluateEntry(blade, physical, requested, tip, into, { 0, 140, 0 }, 70.0f).accepted, "a 2 m/s tip-first impact enters");
     ok &= check(!evaluateEntry(blade, physical, physical, tip, into, { 0, 35, 0 }, 70.0f).accepted, "a 0.5 m/s touch without pressure stays out");
-    ok &= check(evaluateEntry(blade, physical, requested, tip, into, still, 70.0f).accepted, "pressing the stopped tip on enters");
+    ok &= check(!evaluateEntry(blade, physical, requested, tip, into, still, 70.0f).accepted, "a light press on the stopped tip stays out");
+    {
+        auto firm = physical;
+        firm.translate.y += pressureLead(0.0f) + 0.5f;
+        ok &= check(evaluateEntry(blade, physical, firm, tip, into, still, 70.0f).accepted, "pushing the stopped tip on hard enters");
+        ok &= check(pressureLead(0.0f) > pressureLead(0.5f) && pressureLead(0.5f) > pressureLead(1.0f),
+            "a moving tip needs less push than a still one");
+    }
     ok &= check(!evaluateEntry(blade, physical, requested, tip, into, { 140, 20, 0 }, 70.0f).impact, "a sideways impact is not a pierce");
     ok &= check(!evaluateEntry(blade, physical, requested, tip, { 1, 0, 0 }, { 0, 140, 0 }, 70.0f).accepted, "a blade along the surface cannot enter");
     requested.translate.y -= 2;
