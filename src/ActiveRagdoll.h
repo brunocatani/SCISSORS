@@ -64,9 +64,13 @@ namespace scissors::active_ragdoll {
     struct Death {RE::ObjectRefHandle handle{};std::uint32_t form{};RE::NiPoint3 rootVelocity{};}; // game units per second, as he last moved
     inline constexpr std::size_t kMaxDeaths=8;
     std::size_t takeDeaths(std::array<Death,kMaxDeaths>& out) noexcept;
-    // The limb on this body gives way to the hand holding it, its neighbours
-    // less, and the whole body as pull (0..1, how hard the hand is drawing the
-    // limb away) rises: called every update of the hold, it lapses
+    // The limb on this body gives way to the hand holding it, and with it the
+    // chain the hand pulls on: the bones from it up to the root and the legs
+    // standing on the root, nearer ones more, and further ones as pull (0..1,
+    // how hard the hand is drawing the limb away) rises. Limbs that only hang
+    // off that chain (the arms of a pulled head or torso, what is below a held
+    // bone) are carried instead: they keep their pose on the part they hang
+    // from, at full strength. Called every update of the hold, it lapses
     // kLooseRecoverMs after it stops.
     void giveWay(const void* actor,std::uint32_t body,float pull) noexcept;
     // Impacts evidence, Update thread: postPhysics measures how far the
