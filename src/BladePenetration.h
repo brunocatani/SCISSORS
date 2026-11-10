@@ -63,7 +63,7 @@ namespace scissors {
         Contact _contact{};
         havok::OwnedBody _anchor;
         havok::physics::OwnedConstraint _slider;
-        bool _pair{},_unavailable{},_deep{},_skewered{};
+        bool _pair{},_deep{},_skewered{};
         // The skin along the blade's line at entry: where it lies past the
         // tip's first contact (game units, positive when the shape stood off
         // the skin), the entry point in the body's frame, and how far past
@@ -119,7 +119,10 @@ namespace scissors {
         enum class StepFailure : std::uint8_t { None, World, TargetRead, TargetIdentity, Timing, Teleport, Rotation, Anchor };
         std::atomic<StepFailure> _physicsFailed{StepFailure::None};
         bool resolve(Services&,const ni::WeaponFrame&,blade::Blade&);
+        // The contact's body, read live, still the one the blade met (target), or
+        // an already read sample of it (matches).
         bool target(Services&,havok::BodySample&);
+        bool matches(const havok::BodySample&) const;
         bool push(Services&,const havok::BodySample&,float seconds);
         void release(Services&,const char*);
     public:

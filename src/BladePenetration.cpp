@@ -33,7 +33,7 @@ namespace scissors {
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
         result={};
         if(_generation!=frame.generation) {
-            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_unavailable=false;_equippedAt=milliseconds();
+            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_equippedAt=milliseconds();
             const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
             _resistance=blade::resistance(family);
             std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count=0;
@@ -59,12 +59,15 @@ namespace scissors {
         result.valid=physics_math::isFinitePoint(result.tipLocal)&&blade::normalized(math::localVectorToWorld(source,RE::NiPoint3{0,1,0}),result.axisLocal);
         return result.valid;
     }
-    bool BladePenetration::target(Services& api,havok::BodySample& body) {
-        if(!_contact.valid||_contact.world!=_world||!api.read(_contact.target.body,body)||body.identity!=_contact.target)return false;
+    bool BladePenetration::matches(const havok::BodySample& body) const {
+        if(_contact.world!=_world||body.identity!=_contact.target)return false;
         // An NPC's limbs move between BipedNoCC (33) and Biped (8) when its
         // ragdoll enters or leaves the world; the body and blade stay.
         const auto layer=body.filter&0x7F;
         return layer==_contact.layer||(penetrable(layer)&&penetrable(_contact.layer));
+    }
+    bool BladePenetration::target(Services& api,havok::BodySample& body) {
+        return _contact.valid&&api.read(_contact.target.body,body)&&matches(body);
     }
     void BladePenetration::contact(Services& api,const ni::Contact& event) {
         if(!_blade.valid||event.weaponSlot!=_slot||event.frame.world!=_world||event.weapon!=_weapon||!penetrable(event.targetLayer)||
@@ -118,8 +121,7 @@ namespace scissors {
     bool BladePenetration::attach(Services& api,const havok::BodySample& weaponBody,const havok::BodySample& targetBody,const RE::NiPoint3& pivot,
         const RE::NiPoint3& axis,float minimumGame,float maximumGame) {
         // The guide follows the target body; the slider joins the weapon to it.
-        _unavailable=true;
-        const auto fail=[&](const char* what){spdlog::warn("BLADE {}: slot={}",what,_slot);_contact={};_unavailable=false;return false;};
+        const auto fail=[&](const char* what){spdlog::warn("BLADE {}: slot={}",what,_slot);_contact={};return false;};
         if(!_anchor.valid()) {
             const RPS::Runtime::Physics::ShapeFactory shapes{api.havok.module()};
             const float s=kAnchorHalfExtentHavok;
@@ -140,10 +142,10 @@ namespace scissors {
         {
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             auto created=guard.active()?api.havok.constraints.createAdjustablePrismatic(guard,slider):havok::physics::OwnedConstraintCreateResult{};
-            if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};_unavailable=false;return false;}
+            if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};return false;}
             _slider=std::move(created.constraint);
         }
-        if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");_unavailable=false;return false;}
+        if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return false;}
         return true;
     }
     bool BladePenetration::resume(Services& api,const ni::WeaponFrame& frame,const RE::NiTransform& physical,const havok::BodySample& weaponBody,float depth) {
@@ -170,7 +172,7 @@ namespace scissors {
         _entry=_lodge.entry;_lastTarget=targetBody.world;_reached=_lodge.reached;_friction=0;
         _skinGap=_lodge.skinGap;_exitDepth=_lodge.exitDepth;_skinLocal=_lodge.skinLocal;_entrySpeed=_lodge.entrySpeed;_part=_lodge.part;
         _deep=_lodge.deep;_skewered=_lodge.skewered;_inSkin=true;_pushing=false;_offLine=0;_push={};
-        _physicsFailed.store(StepFailure::None,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
+        _physicsFailed.store(StepFailure::None,std::memory_order_release);api.native->activateWeapon(api.owner,_slot);
         spdlog::info("BLADE resumed: slot={} target={} depth={:.1f}gu after={}ms",_slot,_contact.target.body,_reached-_skinGap,now-_lodge.milliseconds);
         _lodge={};
         return true;
@@ -183,7 +185,7 @@ namespace scissors {
                 _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_deep,_skewered};
         }
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
-        _source=_weapon=ni::kInvalidBody;_unavailable=false;
+        _source=_weapon=ni::kInvalidBody;
     }
     void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output,Insertion& insertion) {
         insertion={};
@@ -224,7 +226,7 @@ namespace scissors {
             if(reason){abandon(reason);return;}
         }
         _blade=next;_world=frame.frame.world;_weapon=frame.body;_scale=frame.requestedWeapon.scale;_center=fromApi(frame.centerWeaponLocal);
-        if(!_blade.valid||frame.supportOwnsPose||_unavailable){_catch={};return;}
+        if(!_blade.valid||frame.supportOwnsPose){_catch={};return;}
         const float depth=frame.primaryGripValid?blade::maximumDepth(_blade,fromApi(frame.primaryGripLocal),_scale,frame.frame.havokToGame):0;
         if(depth<=0){if(active)abandon("grip-depth-unavailable");return;}
         const float extent=(std::max)(depth,blade::kWithdrawalClearanceGame+1);
@@ -349,7 +351,7 @@ namespace scissors {
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);
             const std::string_view bone=owner&&owner->name.c_str()?owner->name.c_str():"";
             _part=blade::part(bone);
-            _physicsFailed.store(StepFailure::None,std::memory_order_release);_unavailable=false;api.native->activateWeapon(api.owner,_slot);
+            _physicsFailed.store(StepFailure::None,std::memory_order_release);api.native->activateWeapon(api.owner,_slot);
             spdlog::info("BLADE entered: slot={} weapon={} target={} layer={} bone={} by={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu through={:.1f}gu maximumDepth={:.1f}gu",
                 _slot,_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,
                 entry.pressure*entry.pressureCosine,gap,std::isfinite(_exitDepth)?_exitDepth:-1.0f,depth);
@@ -446,7 +448,7 @@ namespace scissors {
         const auto fail=[&](StepFailure failure){_physicsFailed.store(failure,std::memory_order_release);return false;};
         if(frame.world!=_world)return fail(StepFailure::World);
         if(!_contact.valid||!api.read(_contact.target.body,body))return fail(StepFailure::TargetRead);
-        if(!target(api,body))return fail(StepFailure::TargetIdentity);
+        if(!matches(body))return fail(StepFailure::TargetIdentity);
         if(!frame.timingValid||frame.timingFallback||!std::isfinite(frame.substepSeconds)||frame.substepSeconds<=0.000001f||frame.substepSeconds>0.25f)return fail(StepFailure::Timing);
         if(physics_math::translationDeltaGameUnits(_lastTarget,body.world)>physics_math::kDivergenceTeleportDistanceGameUnits)return fail(StepFailure::Teleport);
         if(physics_math::rotationDeltaDegrees(_lastTarget,body.world)>90)return fail(StepFailure::Rotation);
