@@ -63,7 +63,20 @@ namespace scissors {
         Contact _contact{};
         havok::OwnedBody _anchor;
         havok::physics::OwnedConstraint _slider;
-        bool _pair{},_deep{},_skewered{};
+        // Where the blade stands with the body it met; it only moves forward
+        // until release. Free and Caught have no slider, the rest have one
+        // (_slider). Skin, Deep and Skewered have each dealt their strike.
+        enum class Stage : std::uint8_t {
+            Free,     // contacts are judged
+            Caught,   // a slow tip held where it met him while the push builds (_catch)
+            Gap,      // sliding between the collision shape and the skin
+            Skin,     // the tip is past the skin
+            Deep,     // past the body part's deep depth
+            Skewered  // the tip has left the skin on the far side
+        };
+        Stage _stage{Stage::Free};
+        // ROCK holds this slot's weapon contact exclusion for the target.
+        bool _pair{};
         // The skin along the blade's line at entry: where it lies past the
         // tip's first contact (game units, positive when the shape stood off
         // the skin), the entry point in the body's frame, and how far past
@@ -71,7 +84,6 @@ namespace scissors {
         // does not within the blade's reach).
         float _skinGap{},_exitDepth{};
         RE::NiPoint3 _skinLocal{};
-        bool _inSkin{};
         float _entrySpeed{};
         blade::Part _part{};
         blade::Resistance _resistance{};
@@ -85,8 +97,9 @@ namespace scissors {
         bool _pushing{};
         // A slow tip-first touch held where it met him while the hand's push
         // builds (BladePolicy kCatchMs): the contact, the weapon in the
-        // struck body's frame at that moment and when.
-        struct Catch {bool active{};Contact contact{};RE::NiTransform weaponInTarget{};std::uint64_t start{};} _catch;
+        // struck body's frame at that moment and when. Meaningful in Stage::Caught.
+        struct Catch {Contact contact{};RE::NiTransform weaponInTarget{};std::uint64_t start{};} _catch;
+        void dropCatch() {_catch={};if(_stage==Stage::Caught)_stage=Stage::Free;}
         // The slider's zero, measured from the first contact along the blade:
         // 0 for an entry, the depth already reached for a resumed blade.
         float _sliderShift{};
@@ -103,7 +116,7 @@ namespace scissors {
             float reached{},skinGap{},exitDepth{},entrySpeed{};
             RE::NiPoint3 skinLocal{};
             blade::Part part{};
-            bool deep{},skewered{};
+            Stage stage{Stage::Skin}; // Skin or further: a blade is lodged only past the skin
         } _lodge;
         static constexpr std::uint64_t kResumeMs=600000,kResumeWindowMs=500;
         // This frame's command carried the lodge mark; when the weapon then

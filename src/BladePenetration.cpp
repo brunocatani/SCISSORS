@@ -105,7 +105,7 @@ namespace scissors {
             // Off the constraint owner thread the framework queues the removal.
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             if(!guard.active()||!api.havok.constraints.retire(guard,_slider))_slider={};
-            spdlog::info("BLADE released: slot={} target={} depth={:.1f}gu skin={} reason={}",_slot,_contact.target.body,_reached-_skinGap,_inSkin,reason);
+            spdlog::info("BLADE released: slot={} target={} depth={:.1f}gu skin={} reason={}",_slot,_contact.target.body,_reached-_skinGap,_stage>=Stage::Skin,reason);
             if(telemetry::active()) {
                 telemetry::Payload p{};p.event=telemetry::Event::BladeRelease;p.index=static_cast<std::uint8_t>(_slot);
                 p.surface=telemetry::Surface::Blade;p.weaponForm=_form;p.targetBody=_contact.target.body;p.value[0]=_depth;p.value[1]=_reached-_skinGap;
@@ -114,7 +114,7 @@ namespace scissors {
             }
         }
         _depth=_reached=_friction=_skinGap=0;_exitDepth=kNaN;_skinLocal={};
-        _deep=_skewered=_inSkin=_pushing=_lodgeMarked=false;_offLine=0;_push={};
+        _stage=Stage::Free;_pushing=_lodgeMarked=false;_offLine=0;_push={};
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_catch={};_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
@@ -171,7 +171,7 @@ namespace scissors {
         _sliderShift=_lodge.reached;_pair=true;
         _entry=_lodge.entry;_lastTarget=targetBody.world;_reached=_lodge.reached;_friction=0;
         _skinGap=_lodge.skinGap;_exitDepth=_lodge.exitDepth;_skinLocal=_lodge.skinLocal;_entrySpeed=_lodge.entrySpeed;_part=_lodge.part;
-        _deep=_lodge.deep;_skewered=_lodge.skewered;_inSkin=true;_pushing=false;_offLine=0;_push={};
+        _stage=(std::max)(Stage::Skin,_lodge.stage);_pushing=false;_offLine=0;_push={};
         _physicsFailed.store(StepFailure::None,std::memory_order_release);api.native->activateWeapon(api.owner,_slot);
         spdlog::info("BLADE resumed: slot={} target={} depth={:.1f}gu after={}ms",_slot,_contact.target.body,_reached-_skinGap,now-_lodge.milliseconds);
         _lodge={};
@@ -182,7 +182,7 @@ namespace scissors {
         // sent this frame); remember it for when the hand takes it again.
         if(_slider.valid()&&_lodgeMarked&&_contact.valid) {
             _lodge={true,_form,milliseconds(),_contact,_entry,math::composeTransforms(math::invertTransform(_lastTarget),_lastPhysical),
-                _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_deep,_skewered};
+                _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_stage};
         }
         release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
         _source=_weapon=ni::kInvalidBody;
@@ -194,6 +194,8 @@ namespace scissors {
         _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
         const auto requested=fromApi(frame.requestedWeapon);
         const bool active=_slider.valid();
+        // A slider lost outside release() leaves no stage behind.
+        if(!active&&_stage>=Stage::Gap)_stage=Stage::Free;
         if(!api.settings.penetration||!api.settings.collision||!api.havok.ready()) {
             if(active){abandon("disabled");return;}
             if(_blade.valid||_anchor.valid())retire(api);return;
@@ -226,7 +228,7 @@ namespace scissors {
             if(reason){abandon(reason);return;}
         }
         _blade=next;_world=frame.frame.world;_weapon=frame.body;_scale=frame.requestedWeapon.scale;_center=fromApi(frame.centerWeaponLocal);
-        if(!_blade.valid||frame.supportOwnsPose){_catch={};return;}
+        if(!_blade.valid||frame.supportOwnsPose){dropCatch();return;}
         const float depth=frame.primaryGripValid?blade::maximumDepth(_blade,fromApi(frame.primaryGripLocal),_scale,frame.frame.havokToGame):0;
         if(depth<=0){if(active)abandon("grip-depth-unavailable");return;}
         const float extent=(std::max)(depth,blade::kWithdrawalClearanceGame+1);
@@ -248,7 +250,7 @@ namespace scissors {
         const auto physical=blade::weaponFromBody(weaponBody.world,_center,_scale);
         havok::BodySample targetBody{};
         bool resumed=false;
-        if(!active&&_lodge.valid&&!_catch.active)resumed=resume(api,frame,physical,weaponBody,depth);
+        if(!active&&_lodge.valid&&_stage!=Stage::Caught)resumed=resume(api,frame,physical,weaponBody,depth);
         if(resumed) {
             if(!target(api,targetBody)){abandon("target-lost");return;}
         } else if(!active) {
@@ -257,12 +259,12 @@ namespace scissors {
             // was caught.
             RE::NiTransform gauge=physical;
             float caughtSpeed=-1.0f;
-            if(_catch.active) {
+            if(_stage==Stage::Caught) {
                 _contact=_catch.contact;
-                if(!target(api,targetBody)){_catch={};_contact={};return;}
+                if(!target(api,targetBody)){dropCatch();_contact={};return;}
                 gauge=math::composeTransforms(targetBody.world,_catch.weaponInTarget);
                 RE::NiPoint3 caught{};
-                if(!blade::axisWorld(_blade,gauge,caught)){_catch={};_contact={};return;}
+                if(!blade::axisWorld(_blade,gauge,caught)){dropCatch();_contact={};return;}
                 const auto offset=blade::difference(math::localPointToWorld(requested,_blade.tipLocal),math::localPointToWorld(gauge,_blade.tipLocal));
                 const float along=blade::dot(offset,caught);
                 const auto side=blade::difference(offset,scaled(caught,along));
@@ -272,7 +274,7 @@ namespace scissors {
                 if(letGo) {
                     spdlog::info("BLADE catch released: slot={} target={} reason={} press={:.1f}gu slip={:.1f}gu after={}ms",
                         _slot,_catch.contact.target.body,letGo,along,slip,now-_catch.start);
-                    _catch={};_contact={};return;
+                    dropCatch();_contact={};return;
                 }
                 if(along<blade::pressureLead(0.0f)) {
                     // Hold the tip where it met him, nudged on along the blade.
@@ -282,7 +284,7 @@ namespace scissors {
                 }
                 // It enters on the push; it struck him at the speed it arrived with.
                 caughtSpeed=std::sqrt(blade::dot(_catch.contact.impact,_catch.contact.impact))/perMeter;
-                candidate=_catch.contact;candidate.milliseconds=now;candidate.impact={};_catch={};
+                candidate=_catch.contact;candidate.milliseconds=now;candidate.impact={};dropCatch();
             } else {
                 if(_contacts.busy.test_and_set(std::memory_order_acquire))return;
                 candidate=_contacts.value;
@@ -330,7 +332,7 @@ namespace scissors {
             entry=blade::evaluateEntry(_blade,gauge,requested,point,skinInto,candidate.impact,perMeter);
             if(entry.catchable&&entry.normalCosine>=blade::kEntryNormalCosine) {
                 // A slow tip on his skin: it catches there while the push builds.
-                _catch={true,candidate,math::composeTransforms(math::invertTransform(targetPose),physical),now};
+                _catch={candidate,math::composeTransforms(math::invertTransform(targetPose),physical),now};_stage=Stage::Caught;
                 spdlog::info("BLADE caught: slot={} target={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu",
                     _slot,candidate.target.body,entry.speedMeters,entry.travelCosine,entry.normalCosine,entry.pressure*entry.pressureCosine,gap);
                 auto hold=physical;hold.translate=sum(hold.translate,scaled(axis,0.3f));
@@ -344,7 +346,7 @@ namespace scissors {
             if(!attach(api,weaponBody,targetBody,tip,axis,-extent,depth+gap))return;
             _sliderShift=0;
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
-            _deep=_skewered=_inSkin=_pushing=false;_offLine=0;_push={};
+            _stage=Stage::Gap;_pushing=false;_offLine=0;_push={};
             _skinGap=gap;_exitDepth=crossing.exit>crossing.entry+0.5f?crossing.exit-crossing.entry:kNaN;
             _skinLocal=math::worldPointToLocal(targetPose,sum(tip,scaled(axis,gap)));
             _entrySpeed=caughtSpeed>=0.0f&&std::isfinite(caughtSpeed)?caughtSpeed:entry.speedMeters;
@@ -369,7 +371,7 @@ namespace scissors {
         const auto command=blade::guide(_blade,_entry,targetPose,requested,limit);
         const auto actual=blade::guide(_blade,_entry,targetPose,physical,limit);
         if(!command.valid||!actual.valid){abandon("invalid-guide");return;}
-        if(blade::withdrawn(command.requestedDepth,actual.requestedDepth)){release(api,_inSkin?"withdrawn":"withdrawn-before-skin");return;}
+        if(blade::withdrawn(command.requestedDepth,actual.requestedDepth)){release(api,_stage>=Stage::Skin?"withdrawn":"withdrawn-before-skin");return;}
         if(physics_math::translationDeltaGameUnits(requested,physical)>frame.recoveryDistanceGame){abandon("tracking-discontinuity");return;}
         // The physical point, not the controller, decides depth: from the
         // first contact, and past the skin.
@@ -425,20 +427,20 @@ namespace scissors {
         };
         // The tip breaking the skin strikes once, as it went in (PhysicalMelee
         // skips it when the stroke's own contact already struck him).
-        if(axial&&!_inSkin&&inSkin>0) {
-            _inSkin=true;
+        if(axial&&_stage==Stage::Gap&&inSkin>0) {
+            _stage=Stage::Skin;
             event((std::max)(physical_melee::damageScale(physical_melee::Kind::Pierce,_entrySpeed),kEntryMinimumDamageScale),"entry",native_melee::Phase::Entry);
-        } else if(axial&&_inSkin&&!_deep&&inSkin>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
-            _deep=true;event(penetration.deepDamageScale,"deep",native_melee::Phase::Deep);
-        } else if(axial&&_deep&&!_skewered&&std::isfinite(_exitDepth)&&inSkin>=(std::max)(_exitDepth,blade::kSkewerDepthMeters*perMeter)) {
+        } else if(axial&&_stage==Stage::Skin&&inSkin>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
+            _stage=Stage::Deep;event(penetration.deepDamageScale,"deep",native_melee::Phase::Deep);
+        } else if(axial&&_stage==Stage::Deep&&std::isfinite(_exitDepth)&&inSkin>=(std::max)(_exitDepth,blade::kSkewerDepthMeters*perMeter)) {
             // Blade & Sorcery's skewer: the tip has left the skin on the far side.
-            _skewered=true;event(penetration.skewerDamageScale,"skewer",native_melee::Phase::Skewer);
+            _stage=Stage::Skewered;event(penetration.skewerDamageScale,"skewer",native_melee::Phase::Skewer);
         }
         _reached=reached;_lastPhysical=physical;
         output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(command.weaponWorld);output.presentation=toApi(physical);
         // Past his skin the blade is held by him: let go now and ROCK leaves it
         // lodged in this body instead of dropping it.
-        _lodgeMarked=_inSkin&&inSkin>0;
+        _lodgeMarked=_stage>=Stage::Skin&&inSkin>0;
         if(_lodgeMarked){output.lodged=1;output.lodgeTarget=_contact.target;}
     }
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {
