@@ -62,6 +62,16 @@ namespace scissors::decals {
         RE::NiPoint3 entryNormal{},exitNormal{},nearPoint{},nearNormal{};
     };
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept;
+    // While one is alive on a thread, crossSkin and place on that thread pose
+    // each skinned mesh once and reuse it. Open one around a single hit's or
+    // placement's synchronous work only, never across frames: the actor's
+    // pose and meshes must not change while it is open. Sessions nest.
+    class SkinSession {
+    public:
+        SkinSession() noexcept;
+        ~SkinSession();
+        SkinSession(const SkinSession&)=delete;SkinSession& operator=(const SkinSession&)=delete;
+    };
     // The actor's decal node (BGSDecalNode, a child of its fade node), which
     // holds a node and meshes for every kept wound. Scene walks for limbs,
     // bones or body parts skip it: it grows without bound while decals stay.

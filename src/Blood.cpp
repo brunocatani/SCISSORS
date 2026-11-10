@@ -574,6 +574,7 @@ namespace scissors::blood {
         void placeNow(RE::Actor& target,const Hit& hit,Random& random) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            const decals::SkinSession posedOnce; // the wound, its face share and an exit wound cross the same skin
             const auto m=motion(hit);
             decals::Placement p{};float side{};
             const bool placed=woundAt(skin,cell,hit,hit.plan,hit.point,hit.outward,hit.skin,m,random,p,side);
@@ -631,6 +632,8 @@ namespace scissors::blood {
             try {
                 hits.fetch_add(1,std::memory_order_relaxed);
                 if(bloodlessBody(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
+                // One hit crosses his skin for the wound's place and again for each decal it lays.
+                const decals::SkinSession posedOnce;
                 static thread_local Random random{0x6C8E9CF5u};
                 Hit hit{};
                 const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
@@ -812,6 +815,7 @@ namespace scissors::blood {
         void placeAlong(RE::Actor& target,const Hit& hit,const SwingPath& path) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            const decals::SkinSession posedOnce;
             Vec normal{};
             if(!unit(path.normal,normal))normal=hit.outward;
             const Vec middle=mul(add(path.start,path.end),0.5f);

@@ -263,6 +263,76 @@ namespace scissors::decals {
             Posed(Posed&& other) noexcept:part(other.part),blocks(std::exchange(other.blocks,nullptr)),indices(other.indices),triangles(other.triangles),points(std::move(other.points)) {}
             ~Posed(){if(blocks)engine.releaseReadBack(engine.renderer,blocks);}
         };
+        // One mesh as the decal builder poses it now: world positions and the
+        // index list it draws with. CPU skinning is what a wound costs, and one
+        // hit asks for the same meshes several times (the wound's crossing, the
+        // face cover's centre, each face part's pose, an exit wound), so while a
+        // SkinSession is open on a thread each mesh is posed once there. The
+        // pose cannot change inside one synchronous call chain, so the answers
+        // are the ones a fresh pose would give. `usable` false: a mesh that
+        // cannot be read without the GPU, remembered so it is not asked again.
+        struct SkinnedMesh {
+            void* mesh{};void* rendererData{};std::uint16_t vertices{};bool usable{};std::uint32_t triangles{};
+            std::vector<RE::NiPoint3> world;std::vector<std::uint16_t> indices;
+        };
+        struct SkinCache {std::uint32_t sessions{};std::size_t used{};std::vector<SkinnedMesh> entries;};
+        SkinCache& skinCache() {thread_local SkinCache cache;return cache;}
+        // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
+        // (+0x8) and not pending (+0x4C).
+        bool onCpu(void* holder) {return holder&&at<void*>(holder,0x8)&&!at<std::uint8_t>(holder,0x4C);}
+        // The builder's steps (14071F0D0): read the mesh back, take the custom
+        // index buffer a dismembered sub-index shape draws with (+0x200, its
+        // count at +0x1C0 of the +0x68 cast), skin on the CPU. Meshes without
+        // CPU copies are skipped: reading them back would stall the hit thread
+        // on the GPU. The pointer holds until the next call on this thread.
+        const SkinnedMesh* skinnedMesh(void* mesh) {
+            auto& cache=skinCache();
+            const auto vertices=at<std::uint16_t>(mesh,kVertices);
+            void* rendererData=at<void*>(mesh,kRendererData);
+            if(!vertices||!rendererData)return nullptr;
+            if(!cache.sessions)cache.used=0;
+            for(std::size_t i=0;i<cache.used;++i) {
+                const auto& known=cache.entries[i];
+                if(known.mesh==mesh&&known.rendererData==rendererData&&known.vertices==vertices)return known.usable?&known:nullptr;
+            }
+            if(cache.used==cache.entries.size())cache.entries.emplace_back();
+            auto& entry=cache.entries[cache.used++];
+            entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;
+            if(!onCpu(at<void*>(rendererData,0x8))||!onCpu(at<void*>(rendererData,0x10)))return nullptr;
+            void* customBuffer=vcall<void*>(mesh,0x200);
+            void* subIndex=vcall<void*>(mesh,0x68);
+            const bool custom=customBuffer&&subIndex;
+            if(custom&&!onCpu(customBuffer))return nullptr;
+            auto* blocks=engine.readBack(engine.renderer,rendererData,true);
+            if(!blocks)return nullptr;
+            auto* customBlocks=custom?engine.readBackIndices(engine.renderer,customBuffer,true):nullptr;
+            const auto* indexBlocks=custom?customBlocks:blocks;
+            const std::uint32_t triangles=custom?at<std::uint32_t>(subIndex,0x1C0)/3:at<std::uint32_t>(mesh,kTriangles);
+            const auto* indices=indexBlocks&&indexBlocks[0]==0?reinterpret_cast<const std::uint16_t*>(indexBlocks[6]):nullptr;
+            if(indices&&blocks[0]==0&&blocks[5]&&triangles) {
+                thread_local std::vector<float> positions;
+                positions.resize(static_cast<std::size_t>(vertices)*4);
+                engine.skinOnCpu(mesh,positions.data(),nullptr,*engine.frame,blocks);
+                const auto& origin=at<RE::NiPoint3>(mesh,kWorld+0x30);
+                entry.world.resize(vertices);
+                for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
+                entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
+                entry.triangles=triangles;entry.usable=true;
+            }
+            if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
+            engine.releaseReadBack(engine.renderer,blocks);
+            return entry.usable?&entry:nullptr;
+        }
+        // A mesh this thread's open session has already posed, or null.
+        const SkinnedMesh* posedInSession(void* mesh,std::uint16_t vertices) {
+            auto& cache=skinCache();
+            if(!cache.sessions)return nullptr;
+            for(std::size_t i=0;i<cache.used;++i) {
+                const auto& known=cache.entries[i];
+                if(known.mesh==mesh&&known.rendererData==at<void*>(mesh,kRendererData)&&known.vertices==vertices&&known.usable)return &known;
+            }
+            return nullptr;
+        }
         bool pose(void* part,const RE::NiPoint3& surface,Posed& posed) {
             const auto desc=engine.vertexDesc(part);
             const auto vertices=at<std::uint16_t>(part,kVertices);const auto triangles=at<std::uint32_t>(part,kTriangles);
@@ -274,6 +344,11 @@ namespace scissors::decals {
             posed.indices=reinterpret_cast<const std::uint16_t*>(posed.blocks[0]==0?posed.blocks[6]:static_cast<std::uint32_t>(posed.blocks[4])+posed.blocks[5]);
             if(!posed.indices)return false;
             posed.part=part;posed.triangles=triangles;
+            if(const auto* known=posedInSession(part,vertices)) {
+                posed.points.resize(vertices);
+                for(std::size_t i=0;i<vertices;++i)posed.points[i]={known->world[i].x-surface.x,known->world[i].y-surface.y,known->world[i].z-surface.z};
+                return true;
+            }
             thread_local std::vector<float> skinned;
             skinned.resize(static_cast<std::size_t>(vertices)*4);
             engine.skinOnCpu(part,skinned.data(),nullptr,*engine.frame,posed.blocks);
@@ -428,35 +503,15 @@ namespace scissors::decals {
                 for(std::uint16_t i=0;children&&i<count;++i)findFaceParts(children[i],position,reach,found,depth+1);
             }
         }
-        // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
-        // (+0x8) and not pending (+0x4C).
-        bool onCpu(void* holder) {return holder&&at<void*>(holder,0x8)&&!at<std::uint8_t>(holder,0x4C);}
         // Where a line crosses one skinned mesh as currently posed: the nearest
-        // and farthest triangle hits within [0, length]. The builder's steps
-        // (14071F0D0): read the mesh back, take the custom index buffer a
-        // dismembered sub-index shape draws with (+0x200, its count at +0x1C0 of
-        // the +0x68 cast), skin on the CPU. Meshes without CPU copies are
-        // skipped: reading them back would stall the hit thread on the GPU.
+        // and farthest triangle hits within [0, length].
         void crossMesh(void* mesh,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) {
-            const auto vertices=at<std::uint16_t>(mesh,kVertices);
-            void* rendererData=at<void*>(mesh,kRendererData);
-            if(!vertices||!rendererData||!onCpu(at<void*>(rendererData,0x8))||!onCpu(at<void*>(rendererData,0x10)))return;
-            void* customBuffer=vcall<void*>(mesh,0x200);
-            void* subIndex=vcall<void*>(mesh,0x68);
-            const bool custom=customBuffer&&subIndex;
-            if(custom&&!onCpu(customBuffer))return;
-            auto* blocks=engine.readBack(engine.renderer,rendererData,true);
-            if(!blocks)return;
-            auto* customBlocks=custom?engine.readBackIndices(engine.renderer,customBuffer,true):nullptr;
-            const auto* indexBlocks=custom?customBlocks:blocks;
-            const std::uint32_t triangles=custom?at<std::uint32_t>(subIndex,0x1C0)/3:at<std::uint32_t>(mesh,kTriangles);
-            const auto* indices=indexBlocks&&indexBlocks[0]==0?reinterpret_cast<const std::uint16_t*>(indexBlocks[6]):nullptr;
-            if(indices&&blocks[0]==0&&blocks[5]&&triangles) {
-                thread_local std::vector<float> positions;
-                positions.resize(static_cast<std::size_t>(vertices)*4);
-                engine.skinOnCpu(mesh,positions.data(),nullptr,*engine.frame,blocks);
-                const auto& origin=at<RE::NiPoint3>(mesh,kWorld+0x30);
-                const auto point=[&](std::uint16_t i){return RE::NiPoint3{positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};};
+            const auto* skinned=skinnedMesh(mesh);
+            if(!skinned)return;
+            {
+                const std::uint32_t vertices=skinned->vertices,triangles=skinned->triangles;
+                const auto* indices=skinned->indices.data();
+                const auto point=[&](std::uint16_t i)->const RE::NiPoint3&{return skinned->world[i];};
                 const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
                 for(std::uint32_t t=0;t<triangles;++t) {
                     const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
@@ -499,8 +554,6 @@ namespace scissors::decals {
                     if(unit(sum,normal)){crossing.nearby=true;crossing.nearDistance=std::sqrt(best);crossing.nearPoint=point(static_cast<std::uint16_t>(nearest));crossing.nearNormal=normal;}
                 }
             }
-            if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
-            engine.releaseReadBack(engine.renderer,blocks);
         }
         // The meshes of an actor a line can cross: skinned, opaque geometry
         // (hair, lashes and eye wetness are alpha tested) without eye data,
@@ -572,6 +625,8 @@ namespace scissors::decals {
             std::memcpy(&direction,record.bytes.data()+0x40,sizeof(direction));
             std::memcpy(&side,record.bytes.data()+0x8C,sizeof(side));
             if(!unit(direction,into)||!std::isfinite(side)||side<=0.0f)return;
+            // The centre's crossing and each part's pose below ask for the same face meshes.
+            const SkinSession session;
             // Face parts the decal cube can reach.
             std::vector<void*> parts;findFaceParts(root,position,side*0.87f,parts,0);
             if(parts.empty())return;
@@ -821,6 +876,8 @@ namespace scissors::decals {
         std::scoped_lock lock(keptLock);
         for(const auto& entry:faceCopies)if(entry.copy&&entry.head)followHead(entry.copy.get(),entry.head.get());
     }
+    SkinSession::SkinSession() noexcept {++skinCache().sessions;}
+    SkinSession::~SkinSession() {auto& cache=skinCache();if(!--cache.sessions)cache.used=0;}
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept {
         crossing={};
         RE::NiPoint3 along{};
