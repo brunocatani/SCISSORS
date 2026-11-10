@@ -16,6 +16,11 @@ namespace scissors::profile {
     inline constexpr std::array<const char*,static_cast<std::size_t>(Section::Count)> kNames{
         "frame","ragdollUpdate","npcUpdate","npcDiscover","npcScan","fistUpdate","npcStep","weaponUpdate","meleeUpdate","bladeUpdate",
         "weaponStep","weaponContact","handContact","driveToPose","postPhysics","nodeFromBody"};
+    // Sections timed inside another one (npcDiscover and npcScan in npcUpdate, meleeUpdate and
+    // bladeUpdate in weaponUpdate): listed, but left out of the report's total.
+    inline constexpr std::array<bool,static_cast<std::size_t>(Section::Count)> kNested{
+        false,false,false,true,true,false,false,false,true,true,
+        false,false,false,false,false,false};
     struct Totals {std::atomic<std::uint64_t> ticks{},calls{},maxTicks{};};
     inline std::atomic<bool> enabled{};
     inline std::array<Totals,static_cast<std::size_t>(Section::Count)> totals{};

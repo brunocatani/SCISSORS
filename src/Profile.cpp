@@ -28,7 +28,8 @@ namespace scissors::profile {
             const auto ticks=totals[i].ticks.exchange(0,std::memory_order_relaxed),calls=totals[i].calls.exchange(0,std::memory_order_relaxed);
             const auto peak=totals[i].maxTicks.exchange(0,std::memory_order_relaxed);
             if(!calls)continue;
-            const double perFrame=static_cast<double>(ticks)*toMs/static_cast<double>(frames);sum+=perFrame;
+            const double perFrame=static_cast<double>(ticks)*toMs/static_cast<double>(frames);
+            if(!kNested[i])sum+=perFrame;
             line+=fmt::format(" {}={:.3f}ms/f({}x,max {:.3f})",kNames[i],perFrame,calls/frames,static_cast<double>(peak)*toMs);
         }
         // Slow frames: intervals over 1.5x the window's mean frame time.
