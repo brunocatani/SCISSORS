@@ -4,6 +4,7 @@
 #include "PowerArmor.h"
 #include "ShapeView.h"
 #include <RE/Bethesda/BSPointerHandle.h>
+#include <algorithm>
 #include <array>
 
 namespace scissors {
@@ -14,7 +15,27 @@ namespace scissors {
             std::array<char,40> name{};
             std::uintptr_t shape{};      // the body's shape: the source's, or a power armor hull
             std::uint32_t generation{};  // advances with every body created, for its touch target
-            bool enabled{},failed{},seen{};
+            // The supplemental body's life. None: no body. Pooled: a body that
+            // collides with nothing, until the substep drive has placed it on its
+            // source. Active: it collides and follows the source. Failed: creating,
+            // placing, driving or filtering it failed; Update retires the body and
+            // tries again after `retry`, which doubles with each failure in a row
+            // (kRetrySeconds to kRetryMaxSeconds), so one bad substep does not cost
+            // the limb its collision for as long as the actor stays in reach.
+            enum class State : std::uint8_t {None,Pooled,Active,Failed};
+            State state{State::None};
+            std::uint8_t failures{};     // in a row; forgotten after kHealthySeconds of Active
+            float retry{},healthy{};     // seconds until the next try; seconds Active
+            bool seen{};                 // scan's mark: the source is still in his scene
+            static constexpr float kRetrySeconds=1.0f,kRetryMaxSeconds=30.0f,kHealthySeconds=10.0f;
+            bool active() const {return state==State::Active;}
+            void fail() {
+                state=State::Failed;healthy=0;
+                retry=(std::min)(kRetryMaxSeconds,kRetrySeconds*static_cast<float>(1u<<(std::min)(failures,std::uint8_t{5})));
+                if(failures<255)++failures;
+            }
+            // The body is gone for a reason that is no failure (collision off, armor changed).
+            void reset() {state=State::None;failures=0;retry=healthy=0;}
         };
         struct Actor {
             RE::ActorHandle handle{};
