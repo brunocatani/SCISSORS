@@ -689,6 +689,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr const char* kTurnBoneNames[kTurnBones]{"RArm_Hand","LArm_Hand","RLeg_Foot","LLeg_Foot","Chest"};
         struct NodeTurn {std::atomic<std::uintptr_t> node{};std::atomic<std::uint64_t> xy{},zw{};};
         std::array<NodeTurn,Runtime::kActorCapacity*kTurnBones> nodeTurns{};
+        // The body-to-node hook sees every dynamic body's node each frame and nearly none is a
+        // turned one: one bit per listed node, by address, answers "not listed" with a single
+        // load. Only Update lists nodes (publishDrivers), setting the bits before the nodes;
+        // an owner retired on another thread leaves its bits until the next listing, which
+        // only costs the scan.
+        constexpr std::size_t kTurnFilterWords=8;
+        std::array<std::atomic<std::uint64_t>,kTurnFilterWords> turnFilter{};
+        std::size_t turnFilterBit(std::uintptr_t node) noexcept {return static_cast<std::size_t>((node>>4)^(node>>13))&(kTurnFilterWords*64-1);}
+        bool maybeTurned(std::uintptr_t node) noexcept {
+            const auto bit=turnFilterBit(node);
+            return (turnFilter[bit>>6].load(std::memory_order_acquire)>>(bit&63))&1;
+        }
         // A foot stuck on a prop must not spin its node around.
         constexpr float kMaxFootTurnRadians=1.05f;
         struct TurnBones {std::uintptr_t skeleton{};std::array<std::int16_t,kTurnBones> animation{},ragdoll{};};
@@ -1523,7 +1535,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void turnedNodeFromBody(void* collision,float* world) noexcept {
             const profile::Scope scope{profile::Section::NodeFromBody};
             const auto node=collision?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collision)+kCollisionNode):0;
-            for(std::size_t i=0;node&&i<nodeTurns.size();++i) {
+            for(std::size_t i=0;node&&maybeTurned(node)&&i<nodeTurns.size();++i) {
                 if(nodeTurns[i].node.load(std::memory_order_acquire)!=node)continue;
                 const auto xy=nodeTurns[i].xy.load(std::memory_order_relaxed),zw=nodeTurns[i].zw.load(std::memory_order_relaxed);
                 // The two halves can come from different updates of a slowly changing turn.
@@ -1649,6 +1661,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         void publishDrivers(std::uintptr_t manager,const std::uintptr_t* graphs,const std::uintptr_t* drivers,std::uint32_t count,const std::array<std::uintptr_t,kTurnBones>& turned,float scale) {
             for(std::size_t i=0;i<ownedManagers.size();++i)if(ownedManagers[i].load(std::memory_order_relaxed)==manager) {
                 ownerScales[i].store(scale,std::memory_order_relaxed);
+                // The filter over every other owner's nodes and this one's new ones.
+                std::array<std::uint64_t,kTurnFilterWords> filter{};
+                const auto list=[&](std::uintptr_t node){if(node){const auto bit=turnFilterBit(node);filter[bit>>6]|=std::uint64_t{1}<<(bit&63);}};
+                for(std::size_t t=0;t<nodeTurns.size();++t)if(t/kTurnBones!=i)list(nodeTurns[t].node.load(std::memory_order_acquire));
+                for(const auto node:turned)list(node);
+                for(std::size_t w=0;w<kTurnFilterWords;++w)turnFilter[w].store(filter[w],std::memory_order_release);
                 for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
                 for(std::uint32_t g=0;g<count;++g){ownedGraphs[i*Runtime::kGraphCapacity+g].store(graphs[g],std::memory_order_release);ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
                 return;
