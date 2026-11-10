@@ -194,14 +194,29 @@ namespace scissors::held_actors {
             // Live-limb grabs only: the active ragdoll owns the actor.
             if(actor&&active_ragdoll::owns(actor)) {
                 auto* held=find(state.targetFormId);
-                if(!held)for(auto& slot:_held)if(!slot.form){slot={};slot.handle=actor->GetHandle();slot.form=state.targetFormId;held=&slot;
-                    spdlog::info("Held NPC {:08X} taken: body={} hostile={} teammate={}",slot.form,state.primaryBodyId,actor->GetHostileToActor(player),RE::IsPlayerTeammate(*actor));
-                    // PLANCK: a nearly dead actor collapses when grabbed.
-                    if(actor->GetActorValue(*RE::ActorValue::GetSingleton()->health)<kGrabKnockdownHealth){releaseHand(api,state);held->pendingKnock=kPendingKnockSeconds;held->knockReason="grabbed at low health";}
-                    break;}
+                if(!held) {
+                    Held* slot=nullptr;
+                    for(auto& candidate:_held)if(!candidate.form){slot=&candidate;break;}
+                    // Both slots can remember NPCs no hand is on (an assaulted one stays
+                    // until he calms down): the one let go longest ago makes room, or the
+                    // NPC now in the hand would be neither led nor counted.
+                    if(!slot)for(auto& candidate:_held)
+                        if(candidate.sinceTouched>0&&!candidate.steering&&candidate.pendingKnock<=0&&(!slot||candidate.sinceTouched>slot->sinceTouched))slot=&candidate;
+                    if(slot) {
+                        if(slot->form)spdlog::info("Held NPC {:08X} forgotten after {:.1f} s untouched: {:08X} takes his place",slot->form,slot->sinceTouched,state.targetFormId);
+                        *slot={};slot->handle=actor->GetHandle();slot->form=state.targetFormId;held=slot;
+                        spdlog::info("Held NPC {:08X} taken: body={} hostile={} teammate={}",slot->form,state.primaryBodyId,actor->GetHostileToActor(player),RE::IsPlayerTeammate(*actor));
+                        // PLANCK: a nearly dead actor collapses when grabbed.
+                        if(actor->GetActorValue(*RE::ActorValue::GetSingleton()->health)<kGrabKnockdownHealth){releaseHand(api,state);held->pendingKnock=kPendingKnockSeconds;held->knockReason="grabbed at low health";}
+                    }
+                }
                 if(held) {
-                    // The first hand on him steers; a new limb sets a new rest.
-                    if(!held->hands&&held->body!=state.primaryBodyId){release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;}
+                    // The first hand on him steers; a new limb sets a new rest, and
+                    // whether it is a foot (which is never led) goes with the limb.
+                    if(!held->hands&&held->body!=state.primaryBodyId) {
+                        release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;
+                        held->footHeld=footBone(api,state.primaryBodyId);
+                    }
                     held->hands|=1u<<i;
                     // How far the hand has drawn away from the limb since it took hold.
                     RE::NiPoint3 limb{};float pull=0.0f;
