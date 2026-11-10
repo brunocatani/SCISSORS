@@ -1800,11 +1800,20 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // skeleton's reference pose onto the other's (a mapping that misses its own
         // reference pose moves the bone even when the bodies are exactly on target).
         void reportMappers(std::uintptr_t driver) {
-            static std::uintptr_t reported{}; // Update thread
+            // Every skeleton reported this session (Update thread). One remembered value
+            // re-reported on each alternation between two skeleton types, several KB a time,
+            // and rotated whole minutes of the log away; a full table stops reporting.
+            static std::array<std::uintptr_t,32> reported{};
             const auto character=driver?read<std::uintptr_t>(driver+kDriverCharacter):0;const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
             const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
-            if(!animation||animation==reported)return;
-            reported=animation;
+            if(!animation)return;
+            auto* freeEntry=static_cast<std::uintptr_t*>(nullptr);
+            for(auto& entry:reported) {
+                if(entry==animation)return;
+                if(!entry&&!freeEntry)freeEntry=&entry;
+            }
+            if(!freeEntry)return;
+            *freeEntry=animation;
             const auto toAnimation=read<std::uintptr_t>(setup+kSetupRagdollToAnim),toRagdoll=read<std::uintptr_t>(setup+kSetupAnimToRagdoll);
             const auto ragdoll=toRagdoll?read<std::uintptr_t>(toRagdoll+kMapperB):0;
             if(!toAnimation||!ragdoll||read<std::uintptr_t>(toRagdoll+kMapperA)!=animation||read<std::uintptr_t>(toAnimation+kMapperA)!=ragdoll||read<std::uintptr_t>(toAnimation+kMapperB)!=animation) {
@@ -1990,9 +1999,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
                 return "?";
             };
+            // Round robin: a filled table (drivers change on every re-acquire) once described
+            // every driver on every report, each joint-limit line a few KB.
+            static std::size_t nextDescribed{};
             bool describe=true;
             for(auto& seen:described)if(seen==driver)describe=false;
-            if(describe)for(auto& seen:described)if(!seen){seen=driver;break;}
+            if(describe)described[nextDescribed++%described.size()]=driver;
             const auto base=REL::Module::get().base();
             std::string text,limits;
             for(std::int32_t c=0;c<count;++c) {
