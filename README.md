@@ -94,6 +94,8 @@ RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS
 | `ActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
 | `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
 | `ActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
+| `ActiveRagdollForceLimit` | `true` | With active ragdoll, an NPC's muscles have a limit, so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Off pulls every limb back to its animation at once. |
+| `RagdollMuscleForce` | `300` | With `ActiveRagdollForceLimit`, how strong an NPC's muscles are, in newtons for a 4 kg limb (25 to 3000). Lower gives way more but lets limbs lag behind fast animations; higher is stiffer. |
 | `ActiveRagdollArmsPassStatics` | `true` | With active ragdoll, a living NPC's arms pass through walls, furniture and other fixed objects so they never catch on them. They still hit you, your hands and weapons, other actors and loose or moving objects. |
 | `ActiveRagdollFootIk` | `true` | With active ragdoll, the game's foot placement shapes the pose the ragdoll aims at, so feet follow stairs and slopes. |
 | `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |

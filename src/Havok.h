@@ -6,6 +6,7 @@
 #include <RPS/Runtime/RuntimeModule.h>
 #include <RE/NetImmerse/NiTransform.h>
 #include <cstdint>
+#include <cstring>
 
 namespace RE { class NiCollisionObject; class TESObjectREFR; }
 
@@ -41,6 +42,15 @@ namespace scissors::havok {
                 linearVelocity.z + w.x * r.y - w.y * r.x };
         }
     };
+
+    // hknp packs a motion's inverse inertia (0-2) and inverse mass (3) as the
+    // high halves of floats (MotionState::packedInverseInertia).
+    inline float unpackHalf(std::int16_t packed) {
+        const auto bits = static_cast<std::uint32_t>(static_cast<std::uint16_t>(packed)) << 16;
+        float value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
 
     // NiStoredAxes row i is hknp body column i (ROCK TransformMath
     // hknpBodyColumnsToNiStoredAxes); translation scales between units.

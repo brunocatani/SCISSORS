@@ -97,11 +97,7 @@ namespace scissors::ragdoll_impacts {
             out=mul(value,1.0f/l);return true;
         }
         Vec toVec(const physics::Vector4& v){return {v.x,v.y,v.z};}
-        // hknp packs a motion's inverse inertia and mass as the high halves of floats.
-        float unpackHalf(std::int16_t packed) {
-            const auto bits=static_cast<std::uint32_t>(static_cast<std::uint16_t>(packed))<<16;
-            float value{};std::memcpy(&value,&bits,sizeof(value));return value;
-        }
+        using havok::unpackHalf;
         // Closest point to p on the segment a-b.
         Vec closestOnSegment(const Vec& p,const Vec& a,const Vec& b) {
             const auto ab=sub(b,a);const float span=dot(ab,ab);

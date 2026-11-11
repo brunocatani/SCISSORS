@@ -32,6 +32,7 @@ namespace scissors::configuration {
         ArmsPassStatics = 18,
         FootIk = 19,
         CaliberForce = 20,
+        ForceLimit = 21,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -45,6 +46,7 @@ namespace scissors::configuration {
         DeathClutchChance = 8,
         DeathSpasmChance = 9,
         DeathThrow = 10,
+        MuscleForce = 11,
     };
     enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
 
@@ -109,6 +111,8 @@ namespace scissors::configuration {
             "With ActiveRagdoll: the game's foot placement also shapes the pose the ragdoll aims at, so an NPC's feet follow stairs and slopes instead of the flat ground of the animation. Applies live."},
         Metadata{Setting::CaliberForce, Group::Developer, "CaliberBulletForce", true,
             "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
+        Metadata{Setting::ForceLimit, Group::Developer, "ActiveRagdollForceLimit", true,
+            "With ActiveRagdoll: an NPC's muscles have a limit (RagdollMuscleForce), so a limb gives way in proportion to what pushes or hits it: a little to a light touch, a lot to a heavy blow, and it comes back at the speed its muscles allow. Off pulls every limb back to its animation at once, whatever moved it. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
@@ -135,6 +139,8 @@ namespace scissors::configuration {
             "The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths."},
         NumberMetadata{Number::DeathThrow, Group::Developer, "RagdollDeathThrow", 0.2f, 0.0f, 1.0f, 0.05f,
             "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths."},
+        NumberMetadata{Number::MuscleForce, Group::Developer, "RagdollMuscleForce", 300.0f, 25.0f, 3000.0f, 25.0f,
+            "With ActiveRagdollForceLimit: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger). Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live."},
     };
 
     struct Snapshot {
