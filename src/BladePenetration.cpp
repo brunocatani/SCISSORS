@@ -92,9 +92,16 @@ namespace scissors {
             if(!recent||closing>approach.closing)approach={event.target,time,closing,impact};else approach.milliseconds=time;
             _contacts.busy.clear(std::memory_order_release);return;
         }
-        if(recent&&approach.closing>closing)impact=approach.impact;
+        float struck=closing;
+        if(recent&&approach.closing>closing){impact=approach.impact;struck=approach.closing;}
+        // The blade stopped on him or bouncing off must not replace the blow
+        // that came first: Update reads this once a frame, after every substep.
+        if(const auto& kept=_contacts.value;kept.valid&&kept.world==_world&&kept.generation==_generation&&kept.weapon==_weapon&&
+            kept.target==targetBody.identity&&time>=kept.milliseconds&&time-kept.milliseconds<=blade::kImpactKeepMs&&kept.closing>=struck) {
+            _contacts.busy.clear(std::memory_order_release);return;
+        }
         Contact contact{};contact.valid=true;contact.world=_world;contact.generation=_generation;contact.weapon=_weapon;contact.layer=event.targetLayer;
-        contact.milliseconds=time;contact.target=targetBody.identity;contact.impact=impact;
+        contact.milliseconds=time;contact.target=targetBody.identity;contact.impact=impact;contact.closing=struck;
         contact.pointLocal=math::worldPointToLocal(targetBody.world,point);
         contact.intoLocal=math::worldVectorToLocal(targetBody.world,RE::NiPoint3{-normal.x,-normal.y,-normal.z});
         _contacts.value=contact;
@@ -290,7 +297,7 @@ namespace scissors {
                 candidate=_contacts.value;
                 _contacts.busy.clear(std::memory_order_release);
                 if(!candidate.valid||candidate.world!=_world||candidate.generation!=_generation||candidate.weapon!=_weapon||
-                    now<candidate.milliseconds||now-candidate.milliseconds>100)return;
+                    now<candidate.milliseconds||now-candidate.milliseconds>blade::kImpactKeepMs)return;
                 _contact=candidate;if(!target(api,targetBody)){_contact={};return;}
             }
             auto* reference=api.havok.reference(targetBody);
@@ -402,11 +409,13 @@ namespace scissors {
             }
         }
         // The hand off the blade's line. A stuck blade holds the hand only so
-        // far: past the tear-out distance or turn it comes out, never dragging
-        // the hand after a moving NPC without limit. Short of that, the hand
-        // pushes a dynamic limb sideways with a limited force (B&S couples
-        // two force-limited drives: the hand's and the creature's pins).
+        // far and so long: past the tear-out distance or turn for the tear-out
+        // time it comes out, and the deeper it is the more of both it takes
+        // (BladePolicy). Short of that, the hand pushes a dynamic limb sideways
+        // with a limited force (B&S couples two force-limited drives: the
+        // hand's and the creature's pins).
         RE::NiPoint3 lateral{};float lateralDistance=0;
+        const float tearDistance=blade::tearOutDistance(inSkin);
         if(axial) {
             const auto offset=blade::difference(requested.translate,physical.translate);
             const float along=blade::dot(offset,axis);
@@ -414,9 +423,11 @@ namespace scissors {
             lateralDistance=std::sqrt(blade::dot(lateral,lateral));
             RE::NiPoint3 requestedAxis{};
             const bool turned=blade::axisWorld(_blade,requested,requestedAxis)&&blade::dot(requestedAxis,axis)<blade::kTearOutCosine;
-            _offLine=(std::isfinite(lateralDistance)&&lateralDistance>blade::kTearOutGame)||turned?_offLine+1:0;
-            if(_offLine>=blade::kTearOutFrames) {
-                spdlog::info("BLADE torn out: slot={} target={} off={:.1f}gu turned={} depth={:.1f}gu",_slot,_contact.target.body,lateralDistance,turned,inSkin);
+            const bool off=(std::isfinite(lateralDistance)&&lateralDistance>tearDistance)||turned;
+            _offLine=off?_offLine+(timed?delta:0.0f):0.0f;
+            if(_offLine>=blade::tearOutSeconds(inSkin)) {
+                spdlog::info("BLADE torn out: slot={} target={} off={:.1f}gu of {:.1f}gu turned={} for={:.0f}ms depth={:.1f}gu",
+                    _slot,_contact.target.body,lateralDistance,tearDistance,turned,_offLine*1000.0f,inSkin);
                 release(api,"torn-out");return;
             }
         }
@@ -426,7 +437,7 @@ namespace scissors {
             _push=scaled(lateral,force/lateralDistance);_pushing=true;
             // His limb gives way to the blade as it does to a hand holding it.
             if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR)
-                active_ragdoll::giveWay(reference,_contact.target.body,(std::min)(1.0f,lateralDistance/blade::kTearOutGame));
+                active_ragdoll::giveWay(reference,_contact.target.body,(std::min)(1.0f,lateralDistance/tearDistance));
         }
         const float speed=timed?(std::max)(0.0f,(reached-_reached)/delta):0.0f;
         const auto penetration=blade::penetration(_part);

@@ -266,16 +266,42 @@ namespace scissors::blade
     inline constexpr float kSkinSearchBackGame = 12.0f;
     inline constexpr float kSkinMaximumGapGame = 12.0f;
 
-    // The hand off the blade's line: past kTearOutGame (about 11 cm) for
-    // kTearOutFrames frames, or turned more than kTearOutCosine off the
-    // blade, it tears the blade out instead of the stuck blade holding the
-    // hand. Below that it pushes a dynamic limb with up to kPushMaxNewtons,
-    // kPushNewtonsPerMeter of lateral lead, against his own motors.
-    inline constexpr float kTearOutGame = 8.0f;
-    inline constexpr std::uint32_t kTearOutFrames = 3;
+    // A blade leaves him by being drawn back along itself (withdrawn). The
+    // hand off the blade's line tears it out only when it stays past the
+    // tear-out distance, or turned more than kTearOutCosine off the blade,
+    // for the tear-out time, and both grow with the tip's depth past his
+    // skin: a tip barely in is flicked out, a blade well in stays through his
+    // flinch, his step and his fall (Blade & Sorcery lets a blade wobble at
+    // the skin and locks it as it goes deeper). In seconds, never frames:
+    // three 90 Hz frames tore out every stab of a session within 0.3 s,
+    // because the stabbed limb moves under the blade faster than that.
+    // Short of the tear, the hand pushes a dynamic limb with up to
+    // kPushMaxNewtons, kPushNewtonsPerMeter of lateral lead, against his own
+    // motors.
+    inline constexpr float kTearOutGame = 8.0f;             // at the skin, about 11 cm
+    inline constexpr float kTearOutGamePerDepth = 1.5f;     // more per game unit of depth
+    inline constexpr float kTearOutSeconds = 0.12f;         // at the skin
+    inline constexpr float kTearOutSecondsPerDepth = 0.05f; // more per game unit of depth
+    inline constexpr float kTearOutMaximumSeconds = 0.75f;
     inline constexpr float kTearOutCosine = 0.766f; // cos 40 degrees
     inline constexpr float kPushNewtonsPerMeter = 1500.0f;
     inline constexpr float kPushMaxNewtons = 150.0f;
+    // depthGame: the tip's depth past the skin, game units (negative before it).
+    inline float tearOutDistance(float depthGame)
+    {
+        return kTearOutGame + kTearOutGamePerDepth * (std::isfinite(depthGame) ? (std::max)(0.0f, depthGame) : 0.0f);
+    }
+    inline float tearOutSeconds(float depthGame)
+    {
+        const float depth = std::isfinite(depthGame) ? (std::max)(0.0f, depthGame) : 0.0f;
+        return (std::min)(kTearOutMaximumSeconds, kTearOutSeconds + kTearOutSecondsPerDepth * depth);
+    }
+
+    // A stab's first touch is its impact; the contacts that follow within
+    // this time are the blade stopped or bouncing off him, and never replace
+    // a touch of the same body that closed faster. Also how long a contact
+    // stays a candidate for entry.
+    inline constexpr std::uint64_t kImpactKeepMs = 100;
 
     // A slash severs the limb it lands on as Blade & Sorcery's slice
     // (Damager.TryHit, CheckSlice): an impact at least the weapon's

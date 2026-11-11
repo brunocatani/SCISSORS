@@ -38,6 +38,8 @@ namespace scissors {
             // The tip's impact velocity (its point velocity minus the body's),
             // game units per second, world; or the faster approach before it.
             RE::NiPoint3 impact{};
+            // That impact's speed into the body along the contact normal.
+            float closing{};
             bool valid{};
         };
         // The fastest speculative approach of this blade to one body
@@ -89,8 +91,8 @@ namespace scissors {
         blade::Resistance _resistance{};
         RE::NiTransform _entry{},_lastTarget{};
         // How long the hand has been off the blade's line past the tear-out
-        // distance, in frames.
-        std::uint32_t _offLine{};
+        // distance or turn, in seconds.
+        float _offLine{};
         // The hand's push on a stabbed dynamic limb for the next physics
         // steps: force (Havok newtons) and where it acts in the body's frame.
         RE::NiPoint3 _push{};
