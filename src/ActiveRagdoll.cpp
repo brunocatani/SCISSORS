@@ -341,13 +341,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // whose palette holds exactly that many bones.
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*kMaxRagdollBones> loose{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> looseCount{};
-        // Per owner and bone, packed as `loose`: how far the bone is carried by the bone it
-        // hangs from. The keyframe controller aims each body at a blend of its pose in the
-        // model (hierarchy gain 0) and its pose relative to its simulated parent (1). A hand
-        // that drags a body part takes the model away from where the animation has it, so a
-        // limb hanging off the dragged part must aim at its parent, at full strength: loosening
-        // it instead left the arms limp and swinging whenever the head was moved.
-        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*kMaxRagdollBones> carried{};
         std::atomic<std::uint64_t> loosenedSteps{},looseMismatches{};
         // Per owner, published by Update from his root's speed: the share of
         // a loosened bone's velocity gain that stays (0 standing, 1 from a
@@ -486,8 +479,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // appended after the entries in use. A track whose palette is not exactly
         // the skeleton's bones is left alone (and counted).
         template<class Control,class Soften,class Firm>
-        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,const std::array<float,kMaxRagdollBones>& carry,
-            const std::array<bool,kMaxRagdollBones>& firmBones,std::uint32_t count,Soften soften,Firm firm) noexcept {
+        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,const std::array<bool,kMaxRagdollBones>& firmBones,std::uint32_t count,Soften soften,Firm firm) noexcept {
             auto& header=reinterpret_cast<TrackHeader*>(master+1)[track];
             if(header.onFraction<=0.0f||header.numData<1)return {};
             if(header.capacity!=static_cast<std::int16_t>(count)||!usable(*master,header,sizeof(Control))){looseMismatches.fetch_add(1,std::memory_order_relaxed);return {};}
@@ -495,11 +487,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             TrackEdit edit{header.numData,header.numData};
             for(std::uint32_t bone=0;bone<count&&header.numData<header.capacity;++bone) {
                 const auto source=index[bone];
-                const bool isLoose=weights[bone]>0.0f||carry[bone]>0.0f;
+                const bool isLoose=weights[bone]>0.0f;
                 if((!isLoose&&!firmBones[bone])||source<0||source>=edit.base)continue;
                 auto* entry=elements+header.numData*header.elementSize;
                 std::memcpy(entry,elements+source*header.elementSize,static_cast<std::size_t>(header.elementSize));
-                if(isLoose)soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale),carry[bone]);
+                if(isLoose)soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale));
                 else firm(*reinterpret_cast<Control*>(entry));
                 edit.bones[edit.changed]=static_cast<std::uint8_t>(bone);edit.original[edit.changed]=source;++edit.changed;
                 index[bone]=static_cast<std::int8_t>(header.numData++);
@@ -520,11 +512,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(!count||count>kMaxRagdollBones||(looseBones&&looseBones!=count))return;
             const auto now=tick();std::array<float,kMaxRagdollBones> weights{};bool any=false;
             for(std::uint32_t bone=0;looseBones&&bone<count;++bone)any|=(weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
-            std::array<float,kMaxRagdollBones> carry{};bool anyCarried=false;
-            for(std::uint32_t bone=0;looseBones&&bone<count;++bone)anyCarried|=(carry[bone]=looseWeight(carried[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
             std::array<bool,kMaxRagdollBones> firmBones{};
             if(feet)for(const auto bone:feet->bones)firmBones[static_cast<std::size_t>(bone)]=true;
-            if(!any&&!anyCarried&&!feet)return;
+            if(!any&&!feet)return;
             Loosened state{driver,master};
             // The snap controller pulls a bone back hard once its error passes
             // snapMaxAngularDistance (0.1 rad): it is loosened with the rest.
@@ -532,16 +522,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // move on with him while their pose gives way.
             const float keep=follow[owner].load(std::memory_order_relaxed);
             const float footPosition=gainPerStep(kFootPositionGain,deltaSeconds);
-            // A carried bone aims at its pose relative to its simulated parent, with its gains
-            // and its motor whole; whatever it is also loosened by then takes its share.
-            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,carry,firmBones,count,
-                [keep](RigidControl& c,float s,float carriedBy){
-                    c.hierarchyGain+=(1.0f-c.hierarchyGain)*carriedBy;
-                    c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;},
+            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,firmBones,count,
+                [keep](RigidControl& c,float s){c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;},
                 [footPosition](RigidControl& c){c.positionGain=footPosition;});
-            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},{},count,[](PoweredControl& c,float s,float){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
+            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},count,[](PoweredControl& c,float s){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
             if(!state.rigid.changed&&!state.powered.changed)return;
-            loosened[slot]=state;if(any||anyCarried)loosenedSteps.fetch_add(1,std::memory_order_relaxed);
+            loosened[slot]=state;if(any)loosenedSteps.fetch_add(1,std::memory_order_relaxed);
         }
         // Pose authority (defined with the skeleton readers below).
         void restorePose(std::size_t slot,std::uintptr_t driver,TrackMaster* master) noexcept;
@@ -1602,7 +1588,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             steered[owner].store(false,std::memory_order_release);planActive[owner].store(false,std::memory_order_release);
             poseSkeleton[owner].store(0,std::memory_order_relaxed);
             looseCount[owner].store(0,std::memory_order_release);follow[owner].store(0.0f,std::memory_order_relaxed);
-            for(std::uint32_t b=0;b<kMaxRagdollBones;++b){loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);carried[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);}
+            for(std::uint32_t b=0;b<kMaxRagdollBones;++b)loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
             watchBone[owner].store(0,std::memory_order_release);
             watchNow[owner].store(0,std::memory_order_relaxed);watchPeak[owner].store(0,std::memory_order_relaxed);
             ownerScales[owner].store(0.0f,std::memory_order_relaxed);
@@ -2224,10 +2210,27 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // leaves the rest of his body to its animation; a hard pull reaches the pelvis and legs,
         // whose gains otherwise anchor the chain like springs against the hold.
         constexpr std::array<float,8> kResting{1.0f,1.0f,0.6f,0.3f,0.15f,0.0f,0.0f,0.0f},kPulled{1.0f,1.0f,1.0f,1.0f,1.0f,0.8f,0.6f,0.4f};
-        std::array<float,8> kGive{};
-        for(std::size_t ring=0;ring<kGive.size();++ring)kGive[ring]=kResting[ring]+(kPulled[ring]-kResting[ring])*std::clamp(pull,0.0f,1.0f);
         RagdollSkeleton skeleton{};
         if(!ragdollSkeleton(actor,skeleton))return;
+        // The pull of the moment swings between none and full with every shake of the hand,
+        // and what it loosens slackened and tightened with it: each limb the hold reached
+        // twitched in the rhythm of a shaken head, with nothing touching it. The hold's pull
+        // rises at once and eases off slowly, so the body gives to how hard it is being
+        // pulled, not to each swing. Update thread only; a hold per hand.
+        constexpr float kPullFallPerSecond=0.5f;constexpr std::uint32_t kHoldLapseMs=250;
+        struct Hold {std::uint32_t body{},at{};float pull{};};
+        static std::array<std::array<Hold,2>,Runtime::kActorCapacity> holds{};
+        {
+            const auto now=tick();auto& slots=holds[skeleton.owner];
+            Hold* hold=nullptr;
+            for(auto& slot:slots)if(slot.body==body&&now-slot.at<=kHoldLapseMs)hold=&slot;
+            if(!hold){hold=now-slots[0].at>=now-slots[1].at?&slots[0]:&slots[1];*hold={body,now,0.0f};}
+            const float eased=hold->pull-static_cast<float>(now-hold->at)*0.001f*kPullFallPerSecond;
+            hold->pull=(std::max)(std::clamp(pull,0.0f,1.0f),eased);hold->at=now;
+            pull=hold->pull;
+        }
+        std::array<float,8> kGive{};
+        for(std::size_t ring=0;ring<kGive.size();++ring)kGive[ring]=kResting[ring]+(kPulled[ring]-kResting[ring])*std::clamp(pull,0.0f,1.0f);
         std::array<std::int8_t,kMaxRagdollBones> hops{};hops.fill(-1);
         for(std::uint32_t bone=0;bone<skeleton.count;++bone)if(skeleton.bodies[bone]==body)hops[bone]=0;
         for(std::int8_t ring=0;ring+1<static_cast<std::int8_t>(kGive.size());++ring)
@@ -2241,25 +2244,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // What gives way is the chain the hand pulls on: the held bone, the bones from it up
         // to the root, and whatever stands on the root (the legs, which hold him up). A limb
         // that only hangs off that chain (the arms and head of a pulled torso, the arms of a
-        // pulled head, the forearm of a held upper arm) resists nothing: it is carried,
-        // keeping its pose on the part it hangs from, instead of going limp with it.
+        // pulled head, the forearm of a held upper arm) resists nothing, so it keeps its
+        // drive whole: loosened, the arms hung limp and swung whenever the head was moved.
         std::array<bool,kMaxRagdollBones> chain{};
         for(std::uint32_t bone=0;bone<skeleton.count;++bone)
             if(hops[bone]==0)for(std::int32_t up=static_cast<std::int32_t>(bone);up>=0;up=skeleton.parents[static_cast<std::size_t>(up)])chain[static_cast<std::size_t>(up)]=true;
-        const auto now=tick();
         for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
             if(hops[bone]<0)continue;
-            const float give=kGive[static_cast<std::size_t>(hops[bone])];
             // The first bone of the chain above this one. Joining at the root is standing
             // on it (a leg, or everything when the root itself is held): that gives way.
             std::int32_t joins=static_cast<std::int32_t>(bone);
             while(joins>=0&&!chain[static_cast<std::size_t>(joins)])joins=skeleton.parents[static_cast<std::size_t>(joins)];
             const bool hangs=!chain[bone]&&joins>=0&&skeleton.parents[static_cast<std::size_t>(joins)]>=0;
-            if(!hangs){loosen(skeleton.owner,skeleton.count,bone,give);continue;}
-            if(!(give>0.0f))continue;
-            auto& entry=carried[skeleton.owner*kMaxRagdollBones+bone];
-            if(looseWeight(entry.load(std::memory_order_relaxed),now)<give)entry.store(packLoose(give,kLooseRecoverMs,now),std::memory_order_relaxed);
-            looseCount[skeleton.owner].store(skeleton.count,std::memory_order_release);
+            if(!hangs)loosen(skeleton.owner,skeleton.count,bone,kGive[static_cast<std::size_t>(hops[bone])]);
         }
     }
     bool watch(std::size_t owner,const char* bone) noexcept {

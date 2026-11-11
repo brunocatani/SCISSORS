@@ -67,11 +67,12 @@ namespace scissors::active_ragdoll {
     // The limb on this body gives way to the hand holding it, and with it the
     // chain the hand pulls on: the bones from it up to the root and the legs
     // standing on the root, nearer ones more, and further ones as pull (0..1,
-    // how hard the hand is drawing the limb away) rises. Limbs that only hang
-    // off that chain (the arms of a pulled head or torso, what is below a held
-    // bone) are carried instead: they keep their pose on the part they hang
-    // from, at full strength. Called every update of the hold, it lapses
-    // kLooseRecoverMs after it stops.
+    // how hard the hand is drawing the limb away) rises. The pull counts as it
+    // rises and eases off slowly, so a shaken hand does not slacken and
+    // tighten him with every swing. Limbs that only hang off that chain (the
+    // arms of a pulled head or torso, what is below a held bone) keep their
+    // drive whole. Called every update of the hold, from the Update thread;
+    // it lapses kLooseRecoverMs after it stops.
     void giveWay(const void* actor,std::uint32_t body,float pull) noexcept;
     // Impacts evidence, Update thread: postPhysics measures how far the
     // simulation turns the owner's animation bone of this name away from the
