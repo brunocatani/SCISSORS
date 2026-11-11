@@ -741,6 +741,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             for(auto seen=peak.load(std::memory_order_relaxed);value>bitsFloat(seen)&&!peak.compare_exchange_weak(seen,floatBits(value),std::memory_order_relaxed););
         }
         std::uint64_t packFloats(float x,float w){std::uint32_t a{},b{};std::memcpy(&a,&x,4);std::memcpy(&b,&w,4);return std::uint64_t{a}|(std::uint64_t{b}<<32);}
+        // Trace evidence for hands and feet that wiggle while their bodies hold still. Per
+        // owner and turned hand or foot, since the last report (float bits, degrees): the
+        // largest turn applied to the node, and the largest change from one physics step to
+        // the next of that turn, of the animation's joint rotation and of the simulated
+        // one, of the body's rotation in the model and of the node's (the body's with the
+        // turn); and the most the bone was loosened (0..1). A node that steps more than
+        // its body is moved by the turn, not by physics. turnSteps is the last step's
+        // values, touched only by that owner's postPhysics.
+        struct TurnPeaks {std::atomic<std::uint32_t> turn{},step{},animation{},simulated{},body{},node{},loose{};};
+        struct TurnStep {Quat before{},after{},turn{},body{},node{};bool valid{},modelled{};};
+        bool modelAt(const std::byte* pose,std::uintptr_t parents,std::int32_t count,std::int32_t bone,pose_math::Transform& out);
+        std::array<TurnPeaks,Runtime::kActorCapacity*kTurnChest> turnPeaks{};
+        std::array<TurnStep,Runtime::kActorCapacity*kTurnChest> turnSteps{};
         void publishTurn(std::size_t owner,std::size_t bone,const Quat& turn) noexcept {
             auto& slot=nodeTurns[owner*kTurnBones+bone];
             slot.xy.store(packFloats(turn.x,turn.y),std::memory_order_relaxed);slot.zw.store(packFloats(turn.z,turn.w),std::memory_order_relaxed);
@@ -848,17 +861,35 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 // A limp ragdoll or a bone giving way shows its body.
                 const auto ragdollBone=turns->ragdoll[b];
                 const float firm=limping?0.0f:ragdollBone>=0?1.0f-looseWeight(loose[owner*kMaxRagdollBones+static_cast<std::size_t>(ragdollBone)].load(std::memory_order_relaxed),now):1.0f;
+                Quat turn{};
                 if(b<kTurnFeet) {
                     // The hand's twist stays: a hinge has no way to show it. A half turn of pure
                     // swing has none to restore.
                     const float length=std::sqrt(delta.x*delta.x+delta.w*delta.w);
                     const Quat twist=length<1e-6f?Quat{}:Quat{delta.x/length,0.0f,0.0f,delta.w/length};
-                    publishTurn(owner,b,pose_math::slerp(twist,delta,firm));
-                    continue;
+                    turn=pose_math::slerp(twist,delta,firm);
+                } else {
+                    const float angle=2.0f*std::acos(std::clamp(std::fabs(delta.w),0.0f,1.0f));
+                    const float share=angle>kMaxFootTurnRadians?firm*kMaxFootTurnRadians/angle:firm;
+                    turn=pose_math::slerp(Quat{},delta,share);
                 }
-                const float angle=2.0f*std::acos(std::clamp(std::fabs(delta.w),0.0f,1.0f));
-                const float share=angle>kMaxFootTurnRadians?firm*kMaxFootTurnRadians/angle:firm;
-                publishTurn(owner,b,pose_math::slerp(Quat{},delta,share));
+                publishTurn(owner,b,turn);
+                if(traced) {
+                    // Which input moves a hand or foot node from one step to the next: the
+                    // animation's joint rotation, the simulated one, or the turn made of both.
+                    auto& last=turnSteps[owner*kTurnChest+b];auto& peaks=turnPeaks[owner*kTurnChest+b];
+                    // The body's rotation in the model, and the node's: the body's with the turn.
+                    pose_math::Transform model{};
+                    const bool modelled=modelAt(pose,map->parents,present,bone,model);
+                    const auto node=pose_math::normalized(multiply(model.q,turn));
+                    if(last.valid) {
+                        raisePeak(peaks.animation,angleDegrees(last.before,before[b]));raisePeak(peaks.simulated,angleDegrees(last.after,after));
+                        raisePeak(peaks.step,angleDegrees(last.turn,turn));
+                        if(modelled&&last.modelled){raisePeak(peaks.body,angleDegrees(last.body,model.q));raisePeak(peaks.node,angleDegrees(last.node,node));}
+                    }
+                    raisePeak(peaks.turn,angleDegrees(Quat{},turn));raisePeak(peaks.loose,1.0f-firm);
+                    last={before[b],after,turn,model.q,node,true,modelled};
+                }
             }
             for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
         }
@@ -1715,6 +1746,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 for(std::size_t t=0;t<nodeTurns.size();++t)if(t/kTurnBones!=i)list(nodeTurns[t].node.load(std::memory_order_acquire));
                 for(const auto node:turned)list(node);
                 for(std::size_t w=0;w<kTurnFilterWords;++w)turnFilter[w].store(filter[w],std::memory_order_release);
+                for(std::size_t b=0;b<kTurnChest;++b)turnSteps[i*kTurnChest+b]={};
                 for(std::size_t b=0;b<kTurnBones;++b){publishTurn(i,b,Quat{});nodeTurns[i*kTurnBones+b].node.store(turned[b],std::memory_order_release);}
                 for(std::uint32_t g=0;g<count;++g){ownedGraphs[i*Runtime::kGraphCapacity+g].store(graphs[g],std::memory_order_release);ownedDrivers[i*Runtime::kGraphCapacity+g].store(drivers[g],std::memory_order_release);}
                 return;
@@ -2965,6 +2997,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 nodeFresh&&nodeCount?nodeSum/static_cast<float>(nodeCount):0.0f,nodeFresh?nodeName:"",nodeFresh?nodeWorst:0.0f,worst,neckLength,
                 bitsFloat(traceNeckBend[index].exchange(0,std::memory_order_relaxed)),bitsFloat(traceHeadBend[index].exchange(0,std::memory_order_relaxed)),
                 bitsFloat(traceNeckStretch[index].exchange(0,std::memory_order_relaxed)));
+            {
+                std::string turns;
+                for(std::size_t b=0;b<kTurnChest;++b) {
+                    auto& peaks=turnPeaks[index*kTurnChest+b];
+                    const auto take=[](std::atomic<std::uint32_t>& value){return bitsFloat(value.exchange(0,std::memory_order_relaxed));};
+                    turns+=fmt::format(" {} turn={:.0f} step={:.1f} animationStep={:.1f} simulatedStep={:.1f} bodyStep={:.1f} nodeStep={:.1f} loose={:.2f}",kTurnBoneNames[b],take(peaks.turn),take(peaks.step),
+                        take(peaks.animation),take(peaks.simulated),take(peaks.body),take(peaks.node),take(peaks.loose));
+                }
+                spdlog::info("Ragdoll node turns: actor={:08X} peaks in degrees{}",slot.form,turns);
+            }
             {
                 const auto late=traceRouteLate[index].exchange(0,std::memory_order_relaxed),early=traceRouteEarly[index].exchange(0,std::memory_order_relaxed);
                 const auto moves=traceMoves[index].exchange(0,std::memory_order_relaxed),milli=traceMoveMilli[index].exchange(0,std::memory_order_relaxed);
