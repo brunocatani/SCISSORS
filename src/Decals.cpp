@@ -507,7 +507,8 @@ namespace scissors::decals {
         // and farthest triangle hits within [0, length].
         void crossMesh(void* mesh,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) {
             const auto* skinned=skinnedMesh(mesh);
-            if(!skinned)return;
+            if(!skinned){++crossing.unreadable;return;}
+            ++crossing.posed;
             {
                 const std::uint32_t vertices=skinned->vertices,triangles=skinned->triangles;
                 const auto* indices=skinned->indices.data();
@@ -560,22 +561,27 @@ namespace scissors::decals {
         // whose bound the line passes. FaceGen parts are posed live.
         void crossTree(void* object,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing,int depth) {
             if(!object||depth>16||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
-            if(at<std::uint64_t>(object,0x108)&1)return; // app culled
+            if(at<std::uint64_t>(object,0x108)&1){++crossing.culled;return;} // app culled
             if(void* node=vcall<void*>(object,0x20)) {
                 auto** children=at<void**>(node,0x168);
                 const auto count=at<std::uint16_t>(node,0x172);
                 for(std::uint16_t i=0;children&&i<count;++i)crossTree(children[i],start,direction,length,reach,crossing,depth+1);
                 return;
             }
-            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha))return;
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha)){++crossing.other;return;}
             const auto desc=engine.vertexDesc(object);
-            if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58)))return;
+            if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58))){++crossing.other;return;}
             const auto& bound=at<std::array<float,4>>(object,kWorldBound);
             const RE::NiPoint3 offset{bound[0]-start.x,bound[1]-start.y,bound[2]-start.z};
             const float along=dot(offset,direction);
             const RE::NiPoint3 aside{offset.x-direction.x*along,offset.y-direction.y*along,offset.z-direction.z*along};
             const float radius=bound[3]+reach;
-            if(!std::isfinite(radius)||dot(aside,aside)>radius*radius)return;
+            if(!std::isfinite(radius)||dot(aside,aside)>radius*radius) {
+                ++crossing.boundMissed;
+                const float miss=std::sqrt(dot(aside,aside))-radius;
+                if(std::isfinite(miss)&&(crossing.boundMiss<0.0f||miss<crossing.boundMiss))crossing.boundMiss=miss;
+                return;
+            }
             crossMesh(object,start,direction,length,reach,crossing);
         }
         // Copies stay referenced until the decal builder has used them (the

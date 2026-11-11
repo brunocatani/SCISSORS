@@ -302,8 +302,10 @@ namespace scissors {
             auto entry=blade::evaluateEntry(_blade,gauge,requested,point,into,candidate.impact,perMeter);
             const auto notTaken=[&](const char* reason) {
                 // Rate-limited: a blade resting on him is a candidate every frame.
-                if(const auto now=milliseconds();now-_lastRefusalLog>=1000) {
-                    _lastRefusalLog=now;
+                // The first refusal on a body is always logged: it is the stab
+                // as it arrived, where later ones are the blade bouncing off.
+                if(const auto now=milliseconds();now-_lastRefusalLog>=1000||candidate.target.body!=_lastRefusalBody) {
+                    _lastRefusalLog=now;_lastRefusalBody=candidate.target.body;
                     spdlog::info("BLADE entry not taken: slot={} target={} reason={} tipDistance={:.1f}gu normal={:.2f} speed={:.2f}m/s travel={:.2f} press={:.1f}gu pressCos={:.2f}",
                         _slot,candidate.target.body,reason,entry.tipDistance,entry.normalCosine,entry.speedMeters,entry.travelCosine,entry.pressure,entry.pressureCosine);
                 }
@@ -321,6 +323,14 @@ namespace scissors {
             const float length=blade::kSkinSearchBackGame+blade::kSkinMaximumGapGame+depth+2.0f;
             if(!root||!decals::crossSkin(root,start,axis,length,0.0f,crossing)||!crossing.found) {
                 if(!_skinUnavailableLogged&&!root){_skinUnavailableLogged=true;spdlog::warn("BLADE entry: target without 3D; slot={}",_slot);}
+                // Which of his meshes the line met, and why none gave a skin.
+                if(const auto stamp=milliseconds();root&&(candidate.target.body!=_lastSkinLogBody||stamp-_lastSkinLog>=1000)) {
+                    _lastSkinLog=stamp;_lastSkinLogBody=candidate.target.body;
+                    const auto* actor=reference->As<RE::Actor>();
+                    spdlog::info("BLADE skin search failed: slot={} target={} layer={} form={:08X} dead={} posed={} unreadable={} boundMissed={} boundMiss={:.1f}gu culled={} other={} nearby={} length={:.1f}gu tipDistance={:.1f}gu normal={:.2f} speed={:.2f}m/s travel={:.2f}",
+                        _slot,candidate.target.body,candidate.layer,reference->GetFormID(),actor&&actor->IsDead(true),crossing.posed,crossing.unreadable,crossing.boundMissed,crossing.boundMiss,
+                        crossing.culled,crossing.other,crossing.nearby,length,entry.tipDistance,entry.normalCosine,entry.speedMeters,entry.travelCosine);
+                }
                 notTaken("no-skin-on-line");return;
             }
             const float gap=crossing.entry-blade::kSkinSearchBackGame;

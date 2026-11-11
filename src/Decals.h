@@ -60,6 +60,13 @@ namespace scissors::decals {
         bool found{},nearby{};
         float entry{},exit{},nearDistance{};
         RE::NiPoint3 entryNormal{},exitNormal{},nearPoint{},nearNormal{};
+        // Why a search found what it found: the meshes it met, by outcome.
+        // culled: hidden by the engine; other: not opaque skinned geometry;
+        // boundMissed: the mesh's bound does not reach the line (boundMiss:
+        // the smallest distance by which one missed); unreadable: no pose
+        // without the GPU; posed: skinned and tested.
+        std::uint16_t culled{},other{},boundMissed{},unreadable{},posed{};
+        float boundMiss{-1.0f};
     };
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept;
     // While one is alive on a thread, crossSkin and place on that thread pose

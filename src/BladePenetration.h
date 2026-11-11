@@ -127,7 +127,9 @@ namespace scissors {
             const RE::NiPoint3& axis,float minimumGame,float maximumGame);
         bool resume(Services&,const ni::WeaponFrame&,const RE::NiTransform& physical,const havok::BodySample& weapon,float depth);
         bool _skinUnavailableLogged{};
-        std::uint64_t _lastRefusalLog{};
+        std::uint64_t _lastRefusalLog{};std::uint32_t _lastRefusalBody{};
+        // The failed skin search last logged: once per body, then once a second.
+        std::uint64_t _lastSkinLog{};std::uint32_t _lastSkinLogBody{};
         // Why the physics step gave up the slider (0 = it did not), for the release log.
         enum class StepFailure : std::uint8_t { None, World, TargetRead, TargetIdentity, Timing, Teleport, Rotation, Anchor };
         std::atomic<StepFailure> _physicsFailed{StepFailure::None};
