@@ -2469,9 +2469,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     void Runtime::block(std::uint32_t form,float seconds) {
         for(auto& entry:_cooldowns)if(entry.form==form||!entry.form){entry={form,seconds};return;}
     }
+    namespace {void forgetScene(std::size_t index) noexcept;}
     void Runtime::release(Owned& owned,bool removeNative,const char* reason) {
         if(!owned.form)return;
         const auto index=static_cast<std::size_t>(&owned-_owned.data());
+        forgetScene(index);
         // A native call that already claimed the owner also removed the ragdoll.
         bool removed=false;
         const bool claimed=claimOwner(owned.manager);
@@ -2881,7 +2883,66 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             spdlog::info("Skeleton probe: actor={:08X} owned={} dist={:.0f} root={:.1f},{:.1f},{:.1f},{:.3f}{}",actor->GetFormID(),owns(actor.get()),std::sqrt(distanceSquared(position,frame.hmdPosition)),position.x,position.y,position.z,actor->data.angle.z,row);
         }
     }
+    namespace {
+        // Trace evidence for limbs seen to wiggle while their bodies and their mapped pose
+        // hold still: the scene nodes themselves, which are what is drawn. Per owner and
+        // node, every Update: how far the node turned and moved in the root's frame since
+        // the Update before. Update thread only.
+        constexpr const char* kSceneBones[]{"Head","Chest","RArm_ForeArm1","RArm_Hand","LArm_Hand","RArm_Finger21","RLeg_Calf","RLeg_Foot","LLeg_Foot","RLeg_Toe1"};
+        constexpr std::size_t kSceneBoneCount=std::size(kSceneBones);
+        struct SceneProbe {
+            std::uintptr_t root{};std::array<RE::NiAVObject*,kSceneBoneCount> nodes{};
+            std::array<RE::NiMatrix3,kSceneBoneCount> turn{};std::array<RE::NiPoint3,kSceneBoneCount> at{};bool valid{};
+            std::array<float,kSceneBoneCount> peakTurn{},sumTurn{},peakMove{};std::uint32_t frames{};
+        };
+        std::array<SceneProbe,Runtime::kActorCapacity> sceneProbes{};
+        // The nodes go with the 3D they were found in: a released owner's are never read again.
+        void forgetScene(std::size_t index) noexcept {sceneProbes[index]={};}
+        void probeScene(std::size_t index,RE::NiAVObject* root) {
+            auto& probe=sceneProbes[index];
+            if(probe.root!=reinterpret_cast<std::uintptr_t>(root)) {
+                probe={};probe.root=reinterpret_cast<std::uintptr_t>(root);
+                std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t pending=1;
+                for(std::size_t cursor=0;cursor<pending;++cursor) {
+                    auto* node=nodes[cursor];
+                    if(const auto* name=node->name.c_str())
+                        for(std::size_t b=0;b<kSceneBoneCount;++b)if(!probe.nodes[b]&&std::strcmp(name,kSceneBones[b])==0)probe.nodes[b]=node;
+                    if(auto* branch=node->IsNode()) {
+                        const auto& children=branch->GetRuntimeData().children;
+                        for(std::size_t i=0;i<children.size()&&pending<nodes.size();++i)
+                            if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[pending++]=child;
+                    }
+                }
+            }
+            const auto& q=root->world.rotate;
+            for(std::size_t b=0;b<kSceneBoneCount;++b) {
+                const auto* node=probe.nodes[b];
+                if(!node)continue;
+                const auto& m=node->world.rotate;
+                RE::NiMatrix3 relative{};
+                for(int r=0;r<3;++r)for(int c=0;c<3;++c)relative.entry[r][c]=m.entry[r][0]*q.entry[c][0]+m.entry[r][1]*q.entry[c][1]+m.entry[r][2]*q.entry[c][2];
+                const auto local=math::worldPointToLocal(root->world,node->world.translate);
+                if(probe.valid) {
+                    float trace=0.0f;
+                    for(int r=0;r<3;++r)for(int c=0;c<3;++c)trace+=relative.entry[r][c]*probe.turn[b].entry[r][c];
+                    const float angle=std::acos(std::clamp((trace-1.0f)*0.5f,-1.0f,1.0f))*57.29578f;
+                    const float dx=local.x-probe.at[b].x,dy=local.y-probe.at[b].y,dz=local.z-probe.at[b].z;
+                    const float move=std::sqrt(dx*dx+dy*dy+dz*dz)*kCentimetresPerGame;
+                    if(std::isfinite(angle)){probe.peakTurn[b]=(std::max)(probe.peakTurn[b],angle);probe.sumTurn[b]+=angle;}
+                    if(std::isfinite(move))probe.peakMove[b]=(std::max)(probe.peakMove[b],move);
+                }
+                probe.turn[b]=relative;probe.at[b]=local;
+            }
+            if(probe.valid)++probe.frames;
+            probe.valid=true;
+        }
+    }
     void Runtime::reportTracking(const ni::Frame& frame,float delta) {
+        for(auto& slot:_owned) {
+            if(!slot.form)continue;
+            auto actor=slot.handle.get();
+            if(auto* root=actor&&actor->GetFormID()==slot.form?actor->Get3D():nullptr)probeScene(static_cast<std::size_t>(&slot-_owned.data()),root);
+        }
         if((_trackingReport-=delta)>0)return;
         const float seconds=kTraceReportSeconds-_trackingReport;_trackingReport=kTraceReportSeconds;
         LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
@@ -3003,6 +3064,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                         take(peaks.animation),take(peaks.simulated),take(peaks.body),take(peaks.node),take(peaks.loose));
                 }
                 spdlog::info("Ragdoll node turns: actor={:08X} peaks in degrees{}",slot.form,turns);
+            }
+            {
+                auto& probe=sceneProbes[index];std::string scene;
+                for(std::size_t b=0;b<kSceneBoneCount;++b)if(probe.nodes[b])
+                    scene+=fmt::format(" {} turn={:.1f}/{:.2f} move={:.1f}",kSceneBones[b],probe.peakTurn[b],probe.frames?probe.sumTurn[b]/static_cast<float>(probe.frames):0.0f,probe.peakMove[b]);
+                spdlog::info("Ragdoll scene nodes: actor={:08X} frames={} per frame in the root's frame, turn peak/mean degrees, move peak cm:{}",slot.form,probe.frames,scene);
+                probe.peakTurn={};probe.sumTurn={};probe.peakMove={};probe.frames=0;
             }
             {
                 const auto late=traceRouteLate[index].exchange(0,std::memory_order_relaxed),early=traceRouteEarly[index].exchange(0,std::memory_order_relaxed);
