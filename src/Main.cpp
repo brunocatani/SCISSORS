@@ -23,25 +23,22 @@
 #include "Profile.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
-#include <RPS/Runtime/RequiredUpdate.h>
 #include <Windows.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <atomic>
 
 namespace scissors {
     namespace {
-        // A loaded ROCK that does not serve the API SCISSORS was built for stops the
-        // game at the main menu (RPS/Runtime/RequiredUpdate.h); a missing ROCK does
-        // not. SCISSORS requests the exact versions its ROCK headers declare, so every
-        // version refusal is a real mismatch.
+        // A loaded ROCK that does not serve the API SCISSORS was built for is logged
+        // and leaves the NPC features off, as a missing ROCK does. SCISSORS requests
+        // the exact versions its ROCK headers declare, so every version refusal is a
+        // real mismatch.
         bool isVersionRefusal(Status status) {
             return status==Status::UnknownInterface||status==Status::UnsupportedMajor||status==Status::UnsupportedMinor||
                 status==Status::TableTooSmall||status==Status::InvalidSize;
         }
         void reportRockMismatch(const char* reason) {
-            spdlog::critical("SCISSORS does not work with the loaded ROCK ({}): the game stops at the main menu until they match",reason);
-            RPS::Runtime::RequiredUpdate::report(L"SCISSORS does not work with the installed ROCK: they were built for "
-                L"different ROCK versions. Install matching versions of ROCK and SCISSORS.");
+            spdlog::error("SCISSORS does not work with the loaded ROCK ({}): they were built for different ROCK versions; the NPC features stay off until they match",reason);
         }
     }
     class Runtime {
@@ -274,8 +271,6 @@ namespace scissors {
         if(!value)return;
         switch(value->type) {
         case F4SE::MessagingInterface::kGameDataReady:
-            // Before connect() can find a version mismatch.
-            if(!RPS::Runtime::RequiredUpdate::watchMainMenu(L"SCISSORS: update required"))spdlog::error("The UI is unavailable; a ROCK version mismatch cannot stop the game at the main menu");
             blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
