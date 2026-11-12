@@ -454,7 +454,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // feet palette): at the common position gain a foot lagged 7 cm standing and
         // 10-15 cm in a stagger, dragged over the ground instead of planted.
         constexpr float kFootPositionGain=0.4f;
-        struct FootBones {std::uintptr_t skeleton{};std::uint32_t count{};std::array<std::int16_t,2> bones{-1,-1};};
+        struct FootBones {std::uintptr_t skeleton{},mapper{};std::uint32_t count{};std::array<std::int16_t,2> bones{-1,-1};};
         const FootBones* footBones(std::uintptr_t driver) noexcept;
         template<class Control> void restoreTrack(TrackMaster* master,std::uint32_t track,const TrackEdit& done) noexcept {
             if(!done.changed)return;
@@ -720,7 +720,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // A foot stuck on a prop must not spin its node around.
         constexpr float kMaxFootTurnRadians=1.05f;
-        struct TurnBones {std::uintptr_t skeleton{};std::array<std::int16_t,kTurnBones> animation{},ragdoll{};};
+        struct TurnBones {std::uintptr_t skeleton{},mapper{};std::array<std::int16_t,kTurnBones> animation{},ragdoll{};};
         const TurnBones* turnBones(std::uintptr_t driver) noexcept;
         // Impacts evidence: per owner, the watched animation bone (index + 1,
         // 0 = none) and its turn away from the animation now and at its peak
@@ -1012,24 +1012,25 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // +0x10 a-from-b hkQsTransform), +0x68 chain count, +0x78 unmapped count.
         constexpr std::uintptr_t kSetupRagdollToAnim=0x28,kSetupAnimToRagdoll=0x30,kMapperA=0x10,kMapperB=0x18,kMapperSimple=0x50,kMapperSimpleCount=0x58,kMapperChainCount=0x68,kMapperUnmappedCount=0x78;
         constexpr std::size_t kMappingBytes=0x40,kMappingTransform=0x10;
-        // The ragdoll bones of the feet, from the simple mappings by animation bone
-        // name (the ragdoll skeleton has no names). Per drive thread, per skeleton,
-        // as handMap does; null for a rig without them, which stays at the common gain.
+        // Ragdoll bone indices belong to the setup's mapper, never to the animation skeleton
+        // alone: rigs that share one animation skeleton order their ragdoll bones differently
+        // (the pre-war intro's people put Chest at ragdoll bone 7, other humans at 8), so a
+        // lookup kept by the animation skeleton gave the next rig another bone's body.
         const FootBones* footBones(std::uintptr_t driver) noexcept {
             thread_local FootBones found{};thread_local std::uintptr_t failed{};
             const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
             const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
-            if(!animation||animation==failed)return nullptr;
-            if(found.skeleton==animation)return &found;
-            failed=animation;
-            const auto mapper=read<std::uintptr_t>(setup+kSetupRagdollToAnim);
-            if(!mapper||read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
+            const auto mapper=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;
+            if(!animation||!mapper||mapper==failed)return nullptr;
+            if(found.skeleton==animation&&found.mapper==mapper)return &found;
+            failed=mapper;
+            if(read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
             const auto ragdoll=read<std::uintptr_t>(mapper+kMapperA);
             const auto count=ragdoll?read<std::int32_t>(ragdoll+kSkeletonBoneCount):0;
             const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
             const auto table=read<std::uintptr_t>(mapper+kMapperSimple),names=read<std::uintptr_t>(animation+kSkeletonBones);
             if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!table||!names||mappings<=0||mappings>animationCount)return nullptr;
-            FootBones bones{animation,static_cast<std::uint32_t>(count)};
+            FootBones bones{animation,mapper,static_cast<std::uint32_t>(count)};
             for(std::int32_t i=0;i<mappings;++i) {
                 const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
                 const auto body=read<std::int16_t>(entry),bone=read<std::int16_t>(entry+2);
@@ -1040,23 +1041,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(bones.bones[0]<0||bones.bones[1]<0)return nullptr;
             failed=0;found=bones;return &found;
         }
-        // The bones with a turned node, in both skeletons. Per thread, per skeleton, as above;
-        // null for a rig without the mappings, whose nodes keep their bodies' rotations.
+        // The bones with a turned node, in both skeletons. Per thread, per skeleton and mapper,
+        // as above; null for a rig without the mappings, whose nodes keep their bodies' rotations.
         const TurnBones* turnBones(std::uintptr_t driver) noexcept {
             thread_local TurnBones found{};thread_local std::uintptr_t failed{};
             const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
             const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
-            if(!animation||animation==failed)return nullptr;
-            if(found.skeleton==animation)return &found;
-            failed=animation;
-            const auto mapper=read<std::uintptr_t>(setup+kSetupRagdollToAnim);
-            if(!mapper||read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
+            const auto mapper=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;
+            if(!animation||!mapper||mapper==failed)return nullptr;
+            if(found.skeleton==animation&&found.mapper==mapper)return &found;
+            failed=mapper;
+            if(read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
             const auto ragdoll=read<std::uintptr_t>(mapper+kMapperA);
             const auto count=ragdoll?read<std::int32_t>(ragdoll+kSkeletonBoneCount):0;
             const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
             const auto table=read<std::uintptr_t>(mapper+kMapperSimple),names=read<std::uintptr_t>(animation+kSkeletonBones);
             if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!table||!names||mappings<=0||mappings>animationCount)return nullptr;
-            TurnBones bones{animation};bones.animation.fill(-1);bones.ragdoll.fill(-1);
+            TurnBones bones{animation,mapper};bones.animation.fill(-1);bones.ragdoll.fill(-1);
             for(std::int32_t i=0;i<mappings;++i) {
                 const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
                 const auto body=read<std::int16_t>(entry),bone=read<std::int16_t>(entry+2);
@@ -1981,21 +1982,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // skeleton's reference pose onto the other's (a mapping that misses its own
         // reference pose moves the bone even when the bodies are exactly on target).
         void reportMappers(std::uintptr_t driver) {
-            // Every skeleton reported this session (Update thread). One remembered value
-            // re-reported on each alternation between two skeleton types, several KB a time,
+            // Every rig's mapper reported this session (Update thread). One remembered value
+            // re-reported on each alternation between two rigs, several KB a time,
             // and rotated whole minutes of the log away; a full table stops reporting.
             static std::array<std::uintptr_t,32> reported{};
             const auto character=driver?read<std::uintptr_t>(driver+kDriverCharacter):0;const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
             const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
-            if(!animation)return;
+            const auto toAnimation=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;
+            if(!animation||!toAnimation)return;
+            // By mapper: rigs sharing one animation skeleton differ in their ragdoll bones.
             auto* freeEntry=static_cast<std::uintptr_t*>(nullptr);
             for(auto& entry:reported) {
-                if(entry==animation)return;
+                if(entry==toAnimation)return;
                 if(!entry&&!freeEntry)freeEntry=&entry;
             }
             if(!freeEntry)return;
-            *freeEntry=animation;
-            const auto toAnimation=read<std::uintptr_t>(setup+kSetupRagdollToAnim),toRagdoll=read<std::uintptr_t>(setup+kSetupAnimToRagdoll);
+            *freeEntry=toAnimation;
+            const auto toRagdoll=read<std::uintptr_t>(setup+kSetupAnimToRagdoll);
             const auto ragdoll=toRagdoll?read<std::uintptr_t>(toRagdoll+kMapperB):0;
             if(!toAnimation||!ragdoll||read<std::uintptr_t>(toRagdoll+kMapperA)!=animation||read<std::uintptr_t>(toAnimation+kMapperA)!=ragdoll||read<std::uintptr_t>(toAnimation+kMapperB)!=animation) {
                 spdlog::warn("Ragdoll mappers: the setup's mappers do not join its skeletons");return;
