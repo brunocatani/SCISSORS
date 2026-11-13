@@ -453,8 +453,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // A foot holds its place far harder than the other bones (the reference mod's
         // feet palette): at the common position gain a foot lagged 7 cm standing and
         // 10-15 cm in a stagger, dragged over the ground instead of planted.
+        // A creature's paws dragged the same way: a running mongrel's front toes trailed 12-20 cm
+        // and flipped over. The feet are found by shape, not name (footBones).
         constexpr float kFootPositionGain=0.4f;
-        struct FootBones {std::uintptr_t skeleton{},mapper{};std::uint32_t count{};std::array<std::int16_t,2> bones{-1,-1};};
+        struct FootBones {std::uintptr_t skeleton{},mapper{};std::uint32_t count{};std::array<bool,kMaxRagdollBones> feet{};};
         const FootBones* footBones(std::uintptr_t driver) noexcept;
         template<class Control> void restoreTrack(TrackMaster* master,std::uint32_t track,const TrackEdit& done) noexcept {
             if(!done.changed)return;
@@ -513,7 +515,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto now=tick();std::array<float,kMaxRagdollBones> weights{};bool any=false;
             for(std::uint32_t bone=0;looseBones&&bone<count;++bone)any|=(weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
             std::array<bool,kMaxRagdollBones> firmBones{};
-            if(feet)for(const auto bone:feet->bones)firmBones[static_cast<std::size_t>(bone)]=true;
+            if(feet)firmBones=feet->feet;
             if(!any&&!feet)return;
             Loosened state{driver,master};
             // The snap controller pulls a bone back hard once its error passes
@@ -1018,6 +1020,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // alone: rigs that share one animation skeleton order their ragdoll bones differently
         // (the pre-war intro's people put Chest at ragdoll bone 7, other humans at 8), so a
         // lookup kept by the animation skeleton gave the next rig another bone's body.
+        // A ragdoll's feet are its end bodies (no body hangs from them) that stand lowest
+        // in its rest pose, within kFootHeightShare of its height above the lowest: a human's
+        // two feet, a dog's four paws, never a hand, a head or a tail.
+        constexpr float kFootHeightShare=0.15f;
         const FootBones* footBones(std::uintptr_t driver) noexcept {
             thread_local FootBones found{};thread_local std::uintptr_t failed{};
             const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
@@ -1029,18 +1035,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(read<std::uintptr_t>(mapper+kMapperB)!=animation)return nullptr;
             const auto ragdoll=read<std::uintptr_t>(mapper+kMapperA);
             const auto count=ragdoll?read<std::int32_t>(ragdoll+kSkeletonBoneCount):0;
-            const auto animationCount=read<std::int32_t>(animation+kSkeletonBoneCount),mappings=read<std::int32_t>(mapper+kMapperSimpleCount);
-            const auto table=read<std::uintptr_t>(mapper+kMapperSimple),names=read<std::uintptr_t>(animation+kSkeletonBones);
-            if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!table||!names||mappings<=0||mappings>animationCount)return nullptr;
-            FootBones bones{animation,mapper,static_cast<std::uint32_t>(count)};
-            for(std::int32_t i=0;i<mappings;++i) {
-                const auto entry=table+static_cast<std::uintptr_t>(i)*kMappingBytes;
-                const auto body=read<std::int16_t>(entry),bone=read<std::int16_t>(entry+2);
-                if(body<0||body>=count||bone<0||bone>=animationCount)return nullptr;
-                const auto* name=boneName(names,bone);if(!name)continue;
-                for(std::size_t s=0;s<2;++s)if(std::strcmp(name,kLegBoneNames[2][s])==0)bones.bones[s]=body;
+            const auto parents=ragdoll?read<std::uintptr_t>(ragdoll+kSkeletonParents):0,reference=ragdoll?read<std::uintptr_t>(ragdoll+kSkeletonReferencePose):0;
+            if(count<=0||count>static_cast<std::int32_t>(kMaxRagdollBones)||!parents||!reference||read<std::int32_t>(ragdoll+kSkeletonReferenceCount)!=count)return nullptr;
+            const auto* rest=reinterpret_cast<const std::byte*>(reference);
+            std::array<float,kMaxRagdollBones> height{};std::array<bool,kMaxRagdollBones> end{};
+            float lowest=std::numeric_limits<float>::max(),highest=std::numeric_limits<float>::lowest();
+            for(std::int32_t bone=0;bone<count;++bone) {
+                pose_math::Transform at{};
+                if(!modelAt(rest,parents,count,bone,at))return nullptr;
+                height[static_cast<std::size_t>(bone)]=at.t.z;end[static_cast<std::size_t>(bone)]=true;
+                lowest=(std::min)(lowest,at.t.z);highest=(std::max)(highest,at.t.z);
             }
-            if(bones.bones[0]<0||bones.bones[1]<0)return nullptr;
+            for(std::int32_t bone=0;bone<count;++bone)if(const auto parent=parentOf(parents,bone);parent>=0&&parent<count)end[static_cast<std::size_t>(parent)]=false;
+            FootBones bones{animation,mapper,static_cast<std::uint32_t>(count)};
+            const float reach=lowest+(highest-lowest)*kFootHeightShare;
+            bool any=false;
+            for(std::size_t bone=0;bone<static_cast<std::size_t>(count);++bone)any|=bones.feet[bone]=end[bone]&&height[bone]<=reach;
+            if(!any||!(highest>lowest))return nullptr;
             failed=0;found=bones;return &found;
         }
         // The bones with a turned node, in both skeletons. Per thread, per skeleton and mapper,
