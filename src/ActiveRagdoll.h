@@ -135,7 +135,7 @@ namespace scissors::active_ragdoll {
 
     class Runtime {
     public:
-        static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4,kMaxArmBodies=12;
+        static constexpr std::size_t kActorCapacity=8,kGraphCapacity=4,kMaxArmBodies=12,kMaxFootBodies=8;
         // ROCK NativeInteraction Update: game frame thread, outside the physics step.
         void update(Services&,const ni::Frame&);
         // Releases every owned actor, logging why. Native removal runs only
@@ -158,8 +158,10 @@ namespace scissors::active_ragdoll {
             std::uint32_t liftTries{};bool weightless{}; // his bodies' gravity is off (see liftWeight)
             bool jointsWide{}; // his joints have room for the animation's poses (see widenJoints)
             float lostCheck{},lostSeconds{}; // how long his pelvis has been off his root
-            // His arm bodies, once his bone map has been read (see publishLimbs).
+            // His arm bodies and, for a rig without foot IK, his feet, once his bone map
+            // has been read (see publishLimbs).
             bool limbsKnown{};std::array<std::uint32_t,kMaxArmBodies> arms{};std::uint32_t armCount{};
+            std::array<std::uint32_t,kMaxFootBodies> feet{};std::uint32_t footCount{};
         };
         struct Cooldown {std::uint32_t form{};float seconds{};};
         std::array<Owned,kActorCapacity> _owned{};
@@ -177,10 +179,11 @@ namespace scissors::active_ragdoll {
         Placed placeBodies(Services&,const RE::Actor*,RE::NiAVObject* root);
         void release(Owned&,bool removeNative,const char* reason);
         void publishLimbs(Services&,Owned&,const RE::Actor*);
-        // Tells ROCK which arms pass static bodies: the living owners' and only
-        // while settings allow it. Update only (ROCK refuses it elsewhere).
-        void publishArmPass(Services&,bool allowed);
-        std::array<std::uint32_t,kActorCapacity*kMaxArmBodies> _armPass{};std::uint32_t _armPassCount{};
+        // Tells ROCK which bodies pass static bodies: the living owners' feet
+        // without foot IK, and their arms while settings allow it. Update only
+        // (ROCK refuses it elsewhere).
+        void publishStaticPass(Services&,bool armsAllowed);
+        std::array<std::uint32_t,ni::kMaxStaticContactPassBodies> _staticPass{};std::uint32_t _staticPassCount{};
         void discover(Services&,const ni::Frame&);
         void block(std::uint32_t form,float seconds);
         void reportTracking(const ni::Frame&,float delta);

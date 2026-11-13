@@ -1156,11 +1156,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
         }
         // What the game's own update asks before it runs foot IK on this graph.
+        // Whether the graph's rig has foot IK at all (its setup's foot IK info).
+        bool footIkRig(std::uintptr_t graph) noexcept {
+            const auto data=graph?read<std::uintptr_t>(graph+kGraphData):0;const auto setup=data?read<std::uintptr_t>(data+kDataSetup):0;
+            return setup&&read<std::uintptr_t>(setup+kSetupFootIkInfo);
+        }
         bool footIkWanted(std::uintptr_t graph) noexcept {
             if(!graph||!read<std::uint8_t>(REL::Module::get().base()+kFootIkEnable)||!read<std::uint8_t>(graph+kGraphDoFootIk))return false;
             if(!read<std::uintptr_t>(graph+kGraphFootIkDriver)||!read<std::uintptr_t>(graph+kGraphFootIkLast))return false;
-            const auto data=read<std::uintptr_t>(graph+kGraphData);const auto setup=data?read<std::uintptr_t>(data+kDataSetup):0;
-            return setup&&read<std::uintptr_t>(setup+kSetupFootIkInfo);
+            return footIkRig(graph);
         }
         void applyFootIk(std::size_t slot,std::uintptr_t driver,void* context,void* output,TrackMaster* master) noexcept {
             if(!footIkReady||!footIkOn.load(std::memory_order_relaxed)||slot%Runtime::kGraphCapacity||!master)return;
@@ -2628,8 +2632,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(owned.limbsKnown||!api.havok.ready()||!ragdollSkeleton(actor,skeleton))return;
         std::uint32_t biped=0,noCc=0,other=0;
         const auto index=static_cast<std::size_t>(&owned-_owned.data());
-        // Experiment: the feet of a ragdoll without foot IK pass statics with the arms.
-        const auto* feet=footIkWanted(owned.graphs[0])?nullptr:footBones(owned.drivers[0]);
+        // A rig without foot IK (a creature's) has nothing that puts its feet on the ground:
+        // the animation's paws dip into it, and a running mongrel's front toes caught there and
+        // flipped over, 50 degrees off on average and up to 180. Its feet pass statics, as the
+        // engine's own keyframed limbs of a living creature do; the legs above them do not.
+        const auto* feet=footIkRig(owned.graphs[0])?nullptr:footBones(owned.drivers[0]);
         for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
             const auto id=skeleton.bodies[bone];
             if(id==kNoRagdollBody||!id)continue;
@@ -2639,25 +2646,27 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             (layer==8?biped:layer==33?noCc:other)++;
             const auto* node=reinterpret_cast<RE::NiAVObject*>(sample.identity.ownerNode);
             const auto* name=node?node->name.c_str():nullptr;
-            const bool foot=feet&&bone<feet->count&&feet->feet[bone];
-            if((foot||(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)))&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
+            if(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
+            if(feet&&bone<feet->count&&feet->feet[bone]&&owned.footCount<owned.feet.size())owned.feet[owned.footCount++]=id;
             limbBodies[index*kMaxRagdollBones+bone].store(id,std::memory_order_relaxed);
         }
         owned.limbsKnown=true;
-        spdlog::info("Active ragdoll limbs: actor={:08X} bones={} arms={} onBiped={} onBipedNoCC={} onOtherLayers={} footIk={}",owned.form,skeleton.count,owned.armCount,biped,noCc,other,footIkWanted(owned.graphs[0]));
+        spdlog::info("Active ragdoll limbs: actor={:08X} bones={} arms={} feetPassingStatics={} onBiped={} onBipedNoCC={} onOtherLayers={} footIk={}",owned.form,skeleton.count,owned.armCount,owned.footCount,biped,noCc,other,footIkWanted(owned.graphs[0]));
     }
-    void Runtime::publishArmPass(Services& api,bool allowed) {
-        std::array<std::uint32_t,kActorCapacity*kMaxArmBodies> bodies{};std::uint32_t count=0;
-        if(allowed)for(std::size_t i=0;i<_owned.size();++i) {
+    void Runtime::publishStaticPass(Services& api,bool armsAllowed) {
+        std::array<std::uint32_t,ni::kMaxStaticContactPassBodies> bodies{};std::uint32_t count=0;
+        const auto add=[&](std::uint32_t body){if(count<bodies.size())bodies[count++]=body;};
+        for(std::size_t i=0;i<_owned.size();++i) {
             const auto& slot=_owned[i];
             // A limp ragdoll (he died or passed out) gets the world back.
             if(!slot.form||!slot.limbsKnown||limp[i].load(std::memory_order_relaxed))continue;
-            for(std::uint32_t arm=0;arm<slot.armCount;++arm)bodies[count++]=slot.arms[arm];
+            for(std::uint32_t foot=0;foot<slot.footCount;++foot)add(slot.feet[foot]);
+            if(armsAllowed)for(std::uint32_t arm=0;arm<slot.armCount;++arm)add(slot.arms[arm]);
         }
-        if(count==_armPassCount&&std::equal(bodies.begin(),bodies.begin()+count,_armPass.begin()))return;
+        if(count==_staticPassCount&&std::equal(bodies.begin(),bodies.begin()+count,_staticPass.begin()))return;
         const auto status=api.native->setStaticContactPass(api.owner,bodies.data(),count);
-        if(status!=Status::Ok){spdlog::warn("Active ragdoll: ROCK refused {} arm bodies passing static bodies: status {}",count,static_cast<std::uint32_t>(status));return;}
-        _armPass=bodies;_armPassCount=count;
+        if(status!=Status::Ok){spdlog::warn("Active ragdoll: ROCK refused {} arm and foot bodies passing static bodies: status {}",count,static_cast<std::uint32_t>(status));return;}
+        _staticPass=bodies;_staticPassCount=count;
     }
     void Runtime::block(std::uint32_t form,float seconds) {
         for(auto& entry:_cooldowns)if(entry.form==form||!entry.form){entry={form,seconds};return;}
@@ -2704,7 +2713,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     }
     void Runtime::retire(const ni::Frame& frame) {
         // ROCK drops an owner's static pass list as it retires him.
-        _armPassCount=0;
+        _staticPassCount=0;
         clear(frame.world&&frame.bhkWorld&&frame.world==_world,"cleared: ROCK retired the frame");
     }
     void Runtime::clear(bool worldLive,const char* why) {
@@ -2880,7 +2889,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld) {
             clear(frame.worldReady&&frame.world==_world,!installed||!api.settings.activeRagdoll?"cleared: active ragdoll off":
                 !frame.worldReady?"cleared: world not ready":"cleared: no physics world");
-            publishArmPass(api,false);
+            publishStaticPass(api,false);
             return;
         }
         // Menus freeze graph updates; owned actors are held, not released.
@@ -2988,7 +2997,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
         for(auto& slot:_owned)if(slot.form&&!slot.limbsKnown)if(auto actor=slot.handle.get())publishLimbs(api,slot,actor.get());
-        publishArmPass(api,api.settings.armsPassStatics);
+        publishStaticPass(api,api.settings.armsPassStatics);
         if((_scanReport-=delta)<=0) {
             std::int32_t motionEntries=-1;
             if(havokHere) {
