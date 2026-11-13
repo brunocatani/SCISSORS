@@ -556,6 +556,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         thread_local std::size_t driveOwner{Runtime::kActorCapacity},mapBackOwner{Runtime::kActorCapacity};
         // Defined with the joints below.
         void followPose(std::size_t owner,const std::byte* pose) noexcept;
+        void openForPose(std::size_t owner,const std::byte* pose) noexcept;
         void scaleAim(std::size_t owner,const void* mapper,std::byte* pose) noexcept;
         const void* unscaledReach(std::size_t owner,const void* mapper,const void* pose) noexcept;
         void publishChestTurn(std::size_t owner,std::uintptr_t driver,const std::byte* ragdollPose,const std::byte* animationPose) noexcept;
@@ -572,6 +573,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(driveOwner>=Runtime::kActorCapacity)return;
             scaleAim(driveOwner,mapper,static_cast<std::byte*>(poseB));
             followPose(driveOwner,static_cast<const std::byte*>(poseB));
+            openForPose(driveOwner,static_cast<const std::byte*>(poseB));
         }
         // Force-limited drive (ActiveRagdollForceLimit; defined with the limb
         // bodies below). The keyframe controller sets each body the velocity
@@ -1480,7 +1482,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::uintptr_t kJointPivotChild=0x60,kJointPivotParent=0xA0;
         // follows: pivot moves with the pose (see followPose); child and parent are ragdoll bones.
         // id and bodies: the world's constraint entry the block was read from, see jointAlive.
-        struct SavedJoint {std::atomic<std::uintptr_t> data{};std::uint32_t id{},bodyA{},bodyB{};bool hinge{},follows{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
+        // opens: no room table names the bone, so its limits open to the pose (openForPose).
+        struct SavedJoint {std::atomic<std::uintptr_t> data{};std::uint32_t id{},bodyA{},bodyB{};bool hinge{},follows{},opens{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
         std::array<SavedJoint,Runtime::kActorCapacity*kMaxRagdollBones> savedJoints{};
         constexpr std::uintptr_t kWorldConstraintEntries=0x128,kWorldConstraintCapacity=0x130,kConstraintEntryBytes=0x38;
         constexpr std::uintptr_t kRagdollJointVtable=0x2E18298,kHingeJointVtable=0x2E16DF8;
@@ -1591,6 +1594,79 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!std::isfinite(size))continue;
                 if(size>kMaxPivotMove)local=saved.pivot+moved*(kMaxPivotMove/size);
                 std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&local,sizeof(local));
+            }
+        }
+        // Joint angles as the limits measure them, from the two bodies' rotations. A
+        // ragdoll body's frame is its bone's (the pivots meet at the rest pose), and each
+        // limit compares constraint axes (columns of the transforms at +0x30 in the child
+        // body, +0x70 in the parent): the cone the angle between its two axes (+0x153,
+        // +0x154), the planes the asin of their dot (+0x173, +0x174), the twist the turn
+        // of the reference axis (+0x134) about the twist axis (+0x133), and a hinge the turn
+        // of the parent's axis 1 about axis 0, signed so that reached angles sit inside the
+        // native limits (a mongrel's rear ankle held at 75 of its [-30,75]).
+        constexpr std::uintptr_t kJointTwistOn=0x132,kJointConeOn=0x152,kJointPlanesOn=0x172,kHingeOn=0xFA;
+        constexpr std::uintptr_t kJointTwistAxes=0x133,kJointConeAxes=0x153,kJointPlanesAxes=0x173;
+        constexpr std::uintptr_t kJointChildAxes=0x30,kJointParentAxes=0x70;
+        struct JointAngles {float cone{},planes{},twist{},hinge{};};
+        template<class Axis> JointAngles jointAngles(std::uintptr_t data,bool hinge,Axis axis) noexcept {
+            using pose_math::dot;
+            const auto at=[data](std::uintptr_t offset){return static_cast<std::uintptr_t>(read<std::uint8_t>(data+offset)%3);};
+            JointAngles angles{};
+            if(hinge) {
+                const auto parent=axis(kJointParentAxes,1);
+                angles.hinge=-std::atan2(dot(axis(kJointChildAxes,2),parent),dot(axis(kJointChildAxes,1),parent));
+                return angles;
+            }
+            angles.cone=std::acos(std::clamp(dot(axis(kJointChildAxes,at(kJointConeAxes)),axis(kJointParentAxes,at(kJointConeAxes+1))),-1.0f,1.0f));
+            angles.planes=std::asin(std::clamp(dot(axis(kJointChildAxes,at(kJointPlanesAxes)),axis(kJointParentAxes,at(kJointPlanesAxes+1))),-1.0f,1.0f));
+            const auto twist=axis(kJointChildAxes,at(kJointTwistAxes));
+            const auto reference=axis(kJointChildAxes,at(kJointTwistAxes+1)),turned=axis(kJointParentAxes,at(kJointTwistAxes+1));
+            const auto flat=pose_math::normalized(turned-twist*dot(turned,twist),reference);
+            angles.twist=std::atan2(dot(pose_math::cross(reference,flat),twist),dot(reference,flat));
+            return angles;
+        }
+        // Room for a skeleton the room tables do not name (a dog's, a radstag's). The native
+        // limits are a corpse's and close well inside what a creature's own walk does: a
+        // running mongrel's front ankles ([-50,4]) and toes ([-80,50]) were held at their
+        // limits and the feet trailed 20 cm, up to 180 degrees, off the pose. Each drive, a
+        // limit the aim passes opens to the aim and kJointRoomMargin beyond, and never closes
+        // while he is owned: the joint ends with the room his animations use, and a hit or
+        // a pull still stops where they never go. Twist opens to both sides, cone and planes
+        // within kMaxJointRoom and kMaxPlaneRoom. The retirement restores the native limits.
+        constexpr float kJointRoomMargin=0.17f,kMaxJointRoom=2.97f,kMaxPlaneRoom=1.48f;
+        void openForPose(std::size_t owner,const std::byte* pose) noexcept {
+            const auto world=jointWorld.load(std::memory_order_acquire);const auto base=REL::Module::get().base();
+            const auto widen=[](std::uintptr_t at,float wanted,bool lower) {
+                const float limit=read<float>(at);
+                if(std::isfinite(wanted)&&(lower?wanted<limit:wanted>limit))writeFloat(at,wanted);
+            };
+            for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
+                const auto& saved=savedJoints[owner*kMaxRagdollBones+joint];
+                const auto data=saved.data.load(std::memory_order_acquire);
+                if(!data||!saved.opens||saved.child<0||saved.parent<0)continue;
+                if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);continue;}
+                pose_math::Quat childTurn{},parentTurn{};
+                std::memcpy(&childTurn,pose+saved.child*kPoseBoneBytes+kPoseRotation,sizeof(childTurn));
+                std::memcpy(&parentTurn,pose+saved.parent*kPoseBoneBytes+kPoseRotation,sizeof(parentTurn));
+                const auto angles=jointAngles(data,saved.hinge,[&](std::uintptr_t side,std::uintptr_t index) {
+                    pose_math::Vec column{};std::memcpy(&column,reinterpret_cast<const void*>(data+side+index*0x10),sizeof(column));
+                    return pose_math::rotate(side==kJointChildAxes?childTurn:parentTurn,column);
+                });
+                if(saved.hinge) {
+                    if(!read<std::uint8_t>(data+kHingeOn))continue;
+                    widen(data+kHingeRange,(std::max)(angles.hinge-kJointRoomMargin,-kMaxJointRoom),true);
+                    widen(data+kHingeRange+4,(std::min)(angles.hinge+kJointRoomMargin,kMaxJointRoom),false);
+                    continue;
+                }
+                if(read<std::uint8_t>(data+kJointConeOn))widen(data+kJointCone,(std::min)(angles.cone+kJointRoomMargin,kMaxJointRoom),false);
+                if(read<std::uint8_t>(data+kJointPlanesOn)) {
+                    widen(data+kJointPlanes,(std::max)(angles.planes-kJointRoomMargin,-kMaxPlaneRoom),true);
+                    widen(data+kJointPlanes+4,(std::min)(angles.planes+kJointRoomMargin,kMaxPlaneRoom),false);
+                }
+                if(read<std::uint8_t>(data+kJointTwistOn)) {
+                    const float twist=(std::min)(std::abs(angles.twist)+kJointRoomMargin,kMaxJointRoom);
+                    widen(data+kJointTwist,-twist,true);widen(data+kJointTwist+4,twist,false);
+                }
             }
         }
         // The bodies went with the old 3D, and the joint data with them.
@@ -2141,7 +2217,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 // Only the human bones in the room tables get wider limits.
                 if(vtable==kRagdollJointVtable) {
                     const auto room=std::find_if(std::begin(kJointRooms),std::end(kJointRooms),[bone](const JointRoom& r){return std::strcmp(r.bone,bone)==0;});
-                    slot.hinge=false;slot.id=id;
+                    slot.hinge=false;slot.id=id;slot.opens=room==std::end(kJointRooms);
                     slot.limits={read<float>(data+kJointCone),read<float>(data+kJointPlanes),read<float>(data+kJointPlanes+4),read<float>(data+kJointTwist),read<float>(data+kJointTwist+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
@@ -2152,7 +2228,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     }
                 } else if(vtable==kHingeJointVtable) {
                     const auto room=std::find_if(std::begin(kHingeRooms),std::end(kHingeRooms),[bone](const HingeRoom& r){return std::strcmp(r.bone,bone)==0;});
-                    slot.hinge=true;slot.id=id;
+                    slot.hinge=true;slot.id=id;slot.opens=room==std::end(kHingeRooms);
                     slot.limits={read<float>(data+kHingeRange),read<float>(data+kHingeRange+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
@@ -2209,18 +2285,17 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const RE::NiPoint3 worldB{b.world.translate.x+pivotB.x*frame.havokToGame,b.world.translate.y+pivotB.y*frame.havokToGame,b.world.translate.z+pivotB.z*frame.havokToGame};
                 const RE::NiPoint3 apart{worldA.x-worldB.x,worldA.y-worldB.y,worldA.z-worldB.z};
                 const float gap=std::sqrt(dot(apart,apart))*kCentimetresPerGame;
-                const auto column=[&](const RE::NiTransform& world,std::uintptr_t start,std::uint32_t axis){return onBody(world,readVector(data+start+static_cast<std::uintptr_t>(axis)*0x10));};
-                float angle=0.0f,planes=0.0f;
-                if(cone) {
-                    planes=std::asin(std::clamp(dot(column(a.world,0x30,read<std::uint8_t>(data+0x173)),column(b.world,0x70,read<std::uint8_t>(data+0x174))),-1.0f,1.0f))*57.29578f;
-                    const auto axisA=column(a.world,0x30,read<std::uint8_t>(data+0x153)),axisB=column(b.world,0x70,read<std::uint8_t>(data+0x154));
-                    angle=std::acos(std::clamp(dot(axisA,axisB),-1.0f,1.0f))*57.29578f;
-                } else if(hinge) {
-                    const auto axisB=column(b.world,0x70,1);
-                    angle=std::atan2(dot(column(a.world,0x30,2),axisB),dot(column(a.world,0x30,1),axisB))*57.29578f;
-                }
+                const auto angles=(cone||hinge)?jointAngles(data,hinge,[&](std::uintptr_t side,std::uintptr_t index) {
+                    const auto v=onBody(side==kJointChildAxes?a.world:b.world,readVector(data+side+index*0x10));
+                    return pose_math::Vec{v.x,v.y,v.z};
+                }):JointAngles{};
                 const auto* nameA=nameOf(bodyA);const auto* nameB=nameOf(bodyB);
-                text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}/{:.0f}deg",nameA,nameB,gap,angle,planes);
+                // Reached angles with the limits they are under now, in degrees.
+                if(hinge)text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}[{:.0f},{:.0f}]deg",nameA,nameB,gap,angles.hinge*57.29578f,read<float>(data+kHingeRange)*57.29578f,read<float>(data+kHingeRange+4)*57.29578f);
+                else if(cone)text+=fmt::format(" {}/{}:{:.1f}cm/cone {:.0f}[{:.0f}] planes {:.0f}[{:.0f},{:.0f}] twist {:.0f}[{:.0f},{:.0f}]deg",nameA,nameB,gap,
+                    angles.cone*57.29578f,read<float>(data+kJointCone)*57.29578f,angles.planes*57.29578f,read<float>(data+kJointPlanes)*57.29578f,read<float>(data+kJointPlanes+4)*57.29578f,
+                    angles.twist*57.29578f,read<float>(data+kJointTwist)*57.29578f,read<float>(data+kJointTwist+4)*57.29578f);
+                else text+=fmt::format(" {}/{}:{:.1f}cm",nameA,nameB,gap);
                 if(describe) {
                     limits+=fmt::format(" {}/{}:",nameA,nameB);
                     if(cone)limits+=fmt::format("ragdoll data={:X} ref={} twist={}[{:.0f},{:.0f}] cone={}[{:.0f}] planes={}[{:.0f},{:.0f}]",data,read<std::uint16_t>(data+8),read<std::uint8_t>(data+0x132),read<float>(data+0x138)*57.29578f,read<float>(data+0x13C)*57.29578f,
