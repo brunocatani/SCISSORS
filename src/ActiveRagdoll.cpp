@@ -2135,24 +2135,28 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!bone)continue;
                 const auto vtable=read<std::uintptr_t>(data)-base;
                 auto& slot=savedJoints[owner*kMaxRagdollBones+saved];
+                // Every joint is saved and its pivot follows the pose, whatever the skeleton:
+                // a creature's root scale differs too (a mongrel's 0.83), and with fixed pivots
+                // the scaled aim was out of reach and his legs and head hung 15-20 cm off it.
+                // Only the human bones in the room tables get wider limits.
                 if(vtable==kRagdollJointVtable) {
                     const auto room=std::find_if(std::begin(kJointRooms),std::end(kJointRooms),[bone](const JointRoom& r){return std::strcmp(r.bone,bone)==0;});
-                    if(room==std::end(kJointRooms))continue;
                     slot.hinge=false;slot.id=id;
                     slot.limits={read<float>(data+kJointCone),read<float>(data+kJointPlanes),read<float>(data+kJointPlanes+4),read<float>(data+kJointTwist),read<float>(data+kJointTwist+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
-                    writeFloat(data+kJointCone,(std::max)(slot.limits[0],room->cone*kRadiansPerDegree));
-                    writeFloat(data+kJointPlanes,(std::min)(slot.limits[1],room->planesMin*kRadiansPerDegree));writeFloat(data+kJointPlanes+4,(std::max)(slot.limits[2],room->planesMax*kRadiansPerDegree));
-                    writeFloat(data+kJointTwist,(std::min)(slot.limits[3],-room->twist*kRadiansPerDegree));writeFloat(data+kJointTwist+4,(std::max)(slot.limits[4],room->twist*kRadiansPerDegree));
+                    if(room!=std::end(kJointRooms)) {
+                        writeFloat(data+kJointCone,(std::max)(slot.limits[0],room->cone*kRadiansPerDegree));
+                        writeFloat(data+kJointPlanes,(std::min)(slot.limits[1],room->planesMin*kRadiansPerDegree));writeFloat(data+kJointPlanes+4,(std::max)(slot.limits[2],room->planesMax*kRadiansPerDegree));
+                        writeFloat(data+kJointTwist,(std::min)(slot.limits[3],-room->twist*kRadiansPerDegree));writeFloat(data+kJointTwist+4,(std::max)(slot.limits[4],room->twist*kRadiansPerDegree));
+                    }
                 } else if(vtable==kHingeJointVtable) {
                     const auto room=std::find_if(std::begin(kHingeRooms),std::end(kHingeRooms),[bone](const HingeRoom& r){return std::strcmp(r.bone,bone)==0;});
-                    if(room==std::end(kHingeRooms))continue;
                     slot.hinge=true;slot.id=id;
                     slot.limits={read<float>(data+kHingeRange),read<float>(data+kHingeRange+4)};
                     prepareFollow(slot,entry,data);
                     slot.data.store(data,std::memory_order_release);++saved;
-                    writeFloat(data+kHingeRange,(std::min)(slot.limits[0],room->minimum*kRadiansPerDegree));writeFloat(data+kHingeRange+4,(std::max)(slot.limits[1],room->maximum*kRadiansPerDegree));
+                    if(room!=std::end(kHingeRooms)){writeFloat(data+kHingeRange,(std::min)(slot.limits[0],room->minimum*kRadiansPerDegree));writeFloat(data+kHingeRange+4,(std::max)(slot.limits[1],room->maximum*kRadiansPerDegree));}
                 }
                 if(saved>=kMaxRagdollBones)break;
             }
