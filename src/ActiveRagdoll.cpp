@@ -2628,6 +2628,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(owned.limbsKnown||!api.havok.ready()||!ragdollSkeleton(actor,skeleton))return;
         std::uint32_t biped=0,noCc=0,other=0;
         const auto index=static_cast<std::size_t>(&owned-_owned.data());
+        // Experiment: the feet of a ragdoll without foot IK pass statics with the arms.
+        const auto* feet=footIkWanted(owned.graphs[0])?nullptr:footBones(owned.drivers[0]);
         for(std::uint32_t bone=0;bone<skeleton.count;++bone) {
             const auto id=skeleton.bodies[bone];
             if(id==kNoRagdollBody||!id)continue;
@@ -2637,7 +2639,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             (layer==8?biped:layer==33?noCc:other)++;
             const auto* node=reinterpret_cast<RE::NiAVObject*>(sample.identity.ownerNode);
             const auto* name=node?node->name.c_str():nullptr;
-            if(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
+            const bool foot=feet&&bone<feet->count&&feet->feet[bone];
+            if((foot||(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)))&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
             limbBodies[index*kMaxRagdollBones+bone].store(id,std::memory_order_relaxed);
         }
         owned.limbsKnown=true;
