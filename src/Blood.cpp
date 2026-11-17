@@ -858,9 +858,11 @@ namespace scissors::blood {
         // by kJetEndSeconds; it stops when he dies. The site is kept on the
         // nearest wound bone, so the blood comes from the wound however he
         // moves, and its drops fly and stain like spatter (castArcs).
+        // A stump always jets, and a jet from a stump outlasts his death: after
+        // a beheading the heart still beats for seconds.
         struct Site {
             std::uint32_t victim{};std::size_t bone{};Vec local{},normal{};double start{};
-            float size{},phase{},gushCarry{},jetCarry{};bool jet{};
+            float size{},phase{},gushCarry{},jetCarry{};bool jet{},stump{};
         };
         std::array<Site,32> sites{};std::size_t siteCount{};
         constexpr float kGushSeconds=1.1f,kGushDecaySeconds=0.45f,kGushDropsPerSecond=15.0f,kGushCone=25.0f;
@@ -888,8 +890,36 @@ namespace scissors::blood {
             for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
             const bool jet=!actor->IsDead(false)&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
             sites[siteCount++]={hit.target,bone,wound_bones::toLocal(frame,point),wound_bones::directionToLocal(frame,normal),now,
-                std::clamp(hit.damage/25.0f,0.6f,2.0f),spatter.next(),0.0f,0.0f,jet};
+                std::clamp(hit.damage/25.0f,0.6f,2.0f),spatter.next(),0.0f,0.0f,jet,false};
             ++sitesStarted;if(jet)++jetsStarted;
+        }
+        // Severed limbs, queued from the strike's thread for the game thread.
+        std::mutex stumpLock;
+        std::array<std::pair<std::uint32_t,std::uint32_t>,8> severedLimbs{};std::size_t severedCount{};
+        std::uint64_t stumpsStarted{};
+        // The wound bone (wound_bones::kBones) a severed body part was cut at,
+        // by the engine's body-part type: head parts at the head, arm1 at the
+        // upper arm, arm2 at the forearm, leg1-3 at the thigh, calf and foot.
+        constexpr std::size_t kNoStump=wound_bones::kBones.size();
+        std::size_t stumpBone(std::uint32_t limb) {
+            switch(limb) {
+            case 1:case 2:case 5:case 16:return 0;
+            case 6:return 6;case 7:return 7;case 8:return 9;case 9:return 10;
+            case 10:return 12;case 11:return 13;case 12:return 14;
+            case 13:return 15;case 14:return 16;case 15:return 17;
+            default:return kNoStump;
+            }
+        }
+        // The stump lies at the cut bone's origin and faces along its long
+        // axis (the node's local X), the way the lost part went.
+        void startStump(std::uint32_t target,std::uint32_t limb,double now) {
+            const std::size_t bone=stumpBone(limb);
+            auto* actor=bone!=kNoStump?woundable(target):nullptr;
+            wound_bones::Bones bones{};
+            if(!actor||!wound_bones::of(*actor,bones)||!bones[bone])return;
+            if(siteCount==sites.size()){++sitesLost;return;}
+            sites[siteCount++]={target,bone,Vec{0.0f,0.0f,0.0f},Vec{1.0f,0.0f,0.0f},now,2.0f,spatter.next(),0.0f,0.0f,true,true};
+            ++sitesStarted;++jetsStarted;++stumpsStarted;
         }
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
@@ -922,7 +952,7 @@ namespace scissors::blood {
                 const float age=static_cast<float>(now-s.start);
                 const Body* body=bodyOf(s.victim);
                 const bool dead=body&&body->valid&&body->actor->IsDead(false);
-                const bool jetting=s.jet&&!dead&&age<kJetEndSeconds;
+                const bool jetting=s.jet&&(!dead||s.stump)&&age<kJetEndSeconds;
                 RE::NiAVObject* bone=body&&body->valid?body->bones[s.bone]:nullptr;
                 if(!bone||(!jetting&&age>=kGushSeconds)){s=sites[--siteCount];continue;}
                 const Vec point=wound_bones::toWorld(bone->world,s.local);
@@ -989,14 +1019,14 @@ namespace scissors::blood {
             const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} bleedingSites={} arterial={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,sitesStarted,jetsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=sitesLost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
@@ -1013,11 +1043,17 @@ namespace scissors::blood {
         {std::scoped_lock lock(queueLock);queued=0;}
         {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
         dropCount=0;stainCount=0;siteCount=0;
+        {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
     void swingPath(const SwingPath& path) noexcept {
         std::scoped_lock lock(swingLock);
         if(pathCount<paths.size())paths[pathCount++]=path;
+    }
+    void severed(std::uint32_t target,std::uint32_t limb) noexcept {
+        if(!enabled.load(std::memory_order_acquire))return;
+        std::scoped_lock lock(stumpLock);
+        if(severedCount<severedLimbs.size())severedLimbs[severedCount++]={target,limb};
     }
     bool bladed(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance) noexcept {
         if(!weapon)return false;
@@ -1069,6 +1105,9 @@ namespace scissors::blood {
                     bleed(batch[i]);
                     startSites(batch[i],now);
                 }
+                std::array<std::pair<std::uint32_t,std::uint32_t>,8> cut{};std::size_t cuts{};
+                {std::scoped_lock lock(stumpLock);cuts=severedCount;std::copy_n(severedLimbs.begin(),cuts,cut.begin());severedCount=0;}
+                for(std::size_t i=0;i<cuts;++i)startStump(cut[i].first,cut[i].second,now);
                 bleedSites(now);
             }
             else {dropCount=0;stainCount=0;siteCount=0;}
