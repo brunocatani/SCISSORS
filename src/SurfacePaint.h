@@ -30,6 +30,9 @@ namespace scissors::surface_paint {
     // Game thread. Blood soaks into the skin around point (world), radius in
     // game units, strength 0..1, on every body shape of the actor it reaches.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    // Game thread. A bruise under the skin around point, as soak lays blood:
+    // a red flush that spreads and darkens to blue-purple over minutes, never wet.
+    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
     // Game thread. One mark on a shape: a capsule from `from` to `to` in the
     // shape's bind space (decals::PosedShape::bind). A shape keeps its last 192
     // marks. The handle lets the caller move the mark's end while it is the

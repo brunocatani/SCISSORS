@@ -130,24 +130,38 @@ float noise(float3 x) {
 float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
 )";
         constexpr char kPixelShader[]=R"(
+// A bruise's tint by its age in seconds: a red flush that darkens to purple
+// within a minute and settles blue-purple by three (linear colours).
+float3 bruiseTint(float age) {
+    float3 c = lerp(float3(0.80, 0.45, 0.42), float3(0.55, 0.30, 0.42), smoothstep(10.0, 60.0, age));
+    return lerp(c, float3(0.42, 0.30, 0.48), smoothstep(60.0, 180.0, age));
+}
 Out main(In i) {
-    float cover = 0.0, wet = 0.0;
+    float cover = 0.0, wet = 0.0, bruise = 0.0, bruiseAge = 0.0;
     float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
     for (uint n = 0; n < count.x; ++n) {
         float3 a = head[n].xyz, ab = tail[n].xyz - a;
         float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
         float d = distance(i.bind, a + ab * t) / head[n].w;
+        if (made[n].y > 0.5) {
+            // A bruise: soft and mottled, it spreads and deepens over two minutes.
+            float age = clock.x - made[n].x;
+            float grow = 0.35 + 0.65 * saturate(age / 120.0);
+            float b = tail[n].w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(i.bind * 1.3));
+            if (b > bruise) { bruise = b; bruiseAge = age; }
+            continue;
+        }
         float c = tail[n].w * saturate((1.0 - d + rim) * 3.0);
         cover = max(cover, c);
         wet = max(wet, c * wetness(made[n].x));
     }
-    if (cover <= 0.01) discard;
+    if (cover <= 0.01 && bruise <= 0.01) discard;
     Out o;
     // A tint the albedo is multiplied by: what is already there (skin, the
     // wound decal's hole and runs drawn in the G-buffer pass) stays visible.
-    float fresh = saturate(wet / cover);
+    float fresh = saturate(wet / max(cover, 1e-4));
     float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
-    o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)), 1.0);
+    o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(bruiseAge), saturate(bruise)), 1.0);
     // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
     // strength. A broad, strong one (0.55, 0.25) read as a milky white haze.
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
@@ -240,7 +254,8 @@ Out main(In i) {
         // a mark that was replaced (or a shape that was cleared) does nothing.
         constexpr std::size_t kMaxShapes=16,kMaxMarks=192;
         // made: seconds on the paint clock when the blood was laid (or last fed).
-        struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made;};
+        // kind: 0 blood, 1 a bruise (develops with age, never wet).
+        struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         const std::uint64_t clockStart=GetTickCount64();
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
@@ -455,7 +470,7 @@ Out main(In i) {
                 const auto& m=d.marks[i];
                 cb.head[i][0]=m.ax;cb.head[i][1]=m.ay;cb.head[i][2]=m.az;cb.head[i][3]=m.radius;
                 cb.tail[i][0]=m.bx;cb.tail[i][1]=m.by;cb.tail[i][2]=m.bz;cb.tail[i][3]=m.strength;
-                cb.made[i][0]=m.made;
+                cb.made[i][0]=m.made;cb.made[i][1]=m.kind;
             }
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
@@ -659,17 +674,37 @@ Out main(In i) {
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 
-    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
-        if(!gbufferEnd||!shape||!(radius>0.0f))return {};
-        try {
+    namespace {
+        Mark markOf(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,float kind) {
+            if(!gbufferEnd||!shape||!(radius>0.0f))return {};
             Painted* slot=slotFor(actor,shape);
             const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
             ++slot->next;
-            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow()};
+            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),kind};
             if(++markClock==0)++markClock;
             slot->generation[index]=markClock;
             return {static_cast<std::uint32_t>(slot-painted.data()),static_cast<std::uint32_t>(index),markClock};
-        }catch(...){return {};}
+        }
+        // Marks on every body shape within radius of point, thinning away from the skin.
+        void spread(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength,float kind) {
+            auto* root=actor.Get3D();
+            if(!root)return;
+            std::array<decals::BindPoint,8> found{};
+            std::size_t count{};
+            {
+                const decals::SkinSession posedOnce;
+                count=decals::bindPoints(root,point,radius,found.data(),found.size());
+            }
+            for(std::size_t i=0;i<count;++i) {
+                const auto& hit=found[i];
+                const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
+                markOf(actor,hit.shape,hit.bind,hit.bind,radius,strength*reached,kind);
+            }
+        }
+    }
+
+    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        try{return markOf(actor,shape,from,to,radius,strength,0.0f);}catch(...){return {};}
     }
 
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept {
@@ -682,22 +717,12 @@ Out main(In i) {
 
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
-        try {
-            auto* root=actor.Get3D();
-            if(!root)return;
-            std::array<decals::BindPoint,8> found{};
-            std::size_t count{};
-            {
-                const decals::SkinSession posedOnce;
-                count=decals::bindPoints(root,point,radius,found.data(),found.size());
-            }
-            for(std::size_t i=0;i<count;++i) {
-                const auto& hit=found[i];
-                // Within its radius the stain thins with the distance from the skin.
-                const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
-                mark(actor,hit.shape,hit.bind,hit.bind,radius,strength*reached);
-            }
-        }catch(...){spdlog::error("Surface paint: soaking a wound failed");}
+        try{spread(actor,point,radius,strength,0.0f);}catch(...){spdlog::error("Surface paint: soaking a wound failed");}
+    }
+
+    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try{spread(actor,point,radius,strength,1.0f);}catch(...){spdlog::error("Surface paint: bruising failed");}
     }
 
     void publish() noexcept {

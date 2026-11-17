@@ -1122,12 +1122,11 @@ namespace scissors::blood {
         constexpr std::size_t kMaxGroovePoints=13;
         constexpr float kGrooveStep=2.0f,kGrooveGap=2.5f,kGrooveOverlap=0.25f,kGrooveEnd=0.35f;
         std::uint64_t groovesCut{},grooveLinks{};
-        // Carves the swing from `from` to `to` (world, on or near the skin), read along -outward.
-        void carve(RE::Actor& target,const Hit& hit,const Vec& from,const Vec& to,const Vec& outward) {
+        float grooveStrength(const Hit& hit){return 0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f);}
+        // Carves a groove g, scaled by strength, from `from` to `to` (world, on or near the skin), read along -outward.
+        void carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward) {
             Vec normal{};
             if(!unit(outward,normal))return;
-            const Groove g=grooveOf(hit.cause);
-            const float strength=0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f);
             const float span=length(sub(to,from));
             const int samples=std::clamp(static_cast<int>(std::ceil(span/kGrooveStep)),1,static_cast<int>(kMaxGroovePoints)-1)+1;
             const decals::SkinSession posedOnce;
@@ -1168,8 +1167,59 @@ namespace scissors::blood {
             if(!hit.skin)return;
             Vec along{};
             if(!onSurface(motion(hit).tangent,hit.outward,along))return;
-            const float half=grooveOf(hit.cause).halfLength*(0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f));
-            carve(target,hit,sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward);
+            const float half=grooveOf(hit.cause).halfLength*grooveStrength(hit);
+            carve(target,grooveOf(hit.cause),grooveStrength(hit),sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward);
+        }
+        // Blunt blows (TTWVR doc 07, blunt: cracks and bruises). Every blunt
+        // blow bruises; every blunt weapon but bare fists and boxing gloves
+        // also splits the skin, in lines across the blow:
+        // - severity = clamp(0.15 + 0.04 x earlier blows + 0.25 if heavy +
+        //   clamp(damage / 150, 0, 0.25), 0.15, 0.85), heavy being an impact of
+        //   kHeavyBlow m/s or more (a VR blow has no power attack);
+        // - length = (0.45 r + 0.8) x (severity x 4 + 2.5) x 0.7, r a roll;
+        // - a second roll picks the shape: under 0.5 one split, under 0.82 a Y
+        //   (two arms from 0.6-0.9 along it, 0.6-1.4 rad off it), else a star
+        //   of 4-6 rays from the centre;
+        // - the bruise spreads 1.5 + 4 x severity units at strength 0.5 + 0.5 x severity.
+        constexpr float kHeavyBlow=4.0f;
+        std::uint64_t bruisesLaid{},splitsLaid{};
+        float severityOf(const Hit& hit) {
+            const float heavy=motion(hit).closing>=kHeavyBlow?0.25f:0.0f;
+            return std::clamp(0.15f+0.04f*static_cast<float>(hit.prior)+heavy+std::clamp(hit.damage/150.0f,0.0f,0.25f),0.15f,0.85f);
+        }
+        void blunt(RE::Actor& target,const Hit& hit) {
+            const float severity=severityOf(hit);
+            surface_paint::bruise(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);
+            ++bruisesLaid;
+            if(hit.cause==Cause::Fist||hit.cause==Cause::BoxingGlove)return;
+            Vec into{},across{};
+            if(!unit(mul(hit.outward,-1.0f),into))return;
+            // The split runs across the blow's motion over the skin, or anywhere for a blow straight in.
+            if(!unit(cross(into,motion(hit).tangent),across)&&!unit(perpendicular(into),across))return;
+            const Vec side=cross(into,across);
+            const auto toward=[&](float angle){return add(mul(across,std::cos(angle)),mul(side,std::sin(angle)));};
+            const float length=(0.45f*spatter.next()+0.8f)*(severity*4.0f+2.5f)*0.7f;
+            const Groove g{0.08f+0.06f*severity,0.5f+0.6f*severity,0.5f,0.0f};
+            const float shape=spatter.next();
+            const auto line=[&](const Vec& a,const Vec& b){carve(target,g,1.0f,a,b,hit.outward);};
+            if(shape<0.82f) {
+                const Vec start=sub(hit.point,mul(across,length*0.5f)),end=add(hit.point,mul(across,length*0.5f));
+                line(start,end);
+                if(shape>=0.5f) {
+                    const float at=0.6f+0.3f*spatter.next(),arm=(1.0f-at)*length;
+                    const Vec fork=add(start,mul(across,at*length));
+                    line(fork,add(fork,mul(toward(0.6f+0.8f*spatter.next()),arm)));
+                    line(fork,add(fork,mul(toward(-(0.6f+0.8f*spatter.next())),arm)));
+                }
+            }else{
+                const int rays=4+static_cast<int>(spatter.next()*2.99f);
+                const float turn=6.2831853f/static_cast<float>(rays),offset=spatter.next()*turn;
+                for(int r=0;r<rays;++r) {
+                    const float angle=offset+turn*static_cast<float>(r)+(spatter.next()-0.5f)*0.5f*turn;
+                    line(hit.point,add(hit.point,mul(toward(angle),length*0.5f*(0.6f+0.4f*spatter.next()))));
+                }
+            }
+            ++splitsLaid;
         }
         // A swing whose cut waits for its path is carved when the path comes.
         bool carvedLater(const Hit& hit){return hit.swing&&hit.plan.lay==Lay::Motion;}
@@ -1211,7 +1261,7 @@ namespace scissors::blood {
             if(laid){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             // The groove follows the swing itself, start to end, read onto the skin.
-            if(plan.spray==Spray::Cut&&cut.skin)carve(target,cut,path.start,path.end,cut.outward);
+            if(plan.spray==Spray::Cut&&cut.skin)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward);
         }
         RE::Actor* woundable(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
@@ -1352,6 +1402,7 @@ namespace scissors::blood {
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
         void startSites(const Hit& hit,double now) {
+            if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit);
             const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
             if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
             const Opening opening=hit.plan.spray==Spray::Shot?Opening::Entry:(hit.plan.spray==Spray::Stab?Opening::Stab:Opening::None);
@@ -1446,17 +1497,17 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&poolPeak<1.0;
+            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
