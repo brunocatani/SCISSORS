@@ -58,7 +58,9 @@ namespace scissors {
         std::uint64_t _generation{},_frameIndex{};
         std::uint32_t _form{};
         std::uint32_t _source{ni::kInvalidBody},_weapon{ni::kInvalidBody};
-        RE::NiPoint3 _sourceTip{},_center{};
+        // The tip and the blade's direction toward it in the source's space
+        // (+Y for a profiled source, the measured axis otherwise).
+        RE::NiPoint3 _sourceTip{},_sourceAxis{0.0f,1.0f,0.0f},_center{};
         blade::Blade _blade{};
         std::uintptr_t _world{};
         float _scale{1},_depth{},_reached{},_friction{};

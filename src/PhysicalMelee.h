@@ -113,7 +113,11 @@ namespace scissors {
         std::uint64_t _generation{}; // Weapon generation; 0 for hands.
         Surface _surface{};
         std::uint32_t _weapon{},_source{ni::kInvalidBody},_form{};
-        RE::NiTransform _sourceInWeapon{},_previousRequest{},_request{};
+        // _sourceInWeapon: the blade frame (+Y tip, X edge, Z flat) in weapon
+        // space, the source's own transform with _bladeInSource composed on
+        // (identity for a profiled source, the measured axes otherwise).
+        RE::NiTransform _sourceInWeapon{},_bladeInSource{},_previousRequest{},_request{};
+        blade::Family _family{};
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
         // The striker's tracked speed over the last kStrikerSpeedFrames frames

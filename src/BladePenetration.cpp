@@ -1,5 +1,6 @@
 #include "BladePenetration.h"
 #include "ActiveRagdoll.h"
+#include "BladeMeasure.h"
 #include "Decals.h"
 #include "PhysicalMeleePolicy.h"
 #include "Telemetry.h"
@@ -33,8 +34,17 @@ namespace scissors {
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
         result={};
         if(_generation!=frame.generation) {
-            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_equippedAt=milliseconds();
-            const auto family=blade::family(frame.form);if(family==blade::Family::None)return false;
+            _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_sourceAxis={0.0f,1.0f,0.0f};_equippedAt=milliseconds();
+            const auto family=blade::family(frame.form);
+            if(family==blade::Family::None) {
+                // No profile: a pointed blade measured from its collision sources.
+                blade::Measured measured{};
+                if(native_melee::classify(frame.form)!=native_melee::Owner::Blade||!blade::measure(api,_slot,frame,measured))return false;
+                _resistance=blade::resistance(measured.family);
+                _source=measured.source;_sourceTip=measured.tipSource;_sourceAxis=measured.tipAxisSource;
+                spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} measured source={} length={:.1f}",_slot,frame.form,frame.generation,_source,measured.length);
+                return resolve(api,frame,result);
+            }
             _resistance=blade::resistance(family);
             std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count=0;
             if(api.native->copyWeaponSources(api.owner,_slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
@@ -56,7 +66,7 @@ namespace scissors {
         if(api.native->getSourceGeometry(api.owner,_slot,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return false;
         const auto source=fromApi(geometry.sourceInWeapon);
         result.tipLocal=math::localPointToWorld(source,_sourceTip);
-        result.valid=physics_math::isFinitePoint(result.tipLocal)&&blade::normalized(math::localVectorToWorld(source,RE::NiPoint3{0,1,0}),result.axisLocal);
+        result.valid=physics_math::isFinitePoint(result.tipLocal)&&blade::normalized(math::localVectorToWorld(source,_sourceAxis),result.axisLocal);
         return result.valid;
     }
     bool BladePenetration::matches(const havok::BodySample& body) const {

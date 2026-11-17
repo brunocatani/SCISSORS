@@ -281,6 +281,10 @@ namespace scissors::native_melee {
             type==Type::kOneHandMace||type==Type::kTwoHandSword||type==Type::kTwoHandAxe;
         if(melee&&weapon->weaponData.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
         if(blade::family(weaponForm)!=blade::Family::None)return Owner::Blade;
+        // Any other melee weapon held in the hand may carry a blade: it is
+        // measured from its collision (BladeMeasure.h) and strikes with its
+        // whole body when it has no point.
+        if(melee&&type!=Type::kHandToHand)return Owner::Blade;
         return melee?Owner::Body:Owner::Bash;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}

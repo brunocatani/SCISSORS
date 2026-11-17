@@ -1,4 +1,5 @@
 #include "PhysicalMelee.h"
+#include "BladeMeasure.h"
 #include "BladePolicy.h"
 #include "Blood.h"
 #include "Decals.h"
@@ -48,7 +49,7 @@ namespace scissors {
         }
     }
     void PhysicalMelee::retire() {
-        _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;
+        _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;_family=blade::Family::None;
         _contactCount=_pendingCount=0;_episodes.clear();_approaches.clear();closeSwing(false);_draw={};
         _speeds={};_speedCount=_speedNext=0;_strikerSpeed=0;
         _hitMarkers={};_nextHitMarker=0;
@@ -61,7 +62,16 @@ namespace scissors {
             const auto owner=native_melee::classify(frame.form);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
-            if(family!=blade::Family::None) {
+            _family=family;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
+            if(owner==native_melee::Owner::Blade&&family==blade::Family::None) {
+                // No profile: a pointed blade measured from its collision sources.
+                blade::Measured measured{};
+                if(blade::measure(api,_index,frame,measured)) {
+                    _source=measured.source;_family=measured.family;_bladeInSource=measured.bladeInSource;
+                    _minimum=measured.minimum;_maximum=measured.maximum;
+                }
+            }
+            else if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
                 if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
                 count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
@@ -75,17 +85,17 @@ namespace scissors {
                     if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
                     _source=sources[i].body;_minimum=fromApi(geometry.boundsLocal.min);_maximum=fromApi(geometry.boundsLocal.max);
                 }
-                // A blade family whose edge is not uniquely profiled strikes
-                // with its whole body like any other weapon.
-                if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
             }
+            // A blade family whose edge is not uniquely profiled, and a weapon
+            // with no measurable point, strikes with its whole body like any other.
+            if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
             spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={}",_index,frame.form,_generation,
                 _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source);
         }
         if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
         if(api.native->getSourceGeometry(api.owner,_index,_source,nullptr,&geometry)!=Status::Ok||!geometry.valid||geometry.generation!=frame.generation)return Surface::None;
-        _sourceInWeapon=fromApi(geometry.sourceInWeapon);
+        _sourceInWeapon=math::composeTransforms(fromApi(geometry.sourceInWeapon),_bladeInSource);
         return physics_math::isFiniteTransform(_sourceInWeapon)?Surface::Blade:Surface::None;
     }
     void PhysicalMelee::track(bool valid,const RE::NiTransform& requested,const RE::NiPoint3& hmd,float delta,float gamePerMeter,float recoveryDistance) {
@@ -476,10 +486,10 @@ namespace scissors {
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
                 pending.damageScale,pending.stroke,
                 pending.phase==native_melee::Phase::Contact&&axes&&
-                    blade::severs(blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
+                    blade::severs(pending.weapon==_form?_family:blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
             // A slash fast enough to sever is rare: log how the cut lay across the bone.
-            if(const auto rule=blade::sliceRule(blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
+            if(const auto rule=blade::sliceRule(pending.weapon==_form?_family:blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
                 pending.stroke==blade::Stroke::Slash&&rule.speedMeters>0.0f&&pending.closing>=rule.speedMeters)
                 spdlog::info("PHYSICAL_MELEE slice: slot={} bone={} speed={:.2f}m/s boneAlongBlade={:.2f} (under {:.2f}) boneAlongEdge={:.2f} (under {:.2f}) severs={}",
                     _index,node->name.c_str(),pending.closing,axes?std::abs(blade::dot(bone,bladeAxis)):-1.0f,rule.along,
