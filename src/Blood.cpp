@@ -710,7 +710,10 @@ namespace scissors::blood {
         // Game thread only below.
         // A cluster drop is the bulk of a heavy blow and stains as a directional
         // spatter cluster instead of a single drop.
-        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};};
+        // scene: the Scene id its flight is tested against; 0 until one is
+        // found or made, kNoScene for raycasts only.
+        constexpr std::uint32_t kSceneUnassigned=0,kNoScene=0xFFFFFFFFu;
+        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};};
         struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};};
         std::array<Drop,192> drops{};std::size_t dropCount{};
         std::array<Stain,256> stains{};std::size_t stainCount{};
@@ -780,27 +783,97 @@ namespace scissors::blood {
             request.filter=filter;
             return request;
         }
-        // Exit wound of a bullet: cast back along its path from beyond the body;
-        // the pick ray stops on the first body, the far side of the victim.
+        // The scene around a burst of blood: ROCK's surface triangles within
+        // kSceneRadius of where it starts, gathered once (Collision 2.1), so its
+        // drops land on them with no raycast per drop per frame. A chord that
+        // leaves its scene, and a burst whose scene ROCK could not gather
+        // whole, use the Surfaces raycast within the frame's budget instead.
+        constexpr float kSceneRadius=collision::kMaxSurfaceTriangleRadiusGame;
+        constexpr double kSceneSeconds=2.0; // longer than any drop flies
+        struct Scene {
+            std::uint32_t id{};Vec centre{};double made{};std::uint32_t count{};
+            std::array<collision::SurfaceTriangle,collision::kMaxSurfaceTriangles> triangles{};
+        };
+        std::array<Scene,4> scenes{};std::uint32_t nextScene{1};
+        std::uint64_t sceneQueries{},sceneRefusals{},sceneTruncated{},sceneLandings{};
+        const Scene* sceneOf(std::uint32_t id,double now) {
+            for(const auto& s:scenes)if(s.id==id&&now-s.made<kSceneSeconds)return &s;
+            return nullptr;
+        }
+        // A live scene around origin, or a new one; kSceneUnassigned when this
+        // frame's queries are spent (the drop asks again next frame).
+        std::uint32_t sceneFor(Services& services,const rock::api::core::Snapshot& frame,const Vec& origin,double now) {
+            for(const auto& s:scenes)if(s.id&&now-s.made<kSceneSeconds&&length(sub(origin,s.centre))<kSceneRadius*0.5f)return s.id;
+            Scene* slot=&scenes[0];
+            for(auto& s:scenes)if(s.made<slot->made)slot=&s;
+            collision::SurfaceTrianglesRequest request{};
+            request.centreGame={origin.x,origin.y,origin.z};request.radiusGame=kSceneRadius;
+            request.worldGeneration=frame.sample.worldGeneration;request.skeletonGeneration=frame.sample.skeletonGeneration;
+            request.providerGeneration=frame.sample.providerGeneration;
+            collision::SurfaceTrianglesResult result{};
+            const auto status=services.collision->queryWorldSurfaceTriangles(services.owner,&request,slot->triangles.data(),
+                static_cast<std::uint32_t>(slot->triangles.size()),&result);
+            if(status==Status::CapacityFull)return kSceneUnassigned;
+            ++sceneQueries;
+            if(status!=Status::Ok){++sceneRefusals;return kNoScene;}
+            if(result.flags&static_cast<std::uint32_t>(collision::SurfaceTrianglesFlag::Truncated)){++sceneTruncated;slot->id=0;return kNoScene;}
+            slot->id=nextScene++;if(nextScene==kNoScene)nextScene=1;
+            slot->centre=origin;slot->made=now;slot->count=result.count;
+            return slot->id;
+        }
+        // The first scene triangle the segment from a along direction meets
+        // within distance (Moller-Trumbore), its normal turned against the travel.
+        bool crossScene(const Scene& scene,const Vec& a,const Vec& direction,float distance,float& hit,Vec& normal) {
+            bool found=false;hit=distance;
+            for(std::uint32_t i=0;i<scene.count;++i) {
+                const auto& t=scene.triangles[i];
+                const Vec p0{t.aGame.x,t.aGame.y,t.aGame.z},e1=sub(Vec{t.bGame.x,t.bGame.y,t.bGame.z},p0),e2=sub(Vec{t.cGame.x,t.cGame.y,t.cGame.z},p0);
+                const Vec p=cross(direction,e2);const float det=dot(e1,p);
+                if(std::abs(det)<1.0e-6f)continue;
+                const float inverse=1.0f/det;const Vec s=sub(a,p0);
+                const float u=dot(s,p)*inverse;if(u<0.0f||u>1.0f)continue;
+                const Vec q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
+                const float along=dot(e2,q)*inverse;
+                if(along>=0.0f&&along<hit){hit=along;normal={t.normalGame.x,t.normalGame.y,t.normalGame.z};found=true;}
+            }
+            if(found&&dot(normal,direction)>0.0f)normal=mul(normal,-1.0f);
+            return found;
+        }
         void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
+            const double now=seconds();
+            bool raysRefused=false;
             std::size_t i=0;
-            while(i<dropCount&&budget>0) {
+            while(i<dropCount) {
                 Drop& d=drops[i];
                 const float t0=d.t,t1=d.t+kChordSeconds;
                 const Vec a=at(d,t0),b=at(d,t1);
                 Vec direction{};const float distance=length(sub(b,a));
                 if(!unit(sub(b,a),direction)){d=drops[--dropCount];continue;}
-                // Drops pass actors, the victim included, and land only on the scene.
-                auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
-                collision::WorldRaycastResult result{};
-                --budget;++casts;
-                if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;break;}
-                const bool normal=(result.flags&static_cast<std::uint32_t>(collision::WorldRaycastResultFlag::NormalValid))!=0;
-                if(result.hit&&normal) {
-                    const Vec p{result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
-                    const float landing=t0+result.hitFraction*kChordSeconds;
+                if(d.scene==kSceneUnassigned)d.scene=sceneFor(services,frame,d.origin,now);
+                const Scene* scene=d.scene!=kNoScene?sceneOf(d.scene,now):nullptr;
+                bool hit=false;float fraction=1.0f;Vec point{},normal{};
+                if(scene&&length(sub(a,scene->centre))<kSceneRadius&&length(sub(b,scene->centre))<kSceneRadius) {
+                    float along{};
+                    if(crossScene(*scene,a,direction,distance,along,normal)) {
+                        hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;
+                    }
+                }else {
+                    // Drops pass actors, the victim included, and land only on the scene.
+                    if(budget==0||raysRefused){++i;continue;} // waits for a later frame's casts
+                    auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
+                    collision::WorldRaycastResult result{};
+                    --budget;++casts;
+                    if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;raysRefused=true;++i;continue;}
+                    if(result.hit&&(result.flags&static_cast<std::uint32_t>(collision::WorldRaycastResultFlag::NormalValid))) {
+                        hit=true;fraction=result.hitFraction;
+                        point={result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
+                        normal={result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z};
+                    }
+                }
+                if(hit) {
+                    const float landing=t0+fraction*kChordSeconds;
                     if(stainCount<stains.size()) {
-                        stains[stainCount++]={p,{result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z},velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster};
+                        stains[stainCount++]={point,normal,velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster};
                         ++landed;
                     }else ++lost;
                     d=drops[--dropCount];continue;
@@ -1058,13 +1131,13 @@ namespace scissors::blood {
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
                 spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
-                    "drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+                    "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
                     h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
-                    spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
+                    spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
@@ -1081,6 +1154,7 @@ namespace scissors::blood {
         {std::scoped_lock lock(queueLock);queued=0;}
         {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
         dropCount=0;stainCount=0;siteCount=0;
+        for(auto& s:scenes)s.id=0;
         {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
