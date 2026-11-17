@@ -1,5 +1,6 @@
 #include "BloodPools.h"
 #include "Decals.h"
+#include "WoundBones.h"
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/BSFixedString.h>
@@ -106,24 +107,13 @@ namespace scissors::blood_pools {
             float next(){state^=state<<13;state^=state>>17;state^=state<<5;return static_cast<float>(state>>8)*(1.0f/16777216.0f);}
         };
 
-        // The bones a wound is carried on, so it bleeds from where his body
-        // lies once he is still, wherever the fall took it.
-        constexpr std::array<const char*,18> kBones{"Head","Neck","Chest","SPINE2","SPINE1","Pelvis",
-            "LArm_UpperArm","LArm_ForeArm1","LArm_Hand","RArm_UpperArm","RArm_ForeArm1","RArm_Hand",
-            "LLeg_Thigh","LLeg_Calf","LLeg_Foot","RLeg_Thigh","RLeg_Calf","RLeg_Foot"};
-        constexpr std::size_t kTorsoBone=4; // SPINE1
-        using Bones=std::array<RE::NiAVObject*,kBones.size()>;
-        void findBones(void* object,Bones& found,int depth) {
-            if(!object||depth>40||decals::isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
-            const char* name=at<RE::BSFixedString>(object,kName).c_str();
-            if(name&&*name)
-                for(std::size_t i=0;i<kBones.size();++i)if(!found[i]&&_stricmp(name,kBones[i])==0)found[i]=static_cast<RE::NiAVObject*>(object);
-            if(void* node=vcall<void*>(object,0x20)) {
-                auto** children=at<void**>(node,kChildren);
-                const auto count=at<std::uint16_t>(node,kChildCount);
-                for(std::uint16_t i=0;children&&i<count;++i)findBones(children[i],found,depth+1);
-            }
-        }
+        // The bones a wound is carried on (wound_bones), so it bleeds from where
+        // his body lies once he is still, wherever the fall took it.
+        using wound_bones::Bones;using wound_bones::kBones;
+        constexpr std::size_t kTorsoBone=wound_bones::kTorso;
+        bool bonesOf(RE::Actor& actor,Bones& bones){return wound_bones::of(actor,bones);}
+        Vec toWorld(const RE::NiTransform& frame,const Vec& local){return wound_bones::toWorld(frame,local);}
+        Vec toLocal(const RE::NiTransform& frame,const Vec& world){return wound_bones::toLocal(frame,world);}
         // The fade node his drawn shapes fade with (their material's +0x48):
         // the culler keeps its fade current every frame he is in view.
         void* fadeNodeOf(void* object,int depth) {
@@ -138,21 +128,6 @@ namespace scissors::blood_pools {
                 for(std::uint16_t i=0;children&&i<count;++i)if(void* fade=fadeNodeOf(children[i],depth+1))return fade;
             }
             return nullptr;
-        }
-        bool bonesOf(RE::Actor& actor,Bones& bones) {
-            bones.fill(nullptr);
-            auto* root=actor.Get3D();if(!root)return false;
-            findBones(root,bones,0);
-            return bones[kTorsoBone]!=nullptr;
-        }
-        // The engine applies a child's local vector through its parent's
-        // columns: world = T + R^T (s v) (ROCK MeshGrab transformPoint, from
-        // the engine's compose path). R v puts a wound taken while he stood on
-        // the wrong side of the bone once he lies down.
-        Vec toWorld(const RE::NiTransform& frame,const Vec& local){return add(frame.translate,frame.rotate.Transpose()*mul(local,frame.scale));}
-        Vec toLocal(const RE::NiTransform& frame,const Vec& world) {
-            const float s=frame.scale!=0.0f?frame.scale:1.0f;
-            return mul(frame.rotate*sub(world,frame.translate),1.0f/s);
         }
 
         // Volumes are cubic game units: a litre is about 343.
@@ -838,12 +813,8 @@ namespace scissors::blood_pools {
             volume=std::min(volume,room);
             if(volume<=0.0f)return;
             victim->volume+=volume;victim->lastWound=seconds();
-            std::size_t nearest=kTorsoBone;float best=1.0e9f;
-            for(std::size_t i=0;i<bones.size();++i) {
-                if(!bones[i])continue;
-                const Vec offset=sub(point,bones[i]->world.translate);
-                if(dot(offset,offset)<best){best=dot(offset,offset);nearest=i;}
-            }
+            const std::size_t nearest=wound_bones::nearest(bones,point);
+            const Vec toBone=sub(point,bones[nearest]->world.translate);const float best=dot(toBone,toBone);
             const Vec offset=toLocal(bones[nearest]->world,point);
             spdlog::info("Blood pool wound on {:08X}: {} at {:.1f} units, {:.0f} units^3 (body {:.0f}){}",form,kBones[nearest],std::sqrt(best),volume,victim->volume,
                 victim->pooled?", into his pool":"");

@@ -4,6 +4,7 @@
 #include "BloodPools.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
+#include "WoundBones.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RE/Bethesda/Actor.h>
@@ -848,6 +849,105 @@ namespace scissors::blood {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
         }
+
+        // Bleeding sites: a wound that opens the skin keeps bleeding after its
+        // hit. An outward gush dies away within kGushSeconds. On a living
+        // actor the wound can also open an artery, with a chance that rises
+        // with the vessels under its bone (kArteryChance): a jet that pulses
+        // with the heartbeat at full strength for kJetFullSeconds and fades out
+        // by kJetEndSeconds; it stops when he dies. The site is kept on the
+        // nearest wound bone, so the blood comes from the wound however he
+        // moves, and its drops fly and stain like spatter (castArcs).
+        struct Site {
+            std::uint32_t victim{};std::size_t bone{};Vec local{},normal{};double start{};
+            float size{},phase{},gushCarry{},jetCarry{};bool jet{};
+        };
+        std::array<Site,32> sites{};std::size_t siteCount{};
+        constexpr float kGushSeconds=1.1f,kGushDecaySeconds=0.45f,kGushDropsPerSecond=15.0f,kGushCone=25.0f;
+        constexpr float kJetFullSeconds=5.0f,kJetEndSeconds=10.0f,kHeartbeatHz=1.25f,kJetDropsPerSecond=8.46f,kJetCone=14.0f;
+        constexpr std::size_t kMaxJets=16;
+        constexpr float kSiteLift=0.3f;          // drops leave just above the skin
+        constexpr double kLongestSiteStep=0.1;   // a hitch never pours a second of blood at once
+        // Chance per wound bone (wound_bones::kBones order) that the wound opens an artery.
+        constexpr std::array<float,wound_bones::kBones.size()> kArteryChance{
+            0.5f,0.6f,0.4f,0.45f,0.45f,0.35f,   // head, neck, chest, spine2, spine1, pelvis
+            0.35f,0.2f,0.2f,0.35f,0.2f,0.2f,    // arms: upper arm, forearm, hand
+            0.45f,0.2f,0.2f,0.45f,0.2f,0.2f};   // legs: thigh, calf, foot
+        std::uint64_t sitesStarted{},jetsStarted{},sitesLost{};
+        double lastSiteStep{};
+        void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now) {
+            auto* actor=woundable(hit.target);
+            Vec normal{};
+            if(!actor||!unit(outward,normal))return;
+            wound_bones::Bones bones{};
+            if(!wound_bones::of(*actor,bones))return;
+            if(siteCount==sites.size()){++sitesLost;return;}
+            const std::size_t bone=wound_bones::nearest(bones,point);
+            const auto& frame=bones[bone]->world;
+            std::size_t jets=0;
+            for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
+            const bool jet=!actor->IsDead(false)&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
+            sites[siteCount++]={hit.target,bone,wound_bones::toLocal(frame,point),wound_bones::directionToLocal(frame,normal),now,
+                std::clamp(hit.damage/25.0f,0.6f,2.0f),spatter.next(),0.0f,0.0f,jet};
+            ++sitesStarted;if(jet)++jetsStarted;
+        }
+        // Wounds that open the skin bleed: shots, stabs and cuts on the skin
+        // (burns cauterize, blows bruise), and a bullet's exit as well.
+        void startSites(const Hit& hit,double now) {
+            const bool opening=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
+            if(!opening||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
+            startSite(hit,hit.point,hit.outward,now);
+            if(hit.exits)startSite(hit,hit.exit,hit.exitOutward,now);
+        }
+        void emitDrop(const Vec& origin,const Vec& velocity,double now,std::uint32_t victim) {
+            if(dropCount==drops.size()){++lost;return;}
+            drops[dropCount++]={origin,velocity,0.0f,now,spatter.range(1.0f,2.5f),victim};
+            ++spawned;
+        }
+        void bleedSites(double now) {
+            const float dt=static_cast<float>(std::clamp(now-lastSiteStep,0.0,kLongestSiteStep));
+            lastSiteStep=now;
+            // Each victim's bones once this frame.
+            struct Body {std::uint32_t victim{};RE::Actor* actor{};wound_bones::Bones bones{};bool valid{};};
+            std::array<Body,8> bodies{};std::size_t bodyCount{};
+            const auto bodyOf=[&](std::uint32_t victim)->const Body* {
+                for(std::size_t i=0;i<bodyCount;++i)if(bodies[i].victim==victim)return &bodies[i];
+                if(bodyCount==bodies.size())return nullptr;
+                Body& b=bodies[bodyCount++];b.victim=victim;b.actor=woundable(victim);
+                b.valid=b.actor&&wound_bones::of(*b.actor,b.bones);
+                return &b;
+            };
+            for(std::size_t i=0;i<siteCount;) {
+                Site& s=sites[i];
+                const float age=static_cast<float>(now-s.start);
+                const Body* body=bodyOf(s.victim);
+                const bool dead=body&&body->valid&&body->actor->IsDead(false);
+                const bool jetting=s.jet&&!dead&&age<kJetEndSeconds;
+                RE::NiAVObject* bone=body&&body->valid?body->bones[s.bone]:nullptr;
+                if(!bone||(!jetting&&age>=kGushSeconds)){s=sites[--siteCount];continue;}
+                const Vec point=wound_bones::toWorld(bone->world,s.local);
+                Vec normal{};
+                if(!unit(wound_bones::directionToWorld(bone->world,s.normal),normal)){s=sites[--siteCount];continue;}
+                const Vec origin=add(point,mul(normal,kSiteLift));
+                if(age<kGushSeconds) {
+                    s.gushCarry+=kGushDropsPerSecond*s.size*std::exp(-age/kGushDecaySeconds)*dt;
+                    const float speed=((1.0f-age/kGushSeconds)*1.4f+0.4f)*0.5f*kGamePerMeter;
+                    for(;s.gushCarry>=1.0f;s.gushCarry-=1.0f)emitDrop(origin,mul(cone(normal,kGushCone),speed),now,s.victim);
+                }
+                if(jetting) {
+                    const float fade=age<kJetFullSeconds?1.0f:(kJetEndSeconds-age)/(kJetEndSeconds-kJetFullSeconds);
+                    s.phase=std::fmod(s.phase+kHeartbeatHz*dt,1.0f);
+                    const float beat=std::pow(std::max(0.0f,std::sin(6.2831853f*s.phase)),3.0f);
+                    s.jetCarry+=kJetDropsPerSecond*s.size*fade*beat*dt;
+                    const float speed=std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter;
+                    for(;s.jetCarry>=1.0f;s.jetCarry-=1.0f) {
+                        Vec direction=cone(normal,kJetCone);direction.z+=spatter.range(-0.1f,0.25f);
+                        if(unit(direction,direction))emitDrop(origin,mul(direction,speed),now,s.victim);
+                    }
+                }
+                ++i;
+            }
+        }
         // The blood a wound lets out into the pool he leaves once he lies
         // still: by its damage, less for blows that seldom open the skin.
         void bleed(const Hit& hit) {
@@ -886,15 +986,17 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&poolPeak<1.0;
+            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} bleedingSites={} arterial={} sitesLost={} bleedingNow={} "
+                    "drops={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,sitesStarted,jetsStarted,sitesLost,siteCount,
+                    spawned,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=sitesLost=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
@@ -910,7 +1012,7 @@ namespace scissors::blood {
     void clearSession() noexcept {
         {std::scoped_lock lock(queueLock);queued=0;}
         {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
-        dropCount=0;stainCount=0;
+        dropCount=0;stainCount=0;siteCount=0;
         blood_pools::clearSession();
     }
     void swingPath(const SwingPath& path) noexcept {
@@ -961,11 +1063,15 @@ namespace scissors::blood {
             std::array<Hit,32> batch{};std::size_t count{};
             {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
             std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
-            if(enabled.load(std::memory_order_acquire))for(std::size_t i=0;i<count;++i) {
-                spawn(batch[i],now);
-                bleed(batch[i]);
+            if(enabled.load(std::memory_order_acquire)) {
+                for(std::size_t i=0;i<count;++i) {
+                    spawn(batch[i],now);
+                    bleed(batch[i]);
+                    startSites(batch[i],now);
+                }
+                bleedSites(now);
             }
-            else {dropCount=0;stainCount=0;}
+            else {dropCount=0;stainCount=0;siteCount=0;}
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);
