@@ -134,12 +134,44 @@ namespace scissors::blood {
         // skimmed it. range: from the attacker, game units (0: unknown).
         // swing: PhysicalMelee's swing of the strike (0: not SCISSORS' strike).
         // damage: the hit's health damage, which sizes the blood it lets out.
+        // prior: blows this target took shortly before this one (melee only), which deepen it.
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
-            std::uint32_t target{},weapon{},ammo{},swing{};float depth{},range{},damage{};
+            std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{};
             bool skin{},exits{},grazes{},ghoul{};
         };
+        // Blows build on each other: each earlier blow on the same target
+        // within kBlowMemoryMs of the last one makes the next wound larger
+        // (kBlowGrowth of its family's size range) and its spatter fuller
+        // (kBlowSpatter more drops), up to kBlowsCounted blows.
+        constexpr std::uint64_t kBlowMemoryMs=30000;
+        constexpr std::uint32_t kBlowsCounted=5;
+        constexpr float kBlowGrowth=0.08f,kBlowSpatter=0.15f;
+        struct Blows {std::uint32_t target{},count{};std::uint64_t last{};};
+        std::mutex blowLock;
+        std::array<Blows,16> blows{};
+        std::uint32_t priorBlows(std::uint32_t target) {
+            const auto now=GetTickCount64();
+            std::scoped_lock lock(blowLock);
+            Blows* slot=nullptr;
+            for(auto& b:blows)if(b.target==target&&now-b.last<=kBlowMemoryMs){slot=&b;break;}
+            if(!slot) {
+                slot=&blows[0];
+                for(auto& b:blows)if(b.last<slot->last)slot=&b; // the stalest slot
+                *slot={target,0,now};
+            }
+            const auto prior=std::min(slot->count,kBlowsCounted);
+            ++slot->count;slot->last=now;
+            return prior;
+        }
+        bool melee(Cause cause) {
+            switch(cause) {
+            case Cause::Ballistic:case Cause::Shotgun:case Cause::Laser:case Cause::Plasma:case Cause::Flame:
+            case Cause::Syringe:case Cause::Shrapnel:case Cause::PlasmaBlast:case Cause::Bloodless:case Cause::None:return false;
+            default:return true;
+            }
+        }
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{},bloodless{};
@@ -661,6 +693,10 @@ namespace scissors::blood {
                 if(opens(hit.phase))onSkin(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
                 if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
+                if(opens(hit.phase)&&melee(hit.cause)) {
+                    hit.prior=priorBlows(hit.target);
+                    hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
+                }
                 wound(*target,hit);
                 if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.plan.spray!=Spray::Burn)) {
                     if(hit.phase==native_melee::Phase::Skewer)hit.plan.spray=Spray::Stab;
@@ -693,8 +729,10 @@ namespace scissors::blood {
             auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
             if(!actor)return;
             const auto m=motion(hit);const Vec& n=hit.outward;
+            const float fuller=1.0f+kBlowSpatter*static_cast<float>(hit.prior);
             const auto emit=[&](int count,const Vec& axis,float minimum,float maximum,float spread,const Vec& offset,float small,float large) {
                 Vec direction{};if(!unit(axis,direction))return;
+                count=static_cast<int>(std::lround(static_cast<float>(count)*fuller));
                 for(int i=0;i<count;++i) {
                     if(dropCount==drops.size()){lost+=static_cast<std::uint64_t>(count-i);return;}
                     drops[dropCount++]={add(hit.point,offset),mul(cone(direction,spread),spatter.range(minimum,maximum)*kGamePerMeter),0.0f,now,
