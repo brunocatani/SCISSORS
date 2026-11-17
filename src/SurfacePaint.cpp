@@ -158,7 +158,8 @@ Out main(In i) {
         // 14 steps until it meets the wall or the bottom, and shows the wall
         // at that depth: torn skin, fat, muscle, then dark, darker the deeper
         // (1 - 0.7 depth / max). Around the opening the torn rim darkens. The
-        // colour replaces the skin (alpha blend); fresh holes are wet.
+        // colour, gloss and specular replace the skin's (alpha blend): the
+        // cavity is matte, the fresh rim keeps a little sheen.
         constexpr char kHoleShader[]=R"(
 float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
     float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
@@ -166,7 +167,8 @@ float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, fl
 }
 float3 wallAt(float h, float depth, float3 p) {
     float grain = noise(p * 4.0);
-    float3 skin = float3(0.62, 0.36, 0.30), fat = float3(0.86, 0.72, 0.46), muscle = float3(0.50, 0.08, 0.07), dark = float3(0.10, 0.015, 0.015);
+    // Linear colours: the albedo target stores sRGB and converts on write.
+    float3 skin = float3(0.34, 0.11, 0.073), fat = float3(0.71, 0.48, 0.18), muscle = float3(0.21, 0.007, 0.006), dark = float3(0.010, 0.001, 0.001);
     float3 c = lerp(skin, fat, smoothstep(0.08, 0.2, h + grain * 0.06));
     c = lerp(c, muscle, smoothstep(0.35, 0.55, h + grain * 0.1));
     c = lerp(c, dark, smoothstep(1.1, 1.68, h));
@@ -174,13 +176,16 @@ float3 wallAt(float h, float depth, float3 p) {
 }
 Out main(In i) {
     float3 v = normalize(i.view);
-    float alpha = 0.0, wet = 0.0;
+    float alpha = 0.0, wet = 0.0, inside = 0.0;
     float3 colour = float3(0, 0, 0);
     for (uint k = 0; k < count.y; ++k) {
         float3 centre = hole[k * 4].xyz, axis = hole[k * 4 + 1].xyz, major = hole[k * 4 + 2].xyz;
         float rMajor = hole[k * 4].w, depth = hole[k * 4 + 1].w, rMinor = hole[k * 4 + 2].w;
         float3 minor = cross(axis, major);
         float3 q0 = i.bind - centre;
+        // Only the skin at the hole opens: elsewhere on the body (the far side
+        // of a shot, on the same line) the hole's cone does not reach.
+        if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
         float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * 0.25;
         open += ragged;
@@ -189,7 +194,7 @@ Out main(In i) {
         if (open >= 1.0) {
             // The torn, bruised rim around the opening.
             float rim = smoothstep(1.35, 1.0, open) * 0.75;
-            if (rim > alpha) { alpha = rim; colour = float3(0.28, 0.05, 0.045); wet = max(wet, fresh * rim); }
+            if (rim > alpha) { alpha = rim; colour = float3(0.064, 0.004, 0.003); wet = max(wet, fresh * rim); }
             continue;
         }
         float along = dot(v, axis);
@@ -209,16 +214,18 @@ Out main(In i) {
             }
         }
         alpha = 1.0;
-        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind), float3(0.30, 0.03, 0.03), 0.25 * fresh);
-        // DIAGNOSTIC: the view ray against the axis (green > 0.5, yellow > 0.05, blue near 0, magenta negative).
-        colour = along > 0.5 ? float3(0, 0.6, 0) : (along > 0.05 ? float3(0.6, 0.6, 0) : (along > -0.05 ? float3(0, 0, 0.6) : float3(0.6, 0, 0.6)));
+        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind), float3(0.073, 0.002, 0.002), 0.25 * fresh);
+        inside = 1.0;
         wet = max(wet, fresh);
     }
     if (alpha <= 0.01) discard;
     Out o;
     o.albedo = float4(colour, alpha);
-    o.material = float4(0.0, 0.0, 0.55 * wet, 0.0);
-    o.specular = float4(0.0, 0.25 * wet, 0.0, 0.0);
+    // The cavity is shadowed flesh: a dull, faint highlight, never the skin's
+    // sheen; the wet rim keeps a little of the blood's.
+    float gloss = inside > 0.0 ? 0.2 * wet : 0.55 * wet, strength = inside > 0.0 ? 0.03 : 0.25 * wet;
+    o.material = float4(0.0, 0.0, gloss, alpha);
+    o.specular = float4(0.0, strength, 0.0, alpha);
     return o;
 }
 )";
@@ -323,8 +330,12 @@ Out main(In i) {
             blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
             blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
-            // Holes replace the skin's colour (alpha blend); material and specular as for marks.
+            // Holes replace the skin's colour, gloss and specular (alpha blend).
             target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+            for(int slot=1;slot<3;++slot) {
+                auto& holeTarget=blend.RenderTarget[slot];
+                holeTarget.SrcBlend=D3D11_BLEND_SRC_ALPHA;holeTarget.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;holeTarget.BlendOp=D3D11_BLEND_OP_ADD;
+            }
             if(FAILED(device->CreateBlendState(&blend,&gpu.holeBlend)))return false;
             D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&depth,&gpu.depth)))return false;
@@ -609,17 +620,6 @@ Out main(In i) {
             ++slot->holeNext;
             const auto& c=nearest->bind;
             slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow()};
-            // DIAGNOSTIC: the hole's axes and the triangle's own bind normal.
-            {
-                const std::uint16_t* v=&posed.indices[static_cast<std::size_t>(nearest->triangle)*3];
-                P bn=cross3(P{posed.bind[v[1]].x-posed.bind[v[0]].x,posed.bind[v[1]].y-posed.bind[v[0]].y,posed.bind[v[1]].z-posed.bind[v[0]].z},
-                    P{posed.bind[v[2]].x-posed.bind[v[0]].x,posed.bind[v[2]].y-posed.bind[v[0]].y,posed.bind[v[2]].z-posed.bind[v[0]].z});
-                P wn=cross3(P{posed.world[v[1]].x-posed.world[v[0]].x,posed.world[v[1]].y-posed.world[v[0]].y,posed.world[v[1]].z-posed.world[v[0]].z},
-                    P{posed.world[v[2]].x-posed.world[v[0]].x,posed.world[v[2]].y-posed.world[v[0]].y,posed.world[v[2]].z-posed.world[v[0]].z});
-                unit3(bn);unit3(wn);
-                spdlog::info("SURFACE_PAINT hole into=({:.2f},{:.2f},{:.2f}) worldNormal=({:.2f},{:.2f},{:.2f}) axis=({:.2f},{:.2f},{:.2f}) bindNormal=({:.2f},{:.2f},{:.2f}) bind=({:.1f},{:.1f},{:.1f}) r={:.2f} distance={:.2f}",
-                    into.x,into.y,into.z,wn.x,wn.y,wn.z,axis.x,axis.y,axis.z,bn.x,bn.y,bn.z,c.x,c.y,c.z,radiusAcross,nearest->distance);
-            }
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 
