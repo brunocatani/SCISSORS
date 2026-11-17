@@ -162,7 +162,7 @@ namespace scissors::blood {
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
-            std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{};
+            std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
             bool skin{},exits{},grazes{},ghoul{};
         };
         // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
@@ -713,7 +713,7 @@ namespace scissors::blood {
                 Vec normal=copy(data->impactData.normal);
                 native_melee::Submitted submitted{};
                 const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
-                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;}
+                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;hit.bladeWidth=strike->bladeWidth;hit.bladeThickness=strike->bladeThickness;}
                 const auto aggressor=data->aggressor.get();
                 if(aggressor)hit.range=length(sub(hit.point,aggressor->GetPosition()));
                 if(!strike&&length(hit.velocity)<1.0f) {
@@ -1262,14 +1262,28 @@ namespace scissors::blood {
         constexpr float kRadiusPerInch=0.889f,kBulletHole=0.22f,kBulletHolePerSize=0.03f,kBulletDepth=2.5f,kExitDepth=2.0f;
         constexpr float kExitGrowthBase=1.5f,kExitGrowthPerEnergy=1.0f/1500.0f,kExitGrowthMax=6.0f,kExitGrowthUnknown=1.8f;
         constexpr float kEntryRagged=0.25f,kExitRagged=0.6f,kExitRaggedEnergy=3000.0f;
-        constexpr float kStabHalfLength=0.8f,kStabHalfWidth=0.15f,kStabDepth=2.0f;
+        // A stab's slit is the blade's section where it went in: as long as the
+        // blade is wide at the depth the tip reached, the point widening to full
+        // width over a run as long as the blade is wide, and as wide as the
+        // blade is thick, the skin closing to half. It goes as deep as the tip
+        // (at least kStabDepth, the cavity the shader shows). A blade with no
+        // bounds (an NPC's, or a vanilla stab) keeps a knife's slit.
+        constexpr float kStabHalfLength=0.8f,kStabHalfWidth=0.15f,kStabDepth=2.0f,kStabNarrowest=0.25f,kStabSkinClose=0.5f;
+        struct Slit {float halfLength,halfWidth,depth;};
+        Slit slitOf(const Hit& hit) {
+            if(!(hit.bladeWidth>0.0f))return {kStabHalfLength,kStabHalfWidth,kStabDepth};
+            const float reached=std::max(hit.depth,kStabDepth);
+            const float width=hit.bladeWidth*std::clamp(reached/hit.bladeWidth,kStabNarrowest,1.0f);
+            return {width*0.5f,std::max(0.05f,hit.bladeThickness*0.5f*kStabSkinClose),reached};
+        }
         void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size) {
             if(opening==Opening::None)return;
             Vec into=mul(outward,-1.0f),travel{};
             // A shot or stab goes in along its travel unless it runs nearly along the skin.
             if(opening!=Opening::Exit&&unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
             if(opening==Opening::Stab) {
-                surface_paint::hole(actor,point,into,hit.edge,kStabHalfLength,kStabHalfWidth,kStabDepth,kEntryRagged);
+                const Slit slit=slitOf(hit);
+                surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged);
                 return;
             }
             const Bore bore=boreOf(hit);

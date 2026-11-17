@@ -488,6 +488,8 @@ namespace scissors {
                 pending.phase==native_melee::Phase::Contact&&axes&&
                     blade::severs(pending.weapon==_form?_family:blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
+            // The blade's bounds (profile or measured): X across the edges, Z through the flats.
+            if(pending.surface==telemetry::Surface::Blade&&pending.weapon==_form){strike.bladeWidth=_maximum.x-_minimum.x;strike.bladeThickness=_maximum.z-_minimum.z;}
             // A slash fast enough to sever is rare: log how the cut lay across the bone.
             if(const auto rule=blade::sliceRule(pending.weapon==_form?_family:blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
                 pending.stroke==blade::Stroke::Slash&&rule.speedMeters>0.0f&&pending.closing>=rule.speedMeters)

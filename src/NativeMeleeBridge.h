@@ -31,6 +31,8 @@ namespace scissors::native_melee {
         Phase phase{};
         float depth{}; // Insertions: how far the tip is past the entry, game units.
         std::uint32_t swing{}; // PhysicalMelee's swing this strike belongs to; 0 for none.
+        // A blade's full width across its edges and its thickness, game units; zero for anything else.
+        float bladeWidth{},bladeThickness{};
     };
     bool install();
     void enable(bool);
@@ -52,6 +54,7 @@ namespace scissors::native_melee {
         Phase phase{};
         float depth{};
         std::uint32_t swing{};
+        float bladeWidth{},bladeThickness{};
     };
     // Any thread: the latest strike on this actor whose point is the hit's
     // impact location (the impact builder writes it from the strike), at most
