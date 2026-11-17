@@ -717,7 +717,8 @@ namespace scissors::blood {
         // found or made, kNoScene for raycasts only.
         constexpr std::uint32_t kSceneUnassigned=0,kNoScene=0xFFFFFFFFu;
         struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};};
-        struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};};
+        struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};
+            std::uint32_t scene{0xFFFFFFFFu},triangle{};};
         std::array<Drop,192> drops{};std::size_t dropCount{};
         std::array<Stain,256> stains{};std::size_t stainCount{};
         Random spatter{};
@@ -826,7 +827,7 @@ namespace scissors::blood {
         }
         // The first scene triangle the segment from a along direction meets
         // within distance (Moller-Trumbore), its normal turned against the travel.
-        bool crossScene(const Scene& scene,const Vec& a,const Vec& direction,float distance,float& hit,Vec& normal) {
+        bool crossScene(const Scene& scene,const Vec& a,const Vec& direction,float distance,float& hit,Vec& normal,std::uint32_t& triangle) {
             bool found=false;hit=distance;
             for(std::uint32_t i=0;i<scene.count;++i) {
                 const auto& t=scene.triangles[i];
@@ -837,7 +838,7 @@ namespace scissors::blood {
                 const float u=dot(s,p)*inverse;if(u<0.0f||u>1.0f)continue;
                 const Vec q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
                 const float along=dot(e2,q)*inverse;
-                if(along>=0.0f&&along<hit){hit=along;normal={t.normalGame.x,t.normalGame.y,t.normalGame.z};found=true;}
+                if(along>=0.0f&&along<hit){hit=along;normal={t.normalGame.x,t.normalGame.y,t.normalGame.z};found=true;triangle=i;}
             }
             if(found&&dot(normal,direction)>0.0f)normal=mul(normal,-1.0f);
             return found;
@@ -854,11 +855,11 @@ namespace scissors::blood {
                 if(!unit(sub(b,a),direction)){d=drops[--dropCount];continue;}
                 if(d.scene==kSceneUnassigned)d.scene=sceneFor(services,frame,d.origin,now);
                 const Scene* scene=d.scene!=kNoScene?sceneOf(d.scene,now):nullptr;
-                bool hit=false;float fraction=1.0f;Vec point{},normal{};
+                bool hit=false;float fraction=1.0f;Vec point{},normal{};std::uint32_t triangle{},landedScene{kNoScene};
                 if(scene&&length(sub(a,scene->centre))<kSceneRadius&&length(sub(b,scene->centre))<kSceneRadius) {
                     float along{};
-                    if(crossScene(*scene,a,direction,distance,along,normal)) {
-                        hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;
+                    if(crossScene(*scene,a,direction,distance,along,normal,triangle)) {
+                        hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;landedScene=scene->id;
                     }
                 }else {
                     // Drops pass actors, the victim included, and land only on the scene.
@@ -876,7 +877,7 @@ namespace scissors::blood {
                 if(hit) {
                     const float landing=t0+fraction*kChordSeconds;
                     if(stainCount<stains.size()) {
-                        stains[stainCount++]={point,normal,velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster};
+                        stains[stainCount++]={point,normal,velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster,landedScene,triangle};
                         ++landed;
                     }else ++lost;
                     d=drops[--dropCount];continue;
@@ -890,6 +891,149 @@ namespace scissors::blood {
         // width/length = sin(a), its long axis and tail along the drop's travel.
         // Near-perpendicular drops leave round stains, oblique ones tailed
         // drops, grazing ones streaks.
+        // Runs down walls (TTWVR doc 05, runs on world surfaces): a drop that
+        // lands on a steep surface runs down it with the body runs' walker
+        // (doc 06 steps and values) over the scene triangles around it, copied
+        // because the scene is kept only while drops fly. Its trail is painted
+        // by the world pass as drip streaks; it gathers into a drop where the
+        // surface levels out or turns into a hollow, and drips off where the
+        // surface faces down. Neighbours are the triangles sharing an edge's ends.
+        void emitDrop(const Vec& origin,const Vec& velocity,double now,std::uint32_t victim);
+        constexpr std::size_t kMaxWallRuns=16,kWallTriangles=128;
+        constexpr float kWallRunReach=64.0f,kSteepNormalZ=0.5f,kWallRunSize=1.2f;
+        constexpr float kWallRunSpeed=7.0f,kWallRunVolume=12.0f,kWallRunVolumePerSize=6.0f,kWallSegment=2.5f;
+        constexpr float kWallLifeMin=4.0f,kWallLifeMax=7.0f;
+        struct WallRun {
+            bool alive{};std::uint32_t victim{};
+            std::array<collision::SurfaceTriangle,kWallTriangles> triangles{};std::uint32_t count{};
+            std::uint32_t triangle{};Vec point{},facing{},from{};int entry{-1};
+            float volume{},full{},age{},life{},seed{};
+        };
+        std::array<WallRun,kMaxWallRuns> wallRuns{};
+        std::uint64_t wallRunsStarted{},wallRunsLevel{},wallRunsFell{},wallRunsEdge{},wallRunsDone{};
+        double lastWallStep{},lastWallReport{};
+        constexpr double kLongestWallStep=0.1;
+        Vec corner(const collision::SurfaceTriangle& t,int i){const auto& c=i==0?t.aGame:(i==1?t.bGame:t.cGame);return {c.x,c.y,c.z};}
+        float component(const Vec& v,int i){return i==0?v.x:(i==1?v.y:v.z);}
+        Vec weightsIn(const Vec& q,const Vec& a,const Vec& b,const Vec& c) {
+            const Vec v0=sub(b,a),v1=sub(c,a),v2=sub(q,a);
+            const float d00=dot(v0,v0),d01=dot(v0,v1),d11=dot(v1,v1),d20=dot(v2,v0),d21=dot(v2,v1);
+            const float denominator=d00*d11-d01*d01;
+            if(std::abs(denominator)<1e-12f)return {1.0f,0.0f,0.0f};
+            const float v=(d11*d20-d01*d21)/denominator,w=(d00*d21-d01*d20)/denominator;
+            return {1.0f-v-w,v,w};
+        }
+        void startWallRun(const Scene& scene,std::uint32_t triangle,const Vec& point,const Vec& normal,float size,std::uint32_t victim) {
+            if(triangle>=scene.count)return;
+            WallRun* r=nullptr;
+            for(auto& run:wallRuns)if(!run.alive){r=&run;break;}
+            if(!r)return;
+            *r=WallRun{};
+            r->triangles[r->count++]=scene.triangles[triangle];
+            for(std::uint32_t i=0;i<scene.count&&r->count<kWallTriangles;++i) {
+                if(i==triangle)continue;
+                const auto& t=scene.triangles[i];
+                for(int k=0;k<3;++k)if(length(sub(corner(t,k),point))<kWallRunReach){r->triangles[r->count++]=t;break;}
+            }
+            const float seed=spatter.next();
+            r->alive=true;r->victim=victim;r->point=r->from=point;r->facing=normal;
+            r->volume=r->full=kWallRunVolume+kWallRunVolumePerSize*size;
+            r->life=kWallLifeMin+(kWallLifeMax-kWallLifeMin)*seed;r->seed=seed*6.283f;
+            ++wallRunsStarted;
+        }
+        // The triangle across the edge (pj, pk) of triangle `from`, and where its ends are in it.
+        int acrossEdge(const WallRun& r,std::uint32_t from,const Vec& pj,const Vec& pk,int& lj,int& lk) {
+            const auto same=[](const Vec& a,const Vec& b){return dot(sub(a,b),sub(a,b))<0.05f*0.05f;};
+            for(std::uint32_t t=0;t<r.count;++t) {
+                if(t==from)continue;
+                lj=lk=-1;
+                for(int l=0;l<3;++l){const Vec c=corner(r.triangles[t],l);if(same(c,pj))lj=l;else if(same(c,pk))lk=l;}
+                if(lj>=0&&lk>=0)return static_cast<int>(t);
+            }
+            return -1;
+        }
+        enum class WallEnd {Running,Level,Fell,Edge,Done};
+        WallEnd walkWall(WallRun& r,float dt,Vec& fellAt) {
+            r.age+=dt;
+            if(r.age>=r.life||r.volume<=0.0f)return WallEnd::Done;
+            float remaining=-1.0f;
+            for(int crossing=0;crossing<=12;++crossing) {
+                const auto& t=r.triangles[r.triangle];
+                const Vec a=corner(t,0),b=corner(t,1),c=corner(t,2);
+                Vec n{t.normalGame.x,t.normalGame.y,t.normalGame.z};
+                if(dot(n,r.facing)<0.0f)n=mul(n,-1.0f);
+                r.facing=n;
+                Vec down=sub(Vec{0.0f,0.0f,-1.0f},mul(n,-n.z));
+                const float slope=length(down);
+                if(slope<0.08f) {
+                    if(n.z>=-0.3f)return WallEnd::Level;
+                    fellAt=r.point;return WallEnd::Fell;
+                }
+                if(remaining<0.0f) {
+                    remaining=kWallRunSpeed*dt*std::pow(std::max(0.0f,1.0f-r.age/r.life),1.5f)*(slope<0.3f?slope/0.3f:1.0f);
+                    remaining=std::min(remaining,r.volume);
+                }
+                if(remaining<=0.0f)return WallEnd::Running;
+                down=mul(down,1.0f/slope);
+                const float phase=3.0f*r.age;
+                const float turn=0.06f*std::sin(2.7f*phase+1.9f*r.seed)+0.1f*std::sin(phase+r.seed);
+                const Vec course=add(mul(down,std::cos(turn)),mul(cross(n,down),std::sin(turn)));
+                const Vec w=weightsIn(r.point,a,b,c),delta=sub(weightsIn(add(r.point,course),a,b,c),w);
+                int exit=-1;float toEdge=remaining;
+                for(int i=0;i<3;++i) {
+                    const float d=component(delta,i);
+                    if(d<-1e-7f){const float step=component(w,i)/-d;if(step<toEdge){toEdge=step;exit=i;}}
+                }
+                if(exit<0){r.point=add(r.point,mul(course,remaining));r.volume-=remaining;return WallEnd::Running;}
+                if(exit==r.entry&&toEdge<=1e-4f)return WallEnd::Level; // a hollow
+                r.point=add(r.point,mul(course,toEdge));remaining-=toEdge;r.volume-=toEdge;
+                if(crossing==12)return WallEnd::Running;
+                const int j=(exit+1)%3,k=(exit+2)%3;int lj{},lk{};
+                const int next=acrossEdge(r,r.triangle,corner(t,j),corner(t,k),lj,lk);
+                if(next<0)return WallEnd::Edge;
+                r.triangle=static_cast<std::uint32_t>(next);r.entry=3-lj-lk;
+            }
+            return WallEnd::Running;
+        }
+        // The trail since the last mark as one drip streak, thinning as the blood runs out.
+        void paintWallTrail(WallRun& r,bool last) {
+            const Vec travel=sub(r.point,r.from);
+            const float span=length(travel);
+            if(span<(last?0.3f:kWallSegment))return;
+            const auto choice=single(Family::DripSegment,spatter);
+            const auto& family=info(Family::DripSegment);
+            const float left=r.full>0.0f?std::clamp(r.volume/r.full,0.0f,1.0f):0.0f;
+            world_paint::stain(mul(add(r.point,r.from),0.5f),r.facing,travel,lerp(family.visibleWidth,0.3f+0.7f*left)*choice.canvasWidth,
+                span*choice.canvasHeight,choice.variant);
+            r.from=r.point;
+        }
+        void stepWallRuns(double now) {
+            const float dt=static_cast<float>(std::clamp(now-lastWallStep,0.0,kLongestWallStep));
+            lastWallStep=now;
+            if(now-lastWallReport>=5.0&&wallRunsStarted) {
+                spdlog::info("BLOOD wall runs started={} level={} fell={} edge={} spent={}",wallRunsStarted,wallRunsLevel,wallRunsFell,wallRunsEdge,wallRunsDone);
+                wallRunsStarted=wallRunsLevel=wallRunsFell=wallRunsEdge=wallRunsDone=0;lastWallReport=now;
+            }
+            if(dt<=0.0f)return;
+            for(auto& r:wallRuns) {
+                if(!r.alive)continue;
+                Vec fellAt{};
+                const WallEnd end=walkWall(r,dt,fellAt);
+                paintWallTrail(r,end!=WallEnd::Running);
+                if(end==WallEnd::Running)continue;
+                if(end==WallEnd::Level) {
+                    // The blood gathers into a drop where it stops.
+                    const auto choice=single(Family::RoundDrop,spatter);
+                    const float side=lerp(info(Family::RoundDrop).visibleWidth,0.7f);
+                    world_paint::stain(r.point,r.facing,Vec{},side*choice.canvasWidth,side*choice.canvasHeight,choice.variant);
+                    ++wallRunsLevel;
+                }
+                else if(end==WallEnd::Fell){emitDrop(fellAt,Vec{0.0f,0.0f,-20.0f},now,r.victim);++wallRunsFell;}
+                else if(end==WallEnd::Edge)++wallRunsEdge;
+                else ++wallRunsDone;
+                r.alive=false;
+            }
+        }
         // The stain is painted by the world pass (world_paint), as TTWVR paints
         // its world blood map, in the family's art chosen as before.
         void placeStains(double now) {
@@ -914,6 +1058,8 @@ namespace scissors::blood {
                 const auto choice=single(family,spatter);
                 world_paint::stain(s.point,normal,incoming,width*choice.canvasWidth,length*choice.canvasHeight,choice.variant);
                 ++placed;
+                if(std::abs(normal.z)<kSteepNormalZ&&s.size>=kWallRunSize&&s.scene!=kNoScene)
+                    if(const Scene* scene=sceneOf(s.scene,now))startWallRun(*scene,s.triangle,s.point,normal,s.size,s.victim);
             }
         }
         // A swing this short on the skin is laid as it struck.
@@ -1190,6 +1336,7 @@ namespace scissors::blood {
         surface_paint::clearSession();
         body_runs::clear();
         world_paint::clearSession();
+        for(auto& r:wallRuns)r.alive=false;
         {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
@@ -1263,7 +1410,7 @@ namespace scissors::blood {
                 const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
                 for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();}
+            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
             surface_paint::publish();
             world_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));
@@ -1279,6 +1426,7 @@ namespace scissors::blood {
                 blood_pools::drawDrops(std::span<const blood_pools::AirborneDrop>(airborne.data(),flying));
             }
             placeStains(now);
+            stepWallRuns(now);
             LARGE_INTEGER pools{};QueryPerformanceCounter(&pools);
             blood_pools::update(services,frame,budget,enabled.load(std::memory_order_acquire));
             QueryPerformanceCounter(&end);
