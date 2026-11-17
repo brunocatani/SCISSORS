@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <spdlog/spdlog.h>
 
 namespace scissors::surface_paint {
@@ -67,13 +68,15 @@ namespace scissors::surface_paint {
         // (vs0134): eye from the instance, bone rows less the eye's origin,
         // the fourth weight as 1 minus the others, the eye's view-projection
         // from the engine's own camera buffer (b12) and its stereo squeeze and
-        // seam distances (b8). It passes the stored (bind) position on.
+        // seam distances (b8). It passes the stored (bind) position on, and
+        // the ray from the eye to the vertex carried into bind space through
+        // the inverse of the vertex's blended bone matrix (holes march it).
         constexpr char kVertexShader[]=R"(
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
 cbuffer Bones : register(b10) { float4 bones[180]; };
 struct In { float4 position : POSITION; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; uint instance : SV_InstanceID; };
-struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
+struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
     Out o;
     uint eye = v.instance & 1;
@@ -96,6 +99,9 @@ Out main(In v) {
     clip.x = clip.x * (2.0 - stereo.x) * 0.5 - clip.w * shift * stereo.x;
     o.position = clip;
     o.bind = v.position.xyz;
+    // world is relative to this eye, so it is the eye-to-vertex ray; the inverse of the rows' 3x3 by cofactors.
+    float3 c0 = cross(r1.xyz, r2.xyz), c1 = cross(r2.xyz, r0.xyz), c2 = cross(r0.xyz, r1.xyz);
+    o.view = (c0 * world.x + c1 * world.y + c2 * world.z) / dot(r0.xyz, c0);
     return o;
 }
 )";
@@ -107,16 +113,22 @@ Out main(In v) {
         // engine's own wetness raises (a MAX blend, never lowering the skin's
         // own), and loses that as it dries, between kWetSeconds and
         // kDrySeconds after it was laid, darkening toward brown.
-        constexpr char kPixelShader[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; };
+        // count.x marks, count.y holes; clock: now, wet and dry seconds; each
+        // hole four rows: (centre, radius across), (axis into the body,
+        // depth), (across, radius to the side), (made).
+constexpr char kPaintCommon[]=R"(
+cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; float4 hole[64]; };
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
-struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; };
+struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(float3 x) {
     float3 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f);
     return lerp(lerp(lerp(hash(i), hash(i + float3(1,0,0)), f.x), lerp(hash(i + float3(0,1,0)), hash(i + float3(1,1,0)), f.x), f.y),
                 lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x), lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z);
 }
+float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
+)";
+        constexpr char kPixelShader[]=R"(
 Out main(In i) {
     float cover = 0.0, wet = 0.0;
     float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
@@ -126,7 +138,7 @@ Out main(In i) {
         float d = distance(i.bind, a + ab * t) / head[n].w;
         float c = tail[n].w * saturate((1.0 - d + rim) * 3.0);
         cover = max(cover, c);
-        wet = max(wet, c * (1.0 - smoothstep(clock.y, clock.z, clock.x - made[n].x)));
+        wet = max(wet, c * wetness(made[n].x));
     }
     if (cover <= 0.01) discard;
     Out o;
@@ -135,6 +147,74 @@ Out main(In i) {
     float fresh = saturate(wet / cover);
     float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
     o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)), 1.0);
+    o.material = float4(0.0, 0.0, 0.55 * wet, 0.0);
+    o.specular = float4(0.0, 0.25 * wet, 0.0, 0.0);
+    return o;
+}
+)";
+        // A wound's opening (TTWVR's raymarched cavity, doc 03 step 7): an
+        // elliptical cone into the body, narrowing to 55% at its depth. A
+        // fragment inside the opening marches the view ray down the cavity in
+        // 14 steps until it meets the wall or the bottom, and shows the wall
+        // at that depth: torn skin, fat, muscle, then dark, darker the deeper
+        // (1 - 0.7 depth / max). Around the opening the torn rim darkens. The
+        // colour replaces the skin (alpha blend); fresh holes are wet.
+        constexpr char kHoleShader[]=R"(
+float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
+    float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
+    return sqrt(x * x + y * y) / (1.0 - 0.45 * saturate(dot(q, axis) / depth));
+}
+float3 wallAt(float h, float depth, float3 p) {
+    float grain = noise(p * 4.0);
+    float3 skin = float3(0.62, 0.36, 0.30), fat = float3(0.86, 0.72, 0.46), muscle = float3(0.50, 0.08, 0.07), dark = float3(0.10, 0.015, 0.015);
+    float3 c = lerp(skin, fat, smoothstep(0.08, 0.2, h + grain * 0.06));
+    c = lerp(c, muscle, smoothstep(0.35, 0.55, h + grain * 0.1));
+    c = lerp(c, dark, smoothstep(1.1, 1.68, h));
+    return c * (1.0 - 0.7 * saturate(h / depth));
+}
+Out main(In i) {
+    float3 v = normalize(i.view);
+    float alpha = 0.0, wet = 0.0;
+    float3 colour = float3(0, 0, 0);
+    for (uint k = 0; k < count.y; ++k) {
+        float3 centre = hole[k * 4].xyz, axis = hole[k * 4 + 1].xyz, major = hole[k * 4 + 2].xyz;
+        float rMajor = hole[k * 4].w, depth = hole[k * 4 + 1].w, rMinor = hole[k * 4 + 2].w;
+        float3 minor = cross(axis, major);
+        float3 q0 = i.bind - centre;
+        float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
+        float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * 0.25;
+        open += ragged;
+        if (open > 1.35) continue;
+        float fresh = wetness(hole[k * 4 + 3].x);
+        if (open >= 1.0) {
+            // The torn, bruised rim around the opening.
+            float rim = smoothstep(1.35, 1.0, open) * 0.75;
+            if (rim > alpha) { alpha = rim; colour = float3(0.28, 0.05, 0.045); wet = max(wet, fresh * rim); }
+            continue;
+        }
+        float along = dot(v, axis);
+        float h = 0.0;
+        if (along > 0.05) {
+            float3 stepRay = v * (depth / 14.0 / along);
+            float3 q = q0; float previous = open; h = depth;
+            [loop] for (int s = 1; s <= 14; ++s) {
+                q += stepRay;
+                float e = across(q, axis, major, minor, rMajor, rMinor, depth);
+                if (e >= 1.0) {
+                    float f = saturate((1.0 - previous) / max(e - previous, 1e-4));
+                    h = dot(q - stepRay * (1.0 - f), axis);
+                    break;
+                }
+                previous = e;
+            }
+        }
+        alpha = 1.0;
+        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind), float3(0.30, 0.03, 0.03), 0.25 * fresh);
+        wet = max(wet, fresh);
+    }
+    if (alpha <= 0.01) discard;
+    Out o;
+    o.albedo = float4(colour, alpha);
     o.material = float4(0.0, 0.0, 0.55 * wet, 0.0);
     o.specular = float4(0.0, 0.25 * wet, 0.0, 0.0);
     return o;
@@ -151,10 +231,16 @@ Out main(In i) {
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         const std::uint64_t clockStart=GetTickCount64();
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
+        // A hole in the shape's bind space: centre on the skin, unit axis into
+        // the body, unit `across` perpendicular to it, the two radii and depth.
+        constexpr std::size_t kMaxHoles=16;
+        constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
+        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made;};
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
             std::size_t count{},next{};std::uint64_t touched{};
+            std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
         };
         std::uint64_t paintClock{};
         std::uint32_t markClock{};
@@ -163,6 +249,7 @@ Out main(In i) {
         struct DrawShape {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};
             std::array<Capsule,kMaxMarks> marks{};std::uint32_t count{};
+            std::array<Hole,kMaxHoles> holes{};std::uint32_t holeCount{};
         };
         struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};};
         std::array<Snapshot,2> snapshots{};
@@ -174,10 +261,10 @@ Out main(In i) {
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
-        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};
+        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};
         struct Resources {
             bool tried{},ready{};
-            ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};
+            ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
@@ -209,13 +296,14 @@ Out main(In i) {
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
         bool create(ID3D11Device* device) {
             gpu.tried=true;
-            if(!vertexCode||!pixelCode)return false;
+            if(!vertexCode||!pixelCode||!holeCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
-                FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps)))return false;
+                FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
+                FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs)))return false;
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=180*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
-            buffer.ByteWidth=static_cast<UINT>((2+3*kMaxMarks)*16);
+            buffer.ByteWidth=static_cast<UINT>((2+3*kMaxMarks+4*kMaxHoles)*16);
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
             // Multiply: albedo * tint.
@@ -233,6 +321,9 @@ Out main(In i) {
             blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
             blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
+            // Holes replace the skin's colour (alpha blend); material and specular as for marks.
+            target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+            if(FAILED(device->CreateBlendState(&blend,&gpu.holeBlend)))return false;
             D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&depth,&gpu.depth)))return false;
             // Pulled a hair toward the camera, so the redrawn skin passes the depth it wrote.
@@ -316,8 +407,15 @@ Out main(In i) {
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
             if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
             // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
-            struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];} cb{};
-            cb.count[0]=d.count;
+            struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];float hole[kMaxHoles*4][4];} cb{};
+            cb.count[0]=d.count;cb.count[1]=d.holeCount;
+            for(std::uint32_t i=0;i<d.holeCount;++i) {
+                const auto& h=d.holes[i];
+                cb.hole[i*4][0]=h.cx;cb.hole[i*4][1]=h.cy;cb.hole[i*4][2]=h.cz;cb.hole[i*4][3]=h.rAcross;
+                cb.hole[i*4+1][0]=h.ax;cb.hole[i*4+1][1]=h.ay;cb.hole[i*4+1][2]=h.az;cb.hole[i*4+1][3]=h.depth;
+                cb.hole[i*4+2][0]=h.mx;cb.hole[i*4+2][1]=h.my;cb.hole[i*4+2][2]=h.mz;cb.hole[i*4+2][3]=h.rSide;
+                cb.hole[i*4+3][0]=h.made;
+            }
             cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
             for(std::uint32_t i=0;i<d.count;++i) {
                 const auto& m=d.marks[i];
@@ -330,7 +428,13 @@ Out main(In i) {
             c->IASetInputLayout(layout);
             c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
-            c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
+            // Marks multiply the skin first, then holes are cut through them.
+            if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
+            if(d.holeCount) {
+                c->PSSetShader(gpu.holePs,nullptr,0);c->OMSetBlendState(gpu.holeBlend,nullptr,0xFFFFFFFF);
+                c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
+                c->PSSetShader(gpu.ps,nullptr,0);c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
+            }
             ++shapesDrawn;
         }
 
@@ -396,7 +500,10 @@ Out main(In i) {
         }
         bool compile(const char* source,std::size_t length,const char* name,const char* target,ID3DBlob*& code) {
             ID3DBlob* errors{};
-            const HRESULT result=D3DCompile(source,length,name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            // Pixel shaders share the paint constant buffer and helpers (kPaintCommon).
+            std::string text=target[0]=='p'?std::string(kPaintCommon):std::string();
+            text.append(source,length);
+            const HRESULT result=D3DCompile(text.data(),text.size(),name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
             if(FAILED(result)) {
                 spdlog::error("Surface paint: {} did not compile: {}",name,errors?static_cast<const char*>(errors->GetBufferPointer()):"no message");
                 release(errors);return false;
@@ -423,7 +530,8 @@ Out main(In i) {
                 hook_sites::callable(base+kSelector,kSelectorBytes);
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
-                !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode))return false;
+                !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
+                !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode))return false;
             gbufferEnd=reinterpret_cast<DoCall>(callee);
             selector=reinterpret_cast<Selector>(base+kSelector);
             const auto hook=reinterpret_cast<std::uintptr_t>(&gbufferEndHook);
@@ -433,20 +541,79 @@ Out main(In i) {
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
 
-    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
-        if(!gbufferEnd||!shape||!(radius>0.0f))return {};
-        try {
+    namespace {
+        // The shape's paint, made on its first mark; the shape painted
+        // longest ago gives way when every slot is taken.
+        Painted* slotFor(RE::Actor& actor,RE::NiAVObject* shape) {
             Painted* slot=nullptr;
             for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
             if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
             if(!slot) {
-                // The shape painted longest ago gives way.
                 slot=&painted[0];
                 for(auto& p:painted)if(p.touched<slot->touched)slot=&p;
                 *slot=Painted{};
             }
             if(!slot->shape){slot->shape.reset(shape);slot->actor=actor.GetFormID();}
             slot->touched=++paintClock;
+            return slot;
+        }
+        using P=RE::NiPoint3;
+        P cross3(const P& a,const P& b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+        float dot3(const P& a,const P& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        bool unit3(P& v){const float l=std::sqrt(dot3(v,v));if(!(l>1e-6f))return false;v={v.x/l,v.y/l,v.z/l};return true;}
+        // A world direction carried into the shape's bind space through the
+        // posed triangle's own frame (its two edges and normal, posed and
+        // stored), which is the skinning there.
+        bool toBind(const decals::PosedShape& posed,std::uint32_t triangle,const P& world,P& out) {
+            if(static_cast<std::size_t>(triangle)*3+2>=posed.indices.size())return false;
+            const std::uint16_t* v=&posed.indices[static_cast<std::size_t>(triangle)*3];
+            if(v[0]>=posed.world.size()||v[1]>=posed.world.size()||v[2]>=posed.world.size())return false;
+            const auto edge=[](const P& a,const P& b){return P{b.x-a.x,b.y-a.y,b.z-a.z};};
+            const P w1=edge(posed.world[v[0]],posed.world[v[1]]),w2=edge(posed.world[v[0]],posed.world[v[2]]);
+            const P b1=edge(posed.bind[v[0]],posed.bind[v[1]]),b2=edge(posed.bind[v[0]],posed.bind[v[2]]);
+            P wn=cross3(w1,w2),bn=cross3(b1,b2);
+            if(!unit3(wn)||!unit3(bn))return false;
+            const float det=dot3(w1,cross3(w2,wn));
+            if(std::fabs(det)<1e-9f)return false;
+            const float c1=dot3(world,cross3(w2,wn))/det,c2=dot3(world,cross3(wn,w1))/det,c3=dot3(world,cross3(w1,w2))/det;
+            out={b1.x*c1+b2.x*c2+bn.x*c3,b1.y*c1+b2.y*c2+bn.y*c3,b1.z*c1+b2.z*c2+bn.z*c3};
+            return unit3(out);
+        }
+    }
+
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth) noexcept {
+        if(!gbufferEnd||!(radiusAcross>0.0f)||!(radiusSide>0.0f)||!(depth>0.0f))return;
+        try {
+            auto* root=actor.Get3D();
+            if(!root)return;
+            const decals::SkinSession posedOnce;
+            std::array<decals::BindPoint,8> found{};
+            const std::size_t count=decals::bindPoints(root,point,kHoleReach,found.data(),found.size());
+            const decals::BindPoint* nearest=nullptr;
+            for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
+            decals::PosedShape posed{};
+            if(!nearest||!decals::posedShape(nearest->shape,posed))return;
+            P axis{},major{};
+            if(!toBind(posed,nearest->triangle,into,axis))return;
+            if(!toBind(posed,nearest->triangle,across,major))major=P{};
+            const float along=dot3(major,axis);
+            major={major.x-axis.x*along,major.y-axis.y*along,major.z-axis.z*along};
+            if(!unit3(major)) {
+                major=cross3(axis,std::fabs(axis.z)<0.9f?P{0.0f,0.0f,1.0f}:P{1.0f,0.0f,0.0f});
+                if(!unit3(major))return;
+            }
+            Painted* slot=slotFor(actor,nearest->shape);
+            const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
+            ++slot->holeNext;
+            const auto& c=nearest->bind;
+            slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow()};
+        }catch(...){spdlog::error("Surface paint: opening a wound failed");}
+    }
+
+    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        if(!gbufferEnd||!shape||!(radius>0.0f))return {};
+        try {
+            Painted* slot=slotFor(actor,shape);
             const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
             ++slot->next;
             slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow()};
@@ -492,13 +659,15 @@ Out main(In i) {
             auto& next=snapshots[writing];
             next.count=0;next.clock=paintClockNow();
             for(const auto& p:painted) {
-                if(!p.shape||!p.count)continue;
+                if(!p.shape||(!p.count&&!p.holeCount))continue;
                 const auto source=decals::indexSource(p.shape.get());
                 if(!source.holder||!source.count)continue;
                 auto& d=next.shapes[next.count++];
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;
                 d.count=static_cast<std::uint32_t>(p.count);
                 std::copy_n(p.marks.begin(),p.count,d.marks.begin());
+                d.holeCount=static_cast<std::uint32_t>(p.holeCount);
+                std::copy_n(p.holes.begin(),p.holeCount,d.holes.begin());
             }
             published.store(writing,std::memory_order_release);
         }catch(...){}

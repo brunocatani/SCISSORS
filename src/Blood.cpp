@@ -997,7 +997,24 @@ namespace scissors::blood {
         constexpr float kRunDripSpeed=20.0f;     // a drop leaving the skin, game units per second
         double lastRunStep{};
         double lastSiteStep{};
-        void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now) {
+        // The hole a wound opens (surface_paint::hole): a round bullet hole along
+        // the shot, a wider one where it leaves, a slit across a stab's blade.
+        enum class Opening {Entry,Exit,Stab,None};
+        constexpr float kBulletHole=0.32f,kBulletHolePerSize=0.1f,kExitHoleGrowth=1.8f,kBulletDepth=2.5f,kExitDepth=2.0f;
+        constexpr float kStabHalfLength=0.8f,kStabHalfWidth=0.15f,kStabDepth=2.0f;
+        void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size) {
+            if(opening==Opening::None)return;
+            Vec into=mul(outward,-1.0f),travel{};
+            // A shot or stab goes in along its travel unless it runs nearly along the skin.
+            if(opening!=Opening::Exit&&unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
+            if(opening==Opening::Stab) {
+                surface_paint::hole(actor,point,into,hit.edge,kStabHalfLength,kStabHalfWidth,kStabDepth);
+                return;
+            }
+            const float radius=(kBulletHole+kBulletHolePerSize*size)*(opening==Opening::Exit?kExitHoleGrowth:1.0f);
+            surface_paint::hole(actor,point,into,Vec{},radius,radius,opening==Opening::Exit?kExitDepth:kBulletDepth);
+        }
+        void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now,Opening opening) {
             auto* actor=woundable(hit.target);
             Vec normal{};
             if(!actor||!unit(outward,normal))return;
@@ -1015,6 +1032,7 @@ namespace scissors::blood {
             ++sitesStarted;if(jet)++jetsStarted;
             // The skin around an open wound soaks with its blood, and blood runs down from it.
             surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
+            openHole(*actor,hit,opening,point,normal,size);
             for(int run=0;run<(jet?2:1);++run)
                 body_runs::start(*actor,point,kRunVolume+kRunVolumePerSize*size,static_cast<std::uint32_t>(spatter.next()*1e6f));
         }
@@ -1052,10 +1070,11 @@ namespace scissors::blood {
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
         void startSites(const Hit& hit,double now) {
-            const bool opening=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
-            if(!opening||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
-            startSite(hit,hit.point,hit.outward,now);
-            if(hit.exits)startSite(hit,hit.exit,hit.exitOutward,now);
+            const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
+            if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
+            const Opening opening=hit.plan.spray==Spray::Shot?Opening::Entry:(hit.plan.spray==Spray::Stab?Opening::Stab:Opening::None);
+            startSite(hit,hit.point,hit.outward,now,opening);
+            if(hit.exits)startSite(hit,hit.exit,hit.exitOutward,now,hit.plan.spray==Spray::Shot?Opening::Exit:Opening::None);
         }
         void emitDrop(const Vec& origin,const Vec& velocity,double now,std::uint32_t victim) {
             if(dropCount==drops.size()){++lost;return;}

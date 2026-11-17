@@ -35,6 +35,11 @@ namespace scissors::surface_paint {
     // marks. The handle lets the caller move the mark's end while it is the
     // same mark; once replaced, extend does nothing.
     struct Mark {std::uint32_t slot{},index{},generation{};};
+    // Game thread. A wound's opening on the skin nearest point (world): a
+    // cavity along `into` (world, into the body), elliptical with
+    // radiusAcross along `across` and radiusSide perpendicular to it,
+    // narrowing toward depth (game units). A shape keeps its last 16.
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth) noexcept;
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
     // Game thread, every frame: what the next world render paints.
