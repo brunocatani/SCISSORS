@@ -135,8 +135,8 @@ Out main(In i) {
     float fresh = saturate(wet / cover);
     float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
     o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)), 1.0);
-    o.material = float4(wet > 0.05 ? 1.0 : 0.0, 0.0, 0.9 * wet, 0.0);
-    o.specular = float4(0.0, 0.55 * wet, 0.0, 0.0);
+    o.material = float4(0.0, 0.0, 0.55 * wet, 0.0);
+    o.specular = float4(0.0, 0.25 * wet, 0.0, 0.0);
     return o;
 }
 )";
@@ -222,14 +222,15 @@ Out main(In i) {
             target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_ZERO;target.DestBlend=D3D11_BLEND_SRC_COLOR;target.BlendOp=D3D11_BLEND_OP_ADD;
             target.SrcBlendAlpha=D3D11_BLEND_ZERO;target.DestBlendAlpha=D3D11_BLEND_ONE;target.BlendOpAlpha=D3D11_BLEND_OP_ADD;
             target.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
-            // Material and specular: MAX, only the wet flag and gloss, and the specular strength.
+            // Material and specular: MAX, only the gloss and the specular strength. The wet
+            // flag (.x) is left alone: setting it blew the blood out white under the sky.
             blend.IndependentBlendEnable=TRUE;
             for(int slot=1;slot<3;++slot) {
                 auto& wetTarget=blend.RenderTarget[slot];
                 wetTarget.BlendEnable=TRUE;wetTarget.SrcBlend=D3D11_BLEND_ONE;wetTarget.DestBlend=D3D11_BLEND_ONE;wetTarget.BlendOp=D3D11_BLEND_OP_MAX;
                 wetTarget.SrcBlendAlpha=D3D11_BLEND_ONE;wetTarget.DestBlendAlpha=D3D11_BLEND_ONE;wetTarget.BlendOpAlpha=D3D11_BLEND_OP_MAX;
             }
-            blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
             blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
             D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
