@@ -111,7 +111,9 @@ float4 main(In i) : SV_Target0 {
         cover = max(cover, look[n].x * saturate((1.0 - d + rim) * 3.0));
     }
     if (cover <= 0.01) discard;
-    return float4(0.10, 0.005, 0.004, saturate(cover) * 0.92);
+    // A tint the albedo is multiplied by: what is already there (skin, the
+    // wound decal's hole and runs drawn in the G-buffer pass) stays visible.
+    return float4(lerp(float3(1.0, 1.0, 1.0), float3(0.42, 0.05, 0.04), saturate(cover)), 1.0);
 }
 )";
 
@@ -181,7 +183,8 @@ float4 main(In i) : SV_Target0 {
             buffer.ByteWidth=(1+2*kMaxStains)*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
-            target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;target.BlendOp=D3D11_BLEND_OP_ADD;
+            // Multiply: albedo * tint.
+            target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_ZERO;target.DestBlend=D3D11_BLEND_SRC_COLOR;target.BlendOp=D3D11_BLEND_OP_ADD;
             target.SrcBlendAlpha=D3D11_BLEND_ZERO;target.DestBlendAlpha=D3D11_BLEND_ONE;target.BlendOpAlpha=D3D11_BLEND_OP_ADD;
             target.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
