@@ -3,6 +3,7 @@
 #include <RE/NetImmerse/NiPoint.h>
 #include <ROCK/Core.h>
 #include <cstdint>
+#include <span>
 
 namespace RE { class Actor; }
 
@@ -28,4 +29,11 @@ namespace scissors::blood_pools {
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept;
     // Game thread, first frame after a save load or new game: every pool and victim was the old session's.
     void clearSession() noexcept;
+
+    // Blood drops in flight, drawn with the pools' material: each victim's
+    // drops are one shape under his root, rebuilt every frame (as a pool
+    // build, a new shape each time), each drop a small body stretched along
+    // its travel. Game thread, every frame; an empty list removes them all.
+    struct AirborneDrop {RE::NiPoint3 position{},velocity{};float size{};std::uint32_t victim{};};
+    void drawDrops(std::span<const AirborneDrop> drops) noexcept;
 }

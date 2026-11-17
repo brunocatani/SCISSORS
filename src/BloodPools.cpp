@@ -763,7 +763,120 @@ namespace scissors::blood_pools {
             // The new shape is placed before it is drawn, as advance's anchor did for the old one.
             if(pool.attached)anchor(pool);
         }
+
+        // Drops in flight: one shape per victim under his root, rebuilt every
+        // frame. fade is declared first so it is released last, as a pool's.
+        struct DropShape {
+            std::uint32_t victim{};RE::NiPointer<RE::NiNode> fade,parent;
+            RE::NiPointer<RE::NiAVObject> shape,retired;Vec origin{};float radius{};
+            DropShape()=default;DropShape(const DropShape&)=delete;DropShape& operator=(const DropShape&)=delete;
+            ~DropShape() {
+                for(auto* held:{shape.get(),retired.get()})
+                    if(parent&&held&&held->parent==parent.get()){RE::NiPointer<RE::NiAVObject> detached;parent->DetachChild(held,detached);}
+            }
+        };
+        constexpr std::size_t kDropVictims=4;
+        std::array<std::unique_ptr<DropShape>,kDropVictims> dropShapes{};
+        std::vector<PackedVertex> dropVertices;std::vector<std::uint16_t> dropIndices;
+        std::uint64_t dropBuilds{},dropsDrawn{},dropsRefused{};
+        // A drop's body: an octahedron along its travel, longer the faster it
+        // flies (the streak one frame of motion leaves), thicker the bigger it is.
+        constexpr float kDropLengthPerSize=0.15f,kDropLengthPerSpeed=0.004f,kDropShortest=0.25f,kDropLongest=2.5f;
+        constexpr float kDropWidthPerSize=0.06f,kDropThinnest=0.06f,kDropThickest=0.25f;
+        void addDrop(const AirborneDrop& d,const Vec& origin,float& radius) {
+            const Vec centre=sub(d.position,origin);
+            const float speed=std::sqrt(dot(d.velocity,d.velocity));
+            const Vec axis=normalized(d.velocity,{0.0f,0.0f,1.0f});
+            const Vec side=normalized(cross(std::abs(axis.z)<0.9f?Vec{0,0,1}:Vec{1,0,0},axis),{1,0,0});
+            const Vec other=cross(axis,side);
+            const float half=std::clamp(kDropLengthPerSize*d.size+kDropLengthPerSpeed*speed,kDropShortest,kDropLongest);
+            const float width=std::clamp(kDropWidthPerSize*d.size,kDropThinnest,kDropThickest);
+            const Vec tips[6]{mul(axis,half),mul(axis,-half),mul(side,width),mul(other,width),mul(side,-width),mul(other,-width)};
+            const auto first=static_cast<std::uint16_t>(dropVertices.size());
+            for(const auto& tip:tips) {
+                const Vec p=add(centre,tip);const Vec n=normalized(tip,axis);
+                const Vec bitangent=normalized(cross(n,std::abs(n.z)<0.9f?Vec{0,0,1}:Vec{1,0,0}),{1,0,0});
+                const Vec tangent=cross(bitangent,n);
+                PackedVertex v{};
+                v.position[0]=toHalf(p.x);v.position[1]=toHalf(p.y);v.position[2]=toHalf(p.z);v.bitangentX=toHalf(bitangent.x);
+                v.uv[0]=toHalf(0.5f);v.uv[1]=toHalf(0.5f);
+                v.normal[0]=unitByte(n.x);v.normal[1]=unitByte(n.y);v.normal[2]=unitByte(n.z);v.bitangentY=unitByte(bitangent.y);
+                v.tangent[0]=unitByte(tangent.x);v.tangent[1]=unitByte(tangent.y);v.tangent[2]=unitByte(tangent.z);v.bitangentZ=unitByte(bitangent.z);
+                v.color[0]=v.color[1]=v.color[2]=200;v.color[3]=255;
+                dropVertices.push_back(v);
+                radius=std::max(radius,std::sqrt(dot(p,p)));
+            }
+            // Both windings, so the body shows whatever the material culls.
+            constexpr std::uint16_t kFaces[8][3]{{0,2,3},{0,3,4},{0,4,5},{0,5,2},{1,3,2},{1,4,3},{1,5,4},{1,2,5}};
+            for(const auto& f:kFaces) {
+                dropIndices.insert(dropIndices.end(),{static_cast<std::uint16_t>(first+f[0]),static_cast<std::uint16_t>(first+f[1]),static_cast<std::uint16_t>(first+f[2])});
+                dropIndices.insert(dropIndices.end(),{static_cast<std::uint16_t>(first+f[0]),static_cast<std::uint16_t>(first+f[2]),static_cast<std::uint16_t>(first+f[1])});
+            }
+        }
+        // Places a shape's frame at origin, upright and unscaled in the world,
+        // under its parent (as a pool's place and anchor).
+        void anchorAt(void* shape,const RE::NiNode& parent,const Vec& origin,float radius) {
+            const auto& frame=parent.world;
+            const float s=frame.scale!=0.0f?frame.scale:1.0f;
+            auto& local=at<RE::NiTransform>(shape,kLocal);
+            local.rotate=frame.rotate.Transpose();local.translate=toLocal(frame,origin);local.scale=1.0f/s;
+            auto& world=at<RE::NiTransform>(shape,kWorld);
+            world.rotate.MakeIdentity();world.translate={origin.x,origin.y,origin.z};world.scale=1.0f;
+            at<std::array<float,4>>(shape,kWorldBound)={origin.x,origin.y,origin.z,radius+1.0f};
+        }
+        void buildDrops(DropShape& d,std::span<const AirborneDrop> drops) {
+            dropVertices.clear();dropIndices.clear();
+            Vec origin{};std::size_t count{};
+            for(const auto& drop:drops)if(drop.victim==d.victim){origin=add(origin,drop.position);++count;}
+            if(!count)return;
+            origin=mul(origin,1.0f/static_cast<float>(count));
+            float radius{};
+            for(const auto& drop:drops)if(drop.victim==d.victim&&dropVertices.size()+6<=0xFFFF)addDrop(drop,origin,radius);
+            auto fresh=upload(dropVertices,dropIndices,radius,d.fade.get());
+            if(!fresh){++dropsRefused;return;}
+            d.retired=d.shape;d.shape=fresh;d.origin=origin;d.radius=radius;
+            d.parent->AttachChild(d.shape.get(),false);
+            if(d.retired&&d.retired->parent==d.parent.get()){RE::NiPointer<RE::NiAVObject> detached;d.parent->DetachChild(d.retired.get(),detached);}
+            anchorAt(d.shape.get(),*d.parent,origin,radius);
+            ++dropBuilds;dropsDrawn+=count;
+        }
+        // A victim's drop shape, made on his first drops.
+        DropShape* dropShapeOf(std::uint32_t victim) {
+            for(auto& d:dropShapes)if(d&&d->victim==victim)return d.get();
+            auto* actor=actorOf(victim);
+            auto* root=actor?actor->Get3D():nullptr;
+            auto* parent=root?static_cast<RE::NiNode*>(vcall<void*>(root,0x20)):nullptr;
+            void* fade=parent?fadeNodeOf(root,0):nullptr;
+            if(!fade)return nullptr;
+            for(auto& d:dropShapes)if(!d) {
+                d=std::make_unique<DropShape>();
+                d->victim=victim;d->fade.reset(static_cast<RE::NiNode*>(fade));d->parent.reset(parent);
+                return d.get();
+            }
+            return nullptr;
+        }
     }
+
+    void drawDrops(std::span<const AirborneDrop> drops) noexcept {
+        try {
+            // Shapes of victims with no drops in flight go.
+            for(auto& d:dropShapes)
+                if(d&&std::none_of(drops.begin(),drops.end(),[&](const AirborneDrop& drop){return drop.victim==d->victim;}))d.reset();
+            static double lastDropReport{},dropMicroseconds{};
+            const double now=seconds();
+            if(now-lastDropReport>=5.0&&(dropBuilds||dropsRefused)) {
+                spdlog::info("BLOOD drops in flight: builds={} ({:.1f}us each) drops drawn={} refused={}",dropBuilds,
+                    dropBuilds?dropMicroseconds/static_cast<double>(dropBuilds):0.0,dropsDrawn,dropsRefused);
+                dropBuilds=dropsDrawn=dropsRefused=0;dropMicroseconds=0;lastDropReport=now;
+            }
+            if(!ready||!blueprint||drops.empty())return;
+            LARGE_INTEGER start{};QueryPerformanceCounter(&start);
+            for(const auto& drop:drops)(void)dropShapeOf(drop.victim);
+            for(auto& d:dropShapes)if(d)buildDrops(*d,drops);
+            dropMicroseconds+=microsecondsSince(start);
+        }catch(...){++dropsRefused;}
+    }
+
 
     bool install() noexcept {
         try {
@@ -852,6 +965,7 @@ namespace scissors::blood_pools {
         try {
             for(auto& p:pools)if(p)drop(p,"a game was loaded");
             victims.fill(Victim{});
+            for(auto& d:dropShapes)d.reset();
         }catch(...){++refused;}
     }
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept {
@@ -863,6 +977,7 @@ namespace scissors::blood_pools {
             if(!enabled) {
                 for(auto& p:pools)if(p)drop(p,"blood off");
                 victims.fill(Victim{});
+                for(auto& d:dropShapes)d.reset();
                 return;
             }
             LARGE_INTEGER frameStart{};QueryPerformanceCounter(&frameStart);

@@ -1152,6 +1152,15 @@ namespace scissors::blood {
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);
+            // The drops still in the air after this frame's landings, drawn where they are now.
+            {
+                std::array<blood_pools::AirborneDrop,192> airborne{};std::size_t flying{};
+                for(std::size_t i=0;i<dropCount&&flying<airborne.size();++i) {
+                    const Drop& d=drops[i];
+                    airborne[flying++]={at(d,d.t),velocityAt(d,d.t),d.size,d.victim};
+                }
+                blood_pools::drawDrops(std::span<const blood_pools::AirborneDrop>(airborne.data(),flying));
+            }
             placeStains(now);
             LARGE_INTEGER pools{};QueryPerformanceCounter(&pools);
             blood_pools::update(services,frame,budget,enabled.load(std::memory_order_acquire));
