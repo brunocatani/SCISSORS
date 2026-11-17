@@ -42,6 +42,12 @@ namespace scissors::surface_paint {
         constexpr std::uintptr_t kSelector=0x1D947D0;
         constexpr std::array<std::uint8_t,5> kSelectorBytes{0x0F,0xB6,0x41,0x04,0xC3};
         constexpr std::uint32_t kAlbedoStereo=0x63,kAlbedoMono=0x1C,kDepthStereo=0x0C,kDepthMono=0x01;
+        // The G-buffer's material targets (bound as slots 2 and 3 with albedo
+        // at 0). The engine's skinned G-buffer shader (shader package blob
+        // 2689) writes, and its scene wetness (cb12[50].x) raises: material .x
+        // a wet flag, .z sqrt(0.02 * gloss); specular .y the specular strength
+        // from the smoothness map.
+        constexpr std::uint32_t kMaterialStereo=0x66,kMaterialMono=0x20,kSpecularStereo=0x67,kSpecularMono=0x21;
         // Geometry (BSGeometry, VR): skin instance, renderer data; skin: bone
         // count +0x38, palette +0xA0 (0x30 per bone), the frame it was
         // computed +0xBC against the frame counter [65A2B48].
@@ -97,8 +103,13 @@ Out main(In v) {
         // a run a chain of them) that covers the skin within its radius, its
         // rim broken by value noise in bind space, so a soak never shows a
         // perfect circle and a run's width wanders along it.
+        // Fresh blood is wet: it raises the gloss and specular channels the
+        // engine's own wetness raises (a MAX blend, never lowering the skin's
+        // own), and loses that as it dries, between kWetSeconds and
+        // kDrySeconds after it was laid, darkening toward brown.
         constexpr char kPixelShader[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 head[192]; float4 tail[192]; };
+cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; };
+struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
 struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(float3 x) {
@@ -106,19 +117,27 @@ float noise(float3 x) {
     return lerp(lerp(lerp(hash(i), hash(i + float3(1,0,0)), f.x), lerp(hash(i + float3(0,1,0)), hash(i + float3(1,1,0)), f.x), f.y),
                 lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x), lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z);
 }
-float4 main(In i) : SV_Target0 {
-    float cover = 0.0;
+Out main(In i) {
+    float cover = 0.0, wet = 0.0;
     float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
     for (uint n = 0; n < count.x; ++n) {
         float3 a = head[n].xyz, ab = tail[n].xyz - a;
         float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
         float d = distance(i.bind, a + ab * t) / head[n].w;
-        cover = max(cover, tail[n].w * saturate((1.0 - d + rim) * 3.0));
+        float c = tail[n].w * saturate((1.0 - d + rim) * 3.0);
+        cover = max(cover, c);
+        wet = max(wet, c * (1.0 - smoothstep(clock.y, clock.z, clock.x - made[n].x)));
     }
     if (cover <= 0.01) discard;
+    Out o;
     // A tint the albedo is multiplied by: what is already there (skin, the
     // wound decal's hole and runs drawn in the G-buffer pass) stays visible.
-    return float4(lerp(float3(1.0, 1.0, 1.0), float3(0.42, 0.05, 0.04), saturate(cover)), 1.0);
+    float fresh = saturate(wet / cover);
+    float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
+    o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)), 1.0);
+    o.material = float4(wet > 0.05 ? 1.0 : 0.0, 0.0, 0.9 * wet, 0.0);
+    o.specular = float4(0.0, 0.55 * wet, 0.0, 0.0);
+    return o;
 }
 )";
 
@@ -127,7 +146,11 @@ float4 main(In i) : SV_Target0 {
         // the oldest. generation names each mark's write, so a run's handle to
         // a mark that was replaced (or a shape that was cleared) does nothing.
         constexpr std::size_t kMaxShapes=16,kMaxMarks=192;
-        struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;};
+        // made: seconds on the paint clock when the blood was laid (or last fed).
+        struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made;};
+        constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
+        const std::uint64_t clockStart=GetTickCount64();
+        float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
@@ -141,7 +164,7 @@ float4 main(In i) : SV_Target0 {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};
             std::array<Capsule,kMaxMarks> marks{};std::uint32_t count{};
         };
-        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};};
+        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};};
         std::array<Snapshot,2> snapshots{};
         std::atomic<std::uint32_t> published{0};
 
@@ -171,8 +194,8 @@ float4 main(In i) : SV_Target0 {
             return std::memcmp(reinterpret_cast<const void*>(base+rva),bytes,count)==0;
         }
         bool stereo(){return selector(reinterpret_cast<void*>(base+kRenderer))!=0;}
-        ID3D11RenderTargetView* albedoView(bool stereoView) {
-            const auto physical=at<std::uint32_t>(reinterpret_cast<void*>(base+kTargetManager),kColourMap+(stereoView?kAlbedoStereo:kAlbedoMono)*4);
+        ID3D11RenderTargetView* colourView(std::uint32_t logical) {
+            const auto physical=at<std::uint32_t>(reinterpret_cast<void*>(base+kTargetManager),kColourMap+logical*4);
             if(physical>=kColourTargets)return nullptr;
             return at<ID3D11RenderTargetView*>(reinterpret_cast<void*>(base+kRenderer),kColourRtv+physical*kColourStride);
         }
@@ -192,13 +215,22 @@ float4 main(In i) : SV_Target0 {
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=180*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
-            buffer.ByteWidth=static_cast<UINT>((1+2*kMaxMarks)*16);
+            buffer.ByteWidth=static_cast<UINT>((2+3*kMaxMarks)*16);
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
             // Multiply: albedo * tint.
             target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_ZERO;target.DestBlend=D3D11_BLEND_SRC_COLOR;target.BlendOp=D3D11_BLEND_OP_ADD;
             target.SrcBlendAlpha=D3D11_BLEND_ZERO;target.DestBlendAlpha=D3D11_BLEND_ONE;target.BlendOpAlpha=D3D11_BLEND_OP_ADD;
             target.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            // Material and specular: MAX, only the wet flag and gloss, and the specular strength.
+            blend.IndependentBlendEnable=TRUE;
+            for(int slot=1;slot<3;++slot) {
+                auto& wetTarget=blend.RenderTarget[slot];
+                wetTarget.BlendEnable=TRUE;wetTarget.SrcBlend=D3D11_BLEND_ONE;wetTarget.DestBlend=D3D11_BLEND_ONE;wetTarget.BlendOp=D3D11_BLEND_OP_MAX;
+                wetTarget.SrcBlendAlpha=D3D11_BLEND_ONE;wetTarget.DestBlendAlpha=D3D11_BLEND_ONE;wetTarget.BlendOpAlpha=D3D11_BLEND_OP_MAX;
+            }
+            blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
             D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&depth,&gpu.depth)))return false;
@@ -265,7 +297,7 @@ float4 main(In i) : SV_Target0 {
             std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
         }
         // One painted shape, skinned this frame: its palette, buffers and stains.
-        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,UINT instances) {
+        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,UINT instances,float now) {
             void* skin=at<void*>(d.shape,kSkin);
             void* data=at<void*>(d.shape,kGeometryRendererData);
             if(!skin||!data){++shapesStale;return;}
@@ -283,12 +315,14 @@ float4 main(In i) : SV_Target0 {
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
             if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
             // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
-            struct {std::uint32_t count[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];} cb{};
+            struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];} cb{};
             cb.count[0]=d.count;
+            cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
             for(std::uint32_t i=0;i<d.count;++i) {
                 const auto& m=d.marks[i];
                 cb.head[i][0]=m.ax;cb.head[i][1]=m.ay;cb.head[i][2]=m.az;cb.head[i][3]=m.radius;
                 cb.tail[i][0]=m.bx;cb.tail[i][1]=m.by;cb.tail[i][2]=m.bz;cb.tail[i][3]=m.strength;
+                cb.made[i][0]=m.made;
             }
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
@@ -304,12 +338,18 @@ float4 main(In i) : SV_Target0 {
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             const bool stereoView=stereo();
-            auto* albedo=c?albedoView(stereoView):nullptr;
-            if(!albedo){++unresolved;return;}
-            ID3D11RenderTargetView* bound[1]{};
-            c->OMGetRenderTargets(1,bound,nullptr);
-            const bool gbuffer=bound[0]==albedo;
-            if(bound[0])bound[0]->Release();
+            ID3D11RenderTargetView* targets[3]{};
+            if(c) {
+                targets[0]=colourView(stereoView?kAlbedoStereo:kAlbedoMono);
+                targets[1]=colourView(stereoView?kMaterialStereo:kMaterialMono);
+                targets[2]=colourView(stereoView?kSpecularStereo:kSpecularMono);
+            }
+            if(!targets[0]||!targets[1]||!targets[2]){++unresolved;return;}
+            // Still the G-buffer: albedo at slot 0, material at 2, specular at 3.
+            ID3D11RenderTargetView* bound[4]{};
+            c->OMGetRenderTargets(4,bound,nullptr);
+            const bool gbuffer=bound[0]==targets[0]&&bound[2]==targets[1]&&bound[3]==targets[2];
+            for(auto*& view:bound)release(view);
             if(!gbuffer){++unresolved;return;}
             if(!frame.count)return;
             ID3D11Device* device{};c->GetDevice(&device);
@@ -323,7 +363,7 @@ float4 main(In i) : SV_Target0 {
             if(gpu.ready&&depth&&cameraBound) {
                 ++painting;
                 SavedState saved(c);
-                c->OMSetRenderTargets(1,&albedo,depth);
+                c->OMSetRenderTargets(3,targets,depth);
                 c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
@@ -332,7 +372,7 @@ float4 main(In i) : SV_Target0 {
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
                 const UINT instances=renderer[1]&&renderer[2]?2u:1u;
-                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances);
+                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances,frame.clock);
             }else ++unresolved;
             device->Release();
         }
@@ -408,7 +448,7 @@ float4 main(In i) : SV_Target0 {
             slot->touched=++paintClock;
             const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
             ++slot->next;
-            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f)};
+            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow()};
             if(++markClock==0)++markClock;
             slot->generation[index]=markClock;
             return {static_cast<std::uint32_t>(slot-painted.data()),static_cast<std::uint32_t>(index),markClock};
@@ -420,7 +460,7 @@ float4 main(In i) : SV_Target0 {
         auto& p=painted[handle.slot];
         if(!p.shape||p.generation[handle.index]!=handle.generation)return;
         auto& m=p.marks[handle.index];
-        m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);
+        m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);m.made=paintClockNow();
     }
 
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
@@ -449,7 +489,7 @@ float4 main(In i) : SV_Target0 {
             for(auto& p:painted)if(p.shape&&!p.shape->parent)p=Painted{};
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
-            next.count=0;
+            next.count=0;next.clock=paintClockNow();
             for(const auto& p:painted) {
                 if(!p.shape||!p.count)continue;
                 const auto source=decals::indexSource(p.shape.get());
