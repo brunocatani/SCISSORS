@@ -147,8 +147,10 @@ Out main(In i) {
     float fresh = saturate(wet / cover);
     float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
     o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)), 1.0);
-    o.material = float4(0.0, 0.0, 0.55 * wet, 0.0);
-    o.specular = float4(0.0, 0.25 * wet, 0.0, 0.0);
+    // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
+    // strength. A broad, strong one (0.55, 0.25) read as a milky white haze.
+    o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
+    o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
     return o;
 }
 )";
@@ -224,7 +226,7 @@ Out main(In i) {
     o.albedo = float4(colour, alpha);
     // The cavity is shadowed flesh: a dull, faint highlight, never the skin's
     // sheen; the wet rim keeps a little of the blood's.
-    float gloss = inside > 0.0 ? 0.2 * wet : 0.55 * wet, strength = inside > 0.0 ? 0.03 : 0.25 * wet;
+    float gloss = inside > 0.0 ? 0.2 * wet : 0.88 * wet, strength = inside > 0.0 ? 0.03 : 0.08 * wet;
     o.material = float4(0.0, 0.0, gloss, alpha);
     o.specular = float4(0.0, strength, 0.0, alpha);
     return o;
