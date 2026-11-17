@@ -1,46 +1,154 @@
 #include "SurfacePaint.h"
+#include "Decals.h"
 #include "HookSites.h"
+#include <RE/Bethesda/Actor.h>
+#include <RE/NetImmerse/NiAVObject.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <spdlog/spdlog.h>
 
 namespace scissors::surface_paint {
     namespace {
-        // FO4VR 1.2.72 (RVAs). The G-buffer end job: its lambda's _Func_impl
-        // vtable 30B7D78, whose _Do_call slot (+0x10) holds the thunk 2867C50
-        // (add rcx,8; jmp 2845030); queued once per world frame by the LEA at 2844F1A.
+        // ---- Engine sites (FO4VR 1.2.72 RVAs; render hook research and its audit) ----
+        // The G-buffer end job: its lambda's _Func_impl vtable 30B7D78, whose
+        // _Do_call slot (+0x10) holds the thunk 2867C50 (add rcx,8; jmp
+        // 2845030); queued once per world frame by the LEA at 2844F1A.
         constexpr std::uintptr_t kGBufferEndSlot=0x30B7D88,kGBufferEndCall=0x2867C50,kGBufferEndQueue=0x2844F1A;
         constexpr std::array<std::uint8_t,7> kQueueBytes{0x48,0x8D,0x05,0x57,0x2E,0x87,0x00};
         constexpr std::array<std::uint8_t,9> kThunkBytes{0x48,0x83,0xC1,0x08,0xE9,0xD7,0xD3,0xFD,0xFF};
-        // The context the submission thread draws with ([6235AB0], written by
-        // 1D993D0 at 1D993F6) and the Renderer whose colour targets hold the
-        // G-buffer views (LEA at 1DBAA8B; RTV at +0xA78 + physical * 0x30).
+        // The context the submission thread draws with ([6235AB0], written at 1D993F6).
         constexpr std::uintptr_t kContext=0x6235AB0,kContextWrite=0x1D993F6;
+        // Renderer (LEA at 1DBAA8B): stereo bytes +1/+2; colour RTV at +0xA78 + physical*0x30.
         constexpr std::uintptr_t kRenderer=0x6239340,kRendererLea=0x1DBAA8B;
         constexpr std::uintptr_t kColourRtv=0xA78,kColourStride=0x30;
         constexpr std::uint32_t kColourTargets=145;
-        // The RenderTargetManager's logical-to-physical colour map (read at 1DB9E14).
-        constexpr std::uintptr_t kTargetManager=0x38AC010,kColourMap=0x13BC,kColourMapRead=0x1DB9E14;
+        // RendererData ([60F3CE8], read at 1D9B1EC): depth records at +0x2588,
+        // stride 0x98, read-only-depth DSVs at +0x28 (raw 1D9B190).
+        constexpr std::uintptr_t kRendererData=0x60F3CE8,kRendererDataRead=0x1D9B1EC;
+        constexpr std::uintptr_t kDepthArray=0x2588,kDepthStride=0x98,kReadOnlyDepth=0x28;
+        constexpr std::uint32_t kDepthTargets=18;
+        // RenderTargetManager maps, logical to physical (read at 1DB9E14 and 1DB9E64).
+        constexpr std::uintptr_t kTargetManager=0x38AC010,kColourMap=0x13BC,kDepthMap=0x15FC;
+        constexpr std::uintptr_t kColourMapRead=0x1DB9E14,kDepthMapRead=0x1DB9E64;
         constexpr std::array<std::uint8_t,8> kColourMapBytes{0x44,0x8B,0x8C,0x81,0xBC,0x13,0x00,0x00};
+        constexpr std::array<std::uint8_t,7> kDepthMapBytes{0x8B,0x8C,0x81,0xFC,0x15,0x00,0x00};
         // The stereo selector the G-buffer bind uses (True Scopes may replace it: call it).
         constexpr std::uintptr_t kSelector=0x1D947D0;
         constexpr std::array<std::uint8_t,5> kSelectorBytes{0x0F,0xB6,0x41,0x04,0xC3};
-        constexpr std::uint32_t kAlbedoStereo=0x63,kAlbedoMono=0x1C;
+        constexpr std::uint32_t kAlbedoStereo=0x63,kAlbedoMono=0x1C,kDepthStereo=0x0C,kDepthMono=0x01;
+        // Geometry (BSGeometry, VR): skin instance, renderer data, desc,
+        // triangles; skin: bone count +0x38, palette +0xA0 (0x30 per bone),
+        // the frame it was computed +0xBC against the frame counter [65A2B48].
+        constexpr std::size_t kSkin=0x180,kGeometryRendererData=0x188,kTriangles=0x1A0;
+        constexpr std::size_t kSkinBones=0x38,kSkinPalette=0xA0,kSkinFrame=0xBC;
+        constexpr std::uintptr_t kFrame=0x65A2B48;
+        // Renderer data: vertex holder +0x08, index holder +0x10; holder:
+        // ID3D11Buffer at +0x00, byte offset +0x48 (engine draw 1D8ECA0).
+        constexpr std::size_t kVertexHolder=0x08,kIndexHolder=0x10,kHolderOffset=0x48;
+        // Vertex desc: nibble 0 stream size / 4, nibble 7 skin data offset / 4; flags from bit 44.
+        constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44;
+        constexpr std::uint32_t kMaxBones=60;
 
+        // ---- Shaders ----
+        // The vertex shader repeats the engine's skinned lighting VS
+        // (vs0134): eye from the instance, bone rows less the eye's origin,
+        // the fourth weight as 1 minus the others, the eye's view-projection
+        // from the engine's own camera buffer (b12) and its stereo squeeze and
+        // seam distances (b8). It passes the stored (bind) position on.
+        constexpr char kVertexShader[]=R"(
+cbuffer Camera : register(b12) { float4 camera[77]; };
+cbuffer Stereo : register(b8) { float4 stereo; };
+cbuffer Bones : register(b10) { float4 bones[180]; };
+struct In { float4 position : POSITION; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; uint instance : SV_InstanceID; };
+struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
+Out main(In v) {
+    Out o;
+    uint eye = v.instance & 1;
+    int4 row = (int4)(v.indices * 765.01);
+    float weight[4] = { v.weights.x, v.weights.y, v.weights.z, 1.0 - saturate(v.weights.x + v.weights.y + v.weights.z) };
+    float3 origin = camera[59 + eye].xyz;
+    float4 r0 = 0, r1 = 0, r2 = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        r0 += weight[i] * (bones[row[i]]     - float4(0, 0, 0, origin.x));
+        r1 += weight[i] * (bones[row[i] + 1] - float4(0, 0, 0, origin.y));
+        r2 += weight[i] * (bones[row[i] + 2] - float4(0, 0, 0, origin.z));
+    }
+    float4 p = float4(v.position.xyz, 1.0);
+    float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
+    uint m = 12 + 4 * eye;
+    float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
+    float side = eye == 0 ? -1.0 : 1.0, shift = eye == 0 ? 0.5 : -0.5;
+    o.cull = 1.0; o.clip = 1.0;
+    if (stereo.x > 0.0) { float seam = clip.x * side + clip.w; o.cull = seam; o.clip = seam; }
+    clip.x = clip.x * (2.0 - stereo.x) * 0.5 - clip.w * shift * stereo.x;
+    o.position = clip;
+    o.bind = v.position.xyz;
+    return o;
+}
+)";
+        // Each stain soaks the skin within its radius, its rim broken by
+        // value noise in bind space, so it never shows a perfect circle.
+        constexpr char kPixelShader[]=R"(
+cbuffer Stains : register(b11) { uint4 count; float4 stain[16]; float4 look[16]; };
+struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; };
+float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(float3 x) {
+    float3 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(lerp(hash(i), hash(i + float3(1,0,0)), f.x), lerp(hash(i + float3(0,1,0)), hash(i + float3(1,1,0)), f.x), f.y),
+                lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x), lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z);
+}
+float4 main(In i) : SV_Target0 {
+    float cover = 0.0;
+    for (uint n = 0; n < count.x; ++n) {
+        float d = distance(i.bind, stain[n].xyz) / stain[n].w;
+        float rim = (noise(i.bind * 0.7 + look[n].y * 31.7) - 0.5) * 0.6;
+        cover = max(cover, look[n].x * saturate((1.0 - d + rim) * 3.0));
+    }
+    if (cover <= 0.01) discard;
+    return float4(0.10, 0.005, 0.004, saturate(cover) * 0.92);
+}
+)";
+
+        // ---- Game-thread paint store ----
+        constexpr std::size_t kMaxShapes=16,kMaxStains=16;
+        struct Stain {float x,y,z,radius;float strength,seed,unused0,unused1;};
+        struct Painted {
+            RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
+            std::array<Stain,kMaxStains> stains{};std::size_t count{},next{};std::uint64_t touched{};
+        };
+        std::uint64_t paintClock{};
+        std::array<Painted,kMaxShapes> painted{};
+        std::uint32_t seedCounter{};
+        // One frame's draw list, written by publish, read by the hook.
+        struct DrawShape {RE::NiAVObject* shape{};std::array<Stain,kMaxStains> stains{};std::uint32_t count{};};
+        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};};
+        std::array<Snapshot,2> snapshots{};
+        std::atomic<std::uint32_t> published{0};
+
+        // ---- Render-thread state ----
         using DoCall=void(*)(void*);
         using Selector=std::uint8_t(*)(void*);
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
+        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};
+        struct Resources {
+            bool tried{},ready{};
+            ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};
+            ID3D11Buffer* bones{};ID3D11Buffer* stains{};
+            ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
+            struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
+            std::array<Layout,8> layouts{};
+        } gpu;
+        std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{};
 
-        // Hook-path counters, read by the hook's own rate-limited report.
-        std::uint64_t calls{},albedoBound{},otherBound{},unresolved{},faults{};
-        std::uint64_t lastReport{};
-
+        template<class T> T& at(const void* object,std::size_t offset){return *reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(object)+offset);}
         std::uintptr_t rel32(std::uintptr_t site,std::size_t operand,std::size_t length) {
             std::int32_t value{};std::memcpy(&value,reinterpret_cast<const void*>(site+operand),4);
             return site+length+value;
@@ -48,35 +156,176 @@ namespace scissors::surface_paint {
         bool bytesAt(std::uintptr_t rva,const std::uint8_t* bytes,std::size_t count) {
             return std::memcmp(reinterpret_cast<const void*>(base+rva),bytes,count)==0;
         }
-
-        // The albedo target's RTV this frame: the one the G-buffer bound in slot 0.
-        ID3D11RenderTargetView* albedoView() {
-            const bool stereo=selector(reinterpret_cast<void*>(base+kRenderer))!=0;
-            const std::uint32_t logical=stereo?kAlbedoStereo:kAlbedoMono;
-            const auto physical=*reinterpret_cast<const std::uint32_t*>(base+kTargetManager+kColourMap+logical*4);
+        bool stereo(){return selector(reinterpret_cast<void*>(base+kRenderer))!=0;}
+        ID3D11RenderTargetView* albedoView(bool stereoView) {
+            const auto physical=at<std::uint32_t>(reinterpret_cast<void*>(base+kTargetManager),kColourMap+(stereoView?kAlbedoStereo:kAlbedoMono)*4);
             if(physical>=kColourTargets)return nullptr;
-            return *reinterpret_cast<ID3D11RenderTargetView* const*>(base+kRenderer+kColourRtv+physical*kColourStride);
+            return at<ID3D11RenderTargetView*>(reinterpret_cast<void*>(base+kRenderer),kColourRtv+physical*kColourStride);
+        }
+        ID3D11DepthStencilView* readOnlyDepth(bool stereoView) {
+            const auto physical=at<std::uint32_t>(reinterpret_cast<void*>(base+kTargetManager),kDepthMap+(stereoView?kDepthStereo:kDepthMono)*4);
+            const auto data=at<std::uintptr_t>(reinterpret_cast<void*>(base+kRendererData),0);
+            if(physical>=kDepthTargets||!data)return nullptr;
+            return at<ID3D11DepthStencilView*>(reinterpret_cast<void*>(data),kDepthArray+physical*kDepthStride+kReadOnlyDepth);
         }
 
-        // Step one of the pass: proves the hook runs where the G-buffer is
-        // still bound (slot 0 is the albedo view) on the submission thread.
+        template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
+        bool create(ID3D11Device* device) {
+            gpu.tried=true;
+            if(!vertexCode||!pixelCode)return false;
+            if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
+                FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps)))return false;
+            D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            buffer.ByteWidth=180*16;
+            if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
+            buffer.ByteWidth=(1+2*kMaxStains)*16;
+            if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
+            D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
+            target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;target.BlendOp=D3D11_BLEND_OP_ADD;
+            target.SrcBlendAlpha=D3D11_BLEND_ZERO;target.DestBlendAlpha=D3D11_BLEND_ONE;target.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+            target.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
+            D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+            if(FAILED(device->CreateDepthStencilState(&depth,&gpu.depth)))return false;
+            // Pulled a hair toward the camera, so the redrawn skin passes the depth it wrote.
+            D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=TRUE;
+            raster.DepthBias=-64;raster.SlopeScaledDepthBias=-1.0f;
+            if(FAILED(device->CreateRasterizerState(&raster,&gpu.raster)))return false;
+            gpu.ready=true;
+            return true;
+        }
+        // The input layout for a vertex desc: position, skin weights and indices.
+        ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc) {
+            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(desc&kFullPrecision);
+            for(const auto& l:gpu.layouts)if(l.layout&&l.key==key)return l.layout;
+            const UINT skin=static_cast<UINT>((desc>>28)&0xF)*4;
+            const D3D11_INPUT_ELEMENT_DESC elements[3]{
+                {"POSITION",0,(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"BLENDWEIGHT",0,DXGI_FORMAT_R16G16B16A16_FLOAT,0,skin,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,skin+8,D3D11_INPUT_PER_VERTEX_DATA,0}};
+            for(auto& l:gpu.layouts)if(!l.layout) {
+                if(FAILED(device->CreateInputLayout(elements,3,vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),&l.layout)))return nullptr;
+                l.key=key;return l.layout;
+            }
+            return nullptr;
+        }
+
+        // Every binding the pass changes, put back exactly: the engine skips
+        // rebinding what it believes is still bound.
+        struct SavedState {
+            ID3D11DeviceContext* c;
+            ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};ID3D11DepthStencilView* dsv{};
+            ID3D11BlendState* blend{};FLOAT factor[4]{};UINT mask{};
+            ID3D11DepthStencilState* depth{};UINT stencilRef{};ID3D11RasterizerState* raster{};
+            ID3D11InputLayout* layout{};D3D11_PRIMITIVE_TOPOLOGY topology{};
+            ID3D11Buffer* vb{};UINT stride{},offset{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
+            ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11GeometryShader* gs{};ID3D11HullShader* hs{};ID3D11DomainShader* ds{};
+            ID3D11Buffer* vsCb[2]{};ID3D11Buffer* psCb{};
+            explicit SavedState(ID3D11DeviceContext* context):c(context) {
+                c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
+                c->OMGetBlendState(&blend,factor,&mask);c->OMGetDepthStencilState(&depth,&stencilRef);c->RSGetState(&raster);
+                c->IAGetInputLayout(&layout);c->IAGetPrimitiveTopology(&topology);c->IAGetVertexBuffers(0,1,&vb,&stride,&offset);
+                c->IAGetIndexBuffer(&ib,&ibFormat,&ibOffset);
+                c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);
+                c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
+                c->VSGetConstantBuffers(10,2,vsCb);c->PSGetConstantBuffers(11,1,&psCb);
+            }
+            ~SavedState() {
+                c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
+                c->OMSetBlendState(blend,factor,mask);c->OMSetDepthStencilState(depth,stencilRef);c->RSSetState(raster);
+                c->IASetInputLayout(layout);c->IASetPrimitiveTopology(topology);c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                c->IASetIndexBuffer(ib,ibFormat,ibOffset);
+                c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->GSSetShader(gs,nullptr,0);c->HSSetShader(hs,nullptr,0);c->DSSetShader(ds,nullptr,0);
+                c->VSSetConstantBuffers(10,2,vsCb);c->PSSetConstantBuffers(11,1,&psCb);
+                for(auto*& v:rtv)release(v);
+                release(dsv);release(blend);release(depth);release(raster);release(layout);release(vb);release(ib);
+                release(vs);release(ps);release(gs);release(hs);release(ds);release(vsCb[0]);release(vsCb[1]);release(psCb);
+            }
+            SavedState(const SavedState&)=delete;SavedState& operator=(const SavedState&)=delete;
+        };
+
+        template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+            std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
+        }
+        // One painted shape, skinned this frame: its palette, buffers and stains.
+        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,UINT instances) {
+            void* skin=at<void*>(d.shape,kSkin);
+            void* data=at<void*>(d.shape,kGeometryRendererData);
+            if(!skin||!data){++shapesStale;return;}
+            const auto bones=at<std::uint32_t>(skin,kSkinBones);
+            const void* palette=at<void*>(skin,kSkinPalette);
+            if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
+            const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
+            if(!(desc&kSkinned)||!(desc&kHasPosition)){++shapesStale;return;}
+            void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=at<void*>(data,kIndexHolder);
+            auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
+            const auto triangles=at<std::uint32_t>(d.shape,kTriangles);
+            auto* layout=layoutFor(device,desc);
+            if(!vb||!ib||!triangles||!layout){++shapesStale;return;}
+            if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
+            // The stain buffer is laid out as count, centres (xyz, radius), then looks.
+            struct {std::uint32_t count[4];float centre[kMaxStains][4];float look[kMaxStains][4];} cb{};
+            cb.count[0]=d.count;
+            for(std::uint32_t i=0;i<d.count;++i) {
+                const auto& s=d.stains[i];
+                cb.centre[i][0]=s.x;cb.centre[i][1]=s.y;cb.centre[i][2]=s.z;cb.centre[i][3]=s.radius;
+                cb.look[i][0]=s.strength;cb.look[i][1]=s.seed;
+            }
+            if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
+            const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
+            c->IASetInputLayout(layout);
+            c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
+            c->DrawIndexedInstanced(triangles*3,instances,0,0,0);
+            ++shapesDrawn;
+        }
+
         void paint() {
             ++calls;
-            auto* context=*reinterpret_cast<ID3D11DeviceContext* const*>(base+kContext);
-            auto* albedo=context?albedoView():nullptr;
+            const auto& frame=snapshots[published.load(std::memory_order_acquire)];
+            auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
+            const bool stereoView=stereo();
+            auto* albedo=c?albedoView(stereoView):nullptr;
             if(!albedo){++unresolved;return;}
             ID3D11RenderTargetView* bound[1]{};
-            context->OMGetRenderTargets(1,bound,nullptr);
-            if(bound[0]==albedo)++albedoBound;else ++otherBound;
+            c->OMGetRenderTargets(1,bound,nullptr);
+            const bool gbuffer=bound[0]==albedo;
             if(bound[0])bound[0]->Release();
+            if(!gbuffer){++unresolved;return;}
+            if(!frame.count)return;
+            ID3D11Device* device{};c->GetDevice(&device);
+            if(!device){++unresolved;return;}
+            if(!gpu.tried&&!create(device))spdlog::error("Surface paint: creating its shaders and states failed; bodies are not painted");
+            auto* depth=readOnlyDepth(stereoView);
+            ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
+            c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);
+            const bool cameraBound=camera[0]&&stereoFlag[0];
+            release(camera[0]);release(stereoFlag[0]);
+            if(gpu.ready&&depth&&cameraBound) {
+                ++painting;
+                SavedState saved(c);
+                c->OMSetRenderTargets(1,&albedo,depth);
+                c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
+                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
+                c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
+                ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
+                c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
+                const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
+                const UINT instances=renderer[1]&&renderer[2]?2u:1u;
+                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances);
+            }else ++unresolved;
+            device->Release();
         }
         void report() {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            spdlog::info("SURFACE_PAINT G-buffer end: calls={} albedoBound={} otherBound={} unresolved={} faults={} thread={}",
-                calls,albedoBound,otherBound,unresolved,faults,GetCurrentThreadId());
-            calls=albedoBound=otherBound=unresolved=0;
+            if(!painting&&!unresolved&&!faults)return;
+            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} shapesStale={} unresolved={} faults={}",calls,painting,shapesDrawn,shapesStale,unresolved,faults);
+            calls=painting=shapesDrawn=shapesStale=unresolved=0;
         }
         bool guardedPaint() {
             __try {paint();return true;}
@@ -86,6 +335,15 @@ namespace scissors::surface_paint {
             gbufferEnd(job);
             if(!guardedPaint())++faults;
             report();
+        }
+        bool compile(const char* source,std::size_t length,const char* name,const char* target,ID3DBlob*& code) {
+            ID3DBlob* errors{};
+            const HRESULT result=D3DCompile(source,length,name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(result)) {
+                spdlog::error("Surface paint: {} did not compile: {}",name,errors?static_cast<const char*>(errors->GetBufferPointer()):"no message");
+                release(errors);return false;
+            }
+            release(errors);return true;
         }
     }
 
@@ -100,9 +358,14 @@ namespace scissors::surface_paint {
                 bytesAt(kContextWrite,std::array<std::uint8_t,3>{0x48,0x89,0x05}.data(),3)&&rel32(base+kContextWrite,3,7)==base+kContext&&
                 // LEA RAX,[rip+disp] to the Renderer.
                 bytesAt(kRendererLea,std::array<std::uint8_t,3>{0x48,0x8D,0x05}.data(),3)&&rel32(base+kRendererLea,3,7)==base+kRenderer&&
+                // MOV RAX,[rip+disp] from the RendererData global.
+                bytesAt(kRendererDataRead,std::array<std::uint8_t,3>{0x48,0x8B,0x05}.data(),3)&&rel32(base+kRendererDataRead,3,7)==base+kRendererData&&
                 bytesAt(kColourMapRead,kColourMapBytes.data(),kColourMapBytes.size())&&
+                bytesAt(kDepthMapRead,kDepthMapBytes.data(),kDepthMapBytes.size())&&
                 hook_sites::callable(base+kSelector,kSelectorBytes);
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
+            if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
+                !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode))return false;
             gbufferEnd=reinterpret_cast<DoCall>(callee);
             selector=reinterpret_cast<Selector>(base+kSelector);
             const auto hook=reinterpret_cast<std::uintptr_t>(&gbufferEndHook);
@@ -110,5 +373,60 @@ namespace scissors::surface_paint {
             spdlog::info("Surface paint: G-buffer end hook installed");
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
+    }
+
+    void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try {
+            auto* root=actor.Get3D();
+            if(!root)return;
+            std::array<decals::BindPoint,8> found{};
+            std::size_t count{};
+            {
+                const decals::SkinSession posedOnce;
+                count=decals::bindPoints(root,point,radius,found.data(),found.size());
+            }
+            const auto form=actor.GetFormID();
+            for(std::size_t i=0;i<count;++i) {
+                const auto& hit=found[i];
+                Painted* slot=nullptr;
+                for(auto& p:painted)if(p.shape.get()==hit.shape){slot=&p;break;}
+                if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
+                if(!slot) {
+                    // The shape painted longest ago gives way.
+                    slot=&painted[0];
+                    for(auto& p:painted)if(p.touched<slot->touched)slot=&p;
+                    *slot=Painted{};
+                }
+                if(!slot->shape){slot->shape.reset(hit.shape);slot->actor=form;}
+                slot->touched=++paintClock;
+                // Within its radius the stain thins with the distance from the skin.
+                const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
+                Stain s{hit.bind.x,hit.bind.y,hit.bind.z,radius,std::clamp(strength*reached,0.0f,1.0f),static_cast<float>(++seedCounter%97),0,0};
+                slot->stains[slot->count<kMaxStains?slot->count++:slot->next%kMaxStains]=s;
+                ++slot->next;
+            }
+        }catch(...){spdlog::error("Surface paint: soaking a wound failed");}
+    }
+
+    void publish() noexcept {
+        try {
+            // A shape left the scene (his 3D was rebuilt or unloaded): its paint goes.
+            for(auto& p:painted)if(p.shape&&!p.shape->parent)p=Painted{};
+            const auto writing=published.load(std::memory_order_relaxed)^1u;
+            auto& next=snapshots[writing];
+            next.count=0;
+            for(const auto& p:painted) {
+                if(!p.shape||!p.count)continue;
+                auto& d=next.shapes[next.count++];
+                d.shape=p.shape.get();d.count=static_cast<std::uint32_t>(p.count);d.stains=p.stains;
+            }
+            published.store(writing,std::memory_order_release);
+        }catch(...){}
+    }
+
+    void clearSession() noexcept {
+        for(auto& p:painted)p=Painted{};
+        snapshots[0].count=snapshots[1].count=0;
     }
 }

@@ -271,10 +271,35 @@ namespace scissors::decals {
         // pose cannot change inside one synchronous call chain, so the answers
         // are the ones a fresh pose would give. `usable` false: a mesh that
         // cannot be read without the GPU, remembered so it is not asked again.
+        // bind: each vertex's stored position (the skin's bind space, which the
+        // skinning shader reads), decoded from the CPU copy (block 5).
         struct SkinnedMesh {
             void* mesh{};void* rendererData{};std::uint16_t vertices{};bool usable{};std::uint32_t triangles{};
-            std::vector<RE::NiPoint3> world;std::vector<std::uint16_t> indices;
+            std::vector<RE::NiPoint3> world,bind;std::vector<std::uint16_t> indices;
         };
+        constexpr std::uint64_t kFullPrecision=1ull<<54;
+        float halfToFloat(std::uint16_t h) {
+            const std::uint32_t sign=(h&0x8000u)<<16,exponent=(h>>10)&0x1Fu,mantissa=h&0x3FFu;
+            std::uint32_t bits{};
+            if(exponent==0)bits=mantissa?0:sign; // subnormal halves are far below a vertex's precision
+            else if(exponent==31)bits=sign|0x7F800000u|(mantissa<<13);
+            else bits=sign|((exponent+112)<<23)|(mantissa<<13);
+            if(exponent==0&&mantissa){const float value=static_cast<float>(mantissa)*5.9604645e-8f;return sign?-value:value;}
+            float out{};std::memcpy(&out,&bits,4);return out;
+        }
+        // Stored positions at vertex offset 0: half4 (xyz, bitangent.x) or float4 at full precision.
+        bool decodeBind(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind) {
+            const std::size_t stride=static_cast<std::size_t>(desc&0xF)*4;
+            if(!vertices||!(desc&kHasPosition)||stride<8)return false;
+            bind.resize(count);
+            for(std::size_t i=0;i<count;++i) {
+                const std::byte* v=vertices+i*stride;
+                if(desc&kFullPrecision) {float p[3];std::memcpy(p,v,12);bind[i]={p[0],p[1],p[2]};}
+                else {std::uint16_t h[3];std::memcpy(h,v,6);bind[i]={halfToFloat(h[0]),halfToFloat(h[1]),halfToFloat(h[2])};}
+                if(!std::isfinite(bind[i].x)||!std::isfinite(bind[i].y)||!std::isfinite(bind[i].z))return false;
+            }
+            return true;
+        }
         struct SkinCache {std::uint32_t sessions{};std::size_t used{};std::vector<SkinnedMesh> entries;};
         SkinCache& skinCache() {thread_local SkinCache cache;return cache;}
         // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
@@ -318,6 +343,7 @@ namespace scissors::decals {
                 for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
                 entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
                 entry.triangles=triangles;entry.usable=true;
+                if(!decodeBind(reinterpret_cast<const std::byte*>(blocks[5]),engine.vertexDesc(mesh),vertices,entry.bind))entry.bind.clear();
             }
             if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
             engine.releaseReadBack(engine.renderer,blocks);
@@ -891,6 +917,66 @@ namespace scissors::decals {
         try {crossTree(skin,start,along,length,reach,crossing,0);}catch(...) {crossing={};}
         if(crossing.found)crossing.nearby=false;
         return crossing.found||crossing.nearby;
+    }
+    namespace {
+        // Closest point of triangle abc to p (Ericson, Real-Time Collision
+        // Detection 5.1.5) as barycentric weights.
+        RE::NiPoint3 closestWeights(const RE::NiPoint3& p,const RE::NiPoint3& a,const RE::NiPoint3& b,const RE::NiPoint3& c) {
+            const auto ab=difference(b,a),ac=difference(c,a),ap=difference(p,a);
+            const float d1=dot(ab,ap),d2=dot(ac,ap);
+            if(d1<=0.0f&&d2<=0.0f)return {1,0,0};
+            const auto bp=difference(p,b);const float d3=dot(ab,bp),d4=dot(ac,bp);
+            if(d3>=0.0f&&d4<=d3)return {0,1,0};
+            const float vc=d1*d4-d3*d2;
+            if(vc<=0.0f&&d1>=0.0f&&d3<=0.0f){const float v=d1/(d1-d3);return {1-v,v,0};}
+            const auto cp=difference(p,c);const float d5=dot(ab,cp),d6=dot(ac,cp);
+            if(d6>=0.0f&&d5<=d6)return {0,0,1};
+            const float vb=d5*d2-d1*d6;
+            if(vb<=0.0f&&d2>=0.0f&&d6<=0.0f){const float w=d2/(d2-d6);return {1-w,0,w};}
+            const float va=d3*d6-d5*d4;
+            if(va<=0.0f&&(d4-d3)>=0.0f&&(d5-d6)>=0.0f){const float w=(d4-d3)/((d4-d3)+(d5-d6));return {0,1-w,w};}
+            const float denominator=1.0f/(va+vb+vc);const float v=vb*denominator,w=vc*denominator;
+            return {1-v-w,v,w};
+        }
+        struct BindOut {BindPoint* points{};std::size_t capacity{},count{};};
+        void bindTree(void* object,const RE::NiPoint3& point,float reach,BindOut& out,int depth) {
+            if(!object||depth>16||out.count==out.capacity||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
+            if(at<std::uint64_t>(object,0x108)&1)return; // app culled
+            if(void* node=vcall<void*>(object,0x20)) {
+                auto** children=at<void**>(node,0x168);
+                const auto count=at<std::uint16_t>(node,0x172);
+                for(std::uint16_t i=0;children&&i<count;++i)bindTree(children[i],point,reach,out,depth+1);
+                return;
+            }
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha))return;
+            const auto desc=engine.vertexDesc(object);
+            if(desc&kEyeData||!(desc&kHasPosition))return;
+            const auto& bound=at<std::array<float,4>>(object,kWorldBound);
+            const RE::NiPoint3 offset{bound[0]-point.x,bound[1]-point.y,bound[2]-point.z};
+            if(!std::isfinite(bound[3])||dot(offset,offset)>(bound[3]+reach)*(bound[3]+reach))return;
+            const auto* mesh=skinnedMesh(object);
+            if(!mesh||mesh->bind.size()!=mesh->world.size())return;
+            float best=reach*reach;std::size_t bestTriangle=SIZE_MAX;RE::NiPoint3 weights{};
+            for(std::size_t t=0;t<mesh->triangles;++t) {
+                const auto i0=mesh->indices[t*3],i1=mesh->indices[t*3+1],i2=mesh->indices[t*3+2];
+                if(i0>=mesh->world.size()||i1>=mesh->world.size()||i2>=mesh->world.size())continue;
+                const auto &a=mesh->world[i0],&b=mesh->world[i1],&c=mesh->world[i2];
+                const auto w=closestWeights(point,a,b,c);
+                const RE::NiPoint3 q{a.x*w.x+b.x*w.y+c.x*w.z,a.y*w.x+b.y*w.y+c.y*w.z,a.z*w.x+b.z*w.y+c.z*w.z};
+                const auto d=difference(q,point);const float distance=dot(d,d);
+                if(distance<best){best=distance;bestTriangle=t;weights=w;}
+            }
+            if(bestTriangle==SIZE_MAX)return;
+            const auto &a=mesh->bind[mesh->indices[bestTriangle*3]],&b=mesh->bind[mesh->indices[bestTriangle*3+1]],&c=mesh->bind[mesh->indices[bestTriangle*3+2]];
+            out.points[out.count++]={static_cast<RE::NiAVObject*>(object),
+                {a.x*weights.x+b.x*weights.y+c.x*weights.z,a.y*weights.x+b.y*weights.y+c.y*weights.z,a.z*weights.x+b.z*weights.y+c.z*weights.z},std::sqrt(best)};
+        }
+    }
+    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept {
+        if(!faces||!skin||!out||!capacity||!(reach>0.0f))return 0;
+        BindOut result{out,capacity,0};
+        try {bindTree(skin,point,reach,result,0);}catch(...) {return 0;}
+        return result.count;
     }
     bool isDecalNode(const RE::NiAVObject* object) noexcept {
         const auto vtable=decalNodeVtable();

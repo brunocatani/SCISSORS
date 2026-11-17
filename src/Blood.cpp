@@ -4,6 +4,7 @@
 #include "BloodPools.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
+#include "SurfacePaint.h"
 #include "WoundBones.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -987,6 +988,8 @@ namespace scissors::blood {
             0.35f,0.2f,0.2f,0.35f,0.2f,0.2f,    // arms: upper arm, forearm, hand
             0.45f,0.2f,0.2f,0.45f,0.2f,0.2f};   // legs: thigh, calf, foot
         std::uint64_t sitesStarted{},jetsStarted{},sitesLost{};
+        // Soaked skin around a wound (surface_paint), game units.
+        constexpr float kSoakRadius=3.0f,kSoakPerSize=2.5f,kStumpSoakRadius=8.0f;
         double lastSiteStep{};
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now) {
             auto* actor=woundable(hit.target);
@@ -1000,9 +1003,12 @@ namespace scissors::blood {
             std::size_t jets=0;
             for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
             const bool jet=!actor->IsDead(false)&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
+            const float size=std::clamp(hit.damage/25.0f,0.6f,2.0f);
             sites[siteCount++]={hit.target,bone,wound_bones::toLocal(frame,point),wound_bones::directionToLocal(frame,normal),now,
-                std::clamp(hit.damage/25.0f,0.6f,2.0f),spatter.next(),0.0f,0.0f,jet,false};
+                size,spatter.next(),0.0f,0.0f,jet,false};
             ++sitesStarted;if(jet)++jetsStarted;
+            // The skin around an open wound soaks with its blood.
+            surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
         }
         // Severed limbs, queued from the strike's thread for the game thread.
         std::mutex stumpLock;
@@ -1031,6 +1037,7 @@ namespace scissors::blood {
             if(siteCount==sites.size()){++sitesLost;return;}
             sites[siteCount++]={target,bone,Vec{0.0f,0.0f,0.0f},Vec{1.0f,0.0f,0.0f},now,2.0f,spatter.next(),0.0f,0.0f,true,true};
             ++sitesStarted;++jetsStarted;++stumpsStarted;
+            surface_paint::soak(*actor,bones[bone]->world.translate,kStumpSoakRadius,1.0f);
         }
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
@@ -1155,6 +1162,7 @@ namespace scissors::blood {
         {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
         dropCount=0;stainCount=0;siteCount=0;
         for(auto& s:scenes)s.id=0;
+        surface_paint::clearSession();
         {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
@@ -1222,7 +1230,8 @@ namespace scissors::blood {
                 for(std::size_t i=0;i<cuts;++i)startStump(cut[i].first,cut[i].second,now);
                 bleedSites(now);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;}
+            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();}
+            surface_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);

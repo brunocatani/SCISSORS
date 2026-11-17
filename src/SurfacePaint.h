@@ -1,4 +1,7 @@
 #pragma once
+#include <RE/NetImmerse/NiPoint.h>
+
+namespace RE { class Actor; }
 
 // Surface paint: blood, wounds and other marks SCISSORS writes into the
 // scene's surfaces before lighting, so they are lit like the surface itself.
@@ -10,11 +13,25 @@
 // the engine's job first, then paints. Evidence:
 // DOCS_STORAGE/SCISSORS/17-11-2026/FO4VR_Render_Hook_Research.md.
 //
-// Thread model: the hook runs on the engine's render submission thread with
-// the renderer lock held, once per world frame. It reads only what the game
-// thread publishes for it and never touches game objects.
+// Bodies: each painted skinned shape is drawn again with SCISSORS' shaders,
+// skinned from the shape's own bone palette exactly as the engine's skinned
+// vertex shader does it (both eyes in one instanced draw), and its stains are
+// evaluated per pixel in the shape's bind space, so they stay on the skin
+// however he moves. Only the albedo is written for now.
+//
+// Thread model: soak, publish and clearSession run on the game thread. The
+// hook runs on the engine's render submission thread with the renderer lock
+// held, once per world frame, while the game thread waits for the queue; it
+// reads only the snapshot publish made for that frame.
 namespace scissors::surface_paint {
     // Load time. Verifies every engine site the pass reads or replaces and
     // installs the hook; false leaves surface paint off.
     bool install() noexcept;
+    // Game thread. Blood soaks into the skin around point (world), radius in
+    // game units, strength 0..1, on every body shape of the actor it reaches.
+    void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    // Game thread, every frame: what the next world render paints.
+    void publish() noexcept;
+    // Game thread, first frame after a save load or new game.
+    void clearSession() noexcept;
 }

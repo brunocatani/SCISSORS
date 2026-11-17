@@ -69,6 +69,13 @@ namespace scissors::decals {
         float boundMiss{-1.0f};
     };
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept;
+    // Every opaque, statically skinned shape of the subtree whose posed skin
+    // passes within `reach` of `point`: the shape and the point carried into
+    // its bind space (the stored vertex frame the skinning shader reads) through
+    // the nearest posed triangle. Face parts (dynamic positions) are skipped.
+    // Same threads as crossSkin; returns how many were written.
+    struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};};
+    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept;
     // While one is alive on a thread, crossSkin and place on that thread pose
     // each skinned mesh once and reuse it. Open one around a single hit's or
     // placement's synchronous work only, never across frames: the actor's
