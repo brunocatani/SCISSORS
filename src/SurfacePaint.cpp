@@ -168,11 +168,12 @@ float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, fl
 float3 wallAt(float h, float depth, float3 p) {
     float grain = noise(p * 4.0);
     // Linear colours: the albedo target stores sRGB and converts on write.
-    float3 skin = float3(0.34, 0.11, 0.073), fat = float3(0.71, 0.48, 0.18), muscle = float3(0.21, 0.007, 0.006), dark = float3(0.010, 0.001, 0.001);
-    float3 c = lerp(skin, fat, smoothstep(0.08, 0.2, h + grain * 0.06));
-    c = lerp(c, muscle, smoothstep(0.35, 0.55, h + grain * 0.1));
+    float3 skin = float3(0.34, 0.11, 0.073), fat = float3(0.40, 0.22, 0.09), muscle = float3(0.21, 0.007, 0.006), dark = float3(0.010, 0.001, 0.001);
+    float3 c = lerp(skin, fat, smoothstep(0.05, 0.12, h + grain * 0.04));
+    c = lerp(c, muscle, smoothstep(0.18, 0.3, h + grain * 0.06));
     c = lerp(c, dark, smoothstep(1.1, 1.68, h));
-    return c * (1.0 - 0.7 * saturate(h / depth));
+    // The wall lies in the cavity's shadow, which the skin's normal does not know.
+    return c * 0.6 * (1.0 - 0.7 * saturate(h / depth));
 }
 Out main(In i) {
     float3 v = normalize(i.view);

@@ -1000,7 +1000,7 @@ namespace scissors::blood {
         // The hole a wound opens (surface_paint::hole): a round bullet hole along
         // the shot, a wider one where it leaves, a slit across a stab's blade.
         enum class Opening {Entry,Exit,Stab,None};
-        constexpr float kBulletHole=0.32f,kBulletHolePerSize=0.1f,kExitHoleGrowth=1.8f,kBulletDepth=2.5f,kExitDepth=2.0f;
+        constexpr float kBulletHole=0.25f,kBulletHolePerSize=0.08f,kExitHoleGrowth=1.8f,kBulletDepth=2.5f,kExitDepth=2.0f;
         constexpr float kStabHalfLength=0.8f,kStabHalfWidth=0.15f,kStabDepth=2.0f;
         void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size) {
             if(opening==Opening::None)return;
