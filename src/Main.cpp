@@ -22,6 +22,7 @@
 #include "ActorMovement.h"
 #include "Profile.h"
 #include "SurfacePaint.h"
+#include "WorldPaint.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -328,7 +329,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         // Optional: a failed preflight leaves held NPCs unaffected.
         (void)scissors::held_actors::install();
         // Optional: a failed preflight leaves surface paint off.
-        (void)scissors::surface_paint::install();
+        if(scissors::surface_paint::install())(void)scissors::world_paint::install();
         scissors::runtime().initialize();
         if(!messages||!messages->RegisterListener(&scissors::message))return false;
         spdlog::info("Loaded; NPC features require ROCK NativeInteraction 2.0");return true;

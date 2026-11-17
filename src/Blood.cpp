@@ -6,6 +6,7 @@
 #include "NativeMeleeBridge.h"
 #include "BodyRuns.h"
 #include "SurfacePaint.h"
+#include "WorldPaint.h"
 #include "WoundBones.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -76,7 +77,7 @@ namespace scissors::blood {
         // read-only afterwards. Hits use the art only once artBound is set.
         std::array<std::array<RE::BGSTextureSet*,16>,art::kFamilies.size()> singles{};
         std::atomic<bool> artBound{};
-        struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};float canvasWidth{1.0f},canvasHeight{1.0f};};
+        struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};float canvasWidth{1.0f},canvasHeight{1.0f};std::uint16_t variant{};};
         const art::FamilyInfo& info(Family family){return art::kFamilies[static_cast<std::size_t>(family)];}
         const char* name(Family family){return art::kFamilyNames[static_cast<std::size_t>(family)];}
         float lerp(const float (&range)[2],float t){return range[0]+(range[1]-range[0])*std::clamp(t,0.0f,1.0f);}
@@ -411,7 +412,7 @@ namespace scissors::blood {
             const auto& i=info(family);
             const auto variant=std::min<std::size_t>(i.variants-1u,static_cast<std::size_t>(random.next()*static_cast<float>(i.variants)));
             const auto& ratio=art::kVariants[i.firstVariant+variant];
-            return {singles[static_cast<std::size_t>(family)][variant],0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight};
+            return {singles[static_cast<std::size_t>(family)][variant],0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight,static_cast<std::uint16_t>(i.firstVariant+variant)};
         }
         // Side of a square skinned decal whose canvas holds a single-texture mark
         // at fraction t of its family's visible size range. Upright marks
@@ -889,17 +890,16 @@ namespace scissors::blood {
         // width/length = sin(a), its long axis and tail along the drop's travel.
         // Near-perpendicular drops leave round stains, oblique ones tailed
         // drops, grazing ones streaks.
+        // The stain is painted by the world pass (world_paint), as TTWVR paints
+        // its world blood map, in the family's art chosen as before.
         void placeStains(double now) {
-            const bool bound=artBound.load(std::memory_order_acquire);
             std::uint32_t budget=6;
             for(std::size_t i=0;i<stainCount&&budget>0;) {
                 const Stain s=stains[i];
                 if(s.due>now){++i;continue;}
                 stains[i]=stains[--stainCount];--budget;
-                auto* form=RE::TESForm::GetFormByID(s.victim);auto* actor=form?form->As<RE::Actor>():nullptr;
-                auto* cell=actor?actor->GetParentCell():nullptr;
                 Vec normal{},incoming{};
-                if(!bound||!cell||!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
+                if(!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
                 const float sine=std::clamp(std::abs(dot(incoming,normal)),0.05f,1.0f);
                 Family family{};float width{},length{};
                 if(s.cluster) {
@@ -912,12 +912,8 @@ namespace scissors::blood {
                     length=family==Family::RoundDrop?width:std::clamp(width/sine,drop.visibleHeight[0],drop.visibleHeight[1]);
                 }
                 const auto choice=single(family,spatter);
-                decals::Placement p{};
-                p.position=s.point;p.into=mul(normal,-1.0f);p.along=incoming;
-                p.width=width*choice.canvasWidth;p.length=length*choice.canvasHeight;p.depth=48.0f; // as the vanilla spray: covers the surface's relief
-                p.textures=choice.set;p.subTexture=choice.subTexture;
-                p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;p.cell=cell;
-                if(decals::place(p))++placed;else ++refusedStains;
+                world_paint::stain(s.point,normal,incoming,width*choice.canvasWidth,length*choice.canvasHeight,choice.variant);
+                ++placed;
             }
         }
         // A swing this short on the skin is laid as it struck.
@@ -1193,6 +1189,7 @@ namespace scissors::blood {
         for(auto& s:scenes)s.id=0;
         surface_paint::clearSession();
         body_runs::clear();
+        world_paint::clearSession();
         {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
@@ -1266,8 +1263,9 @@ namespace scissors::blood {
                 const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
                 for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();}
+            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();}
             surface_paint::publish();
+            world_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);

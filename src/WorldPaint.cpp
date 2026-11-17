@@ -1,0 +1,445 @@
+#include "WorldPaint.h"
+#include <RE/Bethesda/PlayerCharacter.h>
+#include <RE/Bethesda/TESForms.h>
+#include <Windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <tuple>
+#include <vector>
+#include <spdlog/spdlog.h>
+
+namespace scissors::world_paint {
+    namespace {
+        // ---- Tuning (TTWVR doc 04 where it gives numbers) ----
+        constexpr float kCube=35.5549f;              // TTWVR's world cube, 0.508 m
+        constexpr std::size_t kMaxStains=8192;       // the oldest gives way past this
+        constexpr std::size_t kTableSize=8192;       // hash slots (power of two)
+        constexpr std::size_t kMaxListed=32768;      // stain references across all cubes
+        constexpr std::uint32_t kProbes=16;
+        constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
+        constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
+
+        // ---- Shaders ----
+        // One quad per eye over that eye's half of the double-wide target (the
+        // whole target when mono). The vertex shader inverts the eye's
+        // view-projection (the camera rows the engine's own shaders use, b12)
+        // and hands it to the pixel shader with the eye's origin relative to
+        // the stains' anchor.
+        constexpr char kCommon[]=R"(
+cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; };
+struct VOut {
+    float4 position : SV_POSITION;
+    nointerpolation float4 i0 : TEXCOORD0; nointerpolation float4 i1 : TEXCOORD1;
+    nointerpolation float4 i2 : TEXCOORD2; nointerpolation float4 i3 : TEXCOORD3;
+    nointerpolation float4 origin : TEXCOORD4;
+};
+)";
+        constexpr char kVertexShader[]=R"(
+cbuffer Camera : register(b12) { float4 camera[77]; };
+float4x4 inverse4(float4x4 m) {
+    float a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], a03 = m[0][3];
+    float a10 = m[1][0], a11 = m[1][1], a12 = m[1][2], a13 = m[1][3];
+    float a20 = m[2][0], a21 = m[2][1], a22 = m[2][2], a23 = m[2][3];
+    float a30 = m[3][0], a31 = m[3][1], a32 = m[3][2], a33 = m[3][3];
+    float b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10;
+    float b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
+    float b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;
+    float b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    float det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    return float4x4(
+        a11 * b11 - a12 * b10 + a13 * b09, a02 * b10 - a01 * b11 - a03 * b09, a31 * b05 - a32 * b04 + a33 * b03, a22 * b04 - a21 * b05 - a23 * b03,
+        a12 * b08 - a10 * b11 - a13 * b07, a00 * b11 - a02 * b08 + a03 * b07, a32 * b02 - a30 * b05 - a33 * b01, a20 * b05 - a22 * b02 + a23 * b01,
+        a10 * b10 - a11 * b08 + a13 * b06, a01 * b08 - a00 * b10 - a03 * b06, a30 * b04 - a31 * b02 + a33 * b00, a21 * b02 - a20 * b04 - a23 * b00,
+        a11 * b07 - a10 * b09 - a12 * b06, a00 * b09 - a01 * b07 + a02 * b06, a31 * b01 - a30 * b03 - a32 * b00, a20 * b03 - a21 * b01 + a22 * b00) / det;
+}
+VOut main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    static const float2 corner[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
+    VOut o;
+    uint eye = instance;
+    bool stereo = target.z > 0.0;
+    float x0 = stereo ? (eye == 0 ? -1.0 : 0.0) : -1.0, x1 = stereo ? (eye == 0 ? 0.0 : 1.0) : 1.0;
+    o.position = float4(lerp(x0, x1, corner[vertex].x), lerp(-1.0, 1.0, corner[vertex].y), 0.0, 1.0);
+    uint m = 12 + 4 * eye;
+    float4x4 inv = inverse4(float4x4(camera[m], camera[m + 1], camera[m + 2], camera[m + 3]));
+    o.i0 = inv[0]; o.i1 = inv[1]; o.i2 = inv[2]; o.i3 = inv[3];
+    o.origin = float4(camera[59 + eye].xyz - anchor.xyz, eye);
+    return o;
+}
+)";
+        // Per pixel: the doc 04 flow. Stain art is a BC3 array: colour in rgb
+        // (sRGB values), coverage in alpha, cut at the decals' own alpha
+        // threshold (43947 / 65535) with an edge as wide as the pixel's
+        // footprint on the art.
+        constexpr char kPixelShader[]=R"(
+struct Stain { float4 centre; float4 normal; float4 along; float4 look; };
+Texture2D<float> depth : register(t0);
+StructuredBuffer<Stain> stains : register(t1);
+StructuredBuffer<uint4> cells : register(t2);
+StructuredBuffer<uint> listed : register(t3);
+Texture2DArray art : register(t4);
+SamplerState artSampler : register(s0);
+struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
+float3 positionAt(int2 px, VOut v) {
+    float d = depth.Load(int3(px, 0));
+    float xt = (px.x + 0.5) / target.x * 2.0 - 1.0;
+    float s = target.z, shift = v.origin.w < 0.5 ? 0.5 : -0.5;
+    float x = s > 0.0 ? (xt + shift * s) * 2.0 / (2.0 - s) : xt;
+    float y = 1.0 - (px.y + 0.5) / target.y * 2.0;
+    float4 h = mul(float4x4(v.i0, v.i1, v.i2, v.i3), float4(x, y, d, 1.0));
+    return h.xyz / h.w + v.origin.xyz;
+}
+uint hashOf(int3 c) { return (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u); }
+float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
+Out main(VOut v) {
+    int2 px = int2(v.position.xy);
+    float3 p = positionAt(px, v);
+    float3 pdx = ddx(p), pdy = ddy(p);
+    int3 cube = int3(floor((p + anchor.xyz) / anchor.w));
+    uint slot = hashOf(cube) & table.x;
+    uint4 entry = uint4(0, 0, 0, 0);
+    bool found = false;
+    [loop] for (uint k = 0; k < table.y; ++k) {
+        entry = cells[(slot + k) & table.x];
+        if (entry.w == 0) break;
+        if (all(asint(entry.xyz) == cube)) { found = true; break; }
+    }
+    if (!found) discard;
+    // The surface's facing from the smaller neighbour step on each axis.
+    float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
+    float3 u = positionAt(px - int2(0, 1), v), b = positionAt(px + int2(0, 1), v);
+    float3 sx = length(r - p) < length(p - l) ? r - p : p - l;
+    float3 sy = length(b - p) < length(p - u) ? b - p : p - u;
+    float3 n = normalize(cross(sx, sy));
+    uint offset = entry.w & 0xFFFFF, count = entry.w >> 20;
+    float keep = 1.0, wet = 0.0, fresh = 0.0;
+    float3 colour = float3(0, 0, 0);
+    [loop] for (uint i = 0; i < count; ++i) {
+        Stain s = stains[listed[offset + i]];
+        float3 d = p - s.centre.xyz;
+        float halfWidth = s.centre.w, halfLength = s.normal.w;
+        // The same surface: near the stain's plane and facing as it does.
+        if (abs(dot(d, s.normal.xyz)) > max(1.0, 0.35 * max(halfWidth, halfLength))) continue;
+        if (abs(dot(n, s.normal.xyz)) < 0.6) continue;
+        float3 across = cross(s.normal.xyz, s.along.xyz);
+        float2 uv = float2(dot(d, across) / halfWidth, dot(d, s.along.xyz) / halfLength);
+        if (any(abs(uv) > 1.0)) continue;
+        float2 st = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5);
+        float2 gx = float2(dot(pdx, across) / halfWidth, -dot(pdx, s.along.xyz) / halfLength) * 0.5;
+        float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
+        float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
+        float edge = clamp(max(length(gx), length(gy)) * 256.0 * 0.05, 0.04, 0.3);
+        float a = smoothstep(0.67 - edge, 0.67 + edge, texel.a) * s.look.y;
+        float w = wetness(s.look.x);
+        colour += keep * a * pow(saturate(texel.rgb), 2.2) * lerp(0.55, 1.0, w);
+        wet = max(wet, a * w);
+        keep *= 1.0 - a;
+        if (keep < 0.002) break;
+    }
+    float cover = 1.0 - keep;
+    if (cover <= 0.004) discard;
+    Out o;
+    o.albedo = float4(colour / cover, cover);
+    o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
+    o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
+    return o;
+}
+)";
+
+        // ---- Game-thread store ----
+        struct Record {float centre[4];float normal[4];float along[4];float look[4];}; // shader's Stain
+        static_assert(sizeof(Record)==64);
+        struct Kept {RE::NiPoint3 point,normal,along;float halfWidth{},halfLength{};std::uint16_t layer{};float made{};std::uint32_t space{};};
+        std::vector<Kept> kept;std::size_t keptNext{};
+        bool dirty{};std::uint32_t publishedSpace{};float lastBuild{-1.0f};
+        // New stains wait for the next rebuild, at most this often: a rebuild sorts every kept stain.
+        constexpr float kRebuildSeconds=0.1f;
+        const std::uint64_t clockStart=GetTickCount64();
+        float clockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
+        struct Snapshot {
+            std::vector<Record> records;std::vector<std::array<std::uint32_t,4>> cells;std::vector<std::uint32_t> listed;
+            float anchor[3]{};std::uint64_t version{};float clock{};
+        };
+        std::array<Snapshot,2> snapshots{};
+        std::atomic<std::uint32_t> published{0};
+        std::uint64_t versionClock{};
+        std::uint64_t laid{},dropped{},rebuilds{},overfull{};
+
+        std::uint32_t hashOf(std::int32_t x,std::int32_t y,std::int32_t z) {
+            return (static_cast<std::uint32_t>(x)*73856093u)^(static_cast<std::uint32_t>(y)*19349663u)^(static_cast<std::uint32_t>(z)*83492791u);
+        }
+        std::uint32_t spaceOfPlayer() {
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            auto* cell=player?player->GetParentCell():nullptr;
+            if(!cell)return 0;
+            if(cell->IsInterior())return cell->GetFormID();
+            return cell->worldSpace?cell->worldSpace->GetFormID():cell->GetFormID();
+        }
+        // The cubes and their lists for the stains of `space`, positions
+        // relative to the player (the anchor) for the shader's precision.
+        void build(Snapshot& out,std::uint32_t space) {
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            const RE::NiPoint3 anchor=player?player->GetPosition():RE::NiPoint3{};
+            out.records.clear();out.listed.clear();
+            out.cells.assign(kTableSize,{0,0,0,0});
+            out.anchor[0]=anchor.x;out.anchor[1]=anchor.y;out.anchor[2]=anchor.z;
+            // Which cubes each stain touches, as (cube hash key, record).
+            struct Touch {std::int32_t x,y,z;std::uint32_t record;};
+            std::vector<Touch> touches;touches.reserve(kept.size()*2);
+            for(const auto& k:kept) {
+                if(k.space!=space)continue;
+                const auto index=static_cast<std::uint32_t>(out.records.size());
+                Record r{};
+                r.centre[0]=k.point.x-anchor.x;r.centre[1]=k.point.y-anchor.y;r.centre[2]=k.point.z-anchor.z;r.centre[3]=k.halfWidth;
+                r.normal[0]=k.normal.x;r.normal[1]=k.normal.y;r.normal[2]=k.normal.z;r.normal[3]=k.halfLength;
+                r.along[0]=k.along.x;r.along[1]=k.along.y;r.along[2]=k.along.z;r.along[3]=static_cast<float>(k.layer);
+                r.look[0]=k.made;r.look[1]=1.0f;
+                out.records.push_back(r);
+                const float reach=std::max(k.halfWidth,k.halfLength)+1.0f;
+                const auto low=[&](float v){return static_cast<std::int32_t>(std::floor((v-reach)/kCube));};
+                const auto high=[&](float v){return static_cast<std::int32_t>(std::floor((v+reach)/kCube));};
+                for(auto x=low(k.point.x);x<=high(k.point.x);++x)
+                    for(auto y=low(k.point.y);y<=high(k.point.y);++y)
+                        for(auto z=low(k.point.z);z<=high(k.point.z);++z)touches.push_back({x,y,z,index});
+            }
+            std::sort(touches.begin(),touches.end(),[](const Touch& a,const Touch& b){return std::tie(a.x,a.y,a.z,a.record)<std::tie(b.x,b.y,b.z,b.record);});
+            for(std::size_t i=0;i<touches.size();) {
+                std::size_t j=i;
+                while(j<touches.size()&&touches[j].x==touches[i].x&&touches[j].y==touches[i].y&&touches[j].z==touches[i].z)++j;
+                const std::size_t count=std::min<std::size_t>(j-i,0xFFF);
+                if(out.listed.size()+count>kMaxListed){++overfull;break;}
+                const auto offset=static_cast<std::uint32_t>(out.listed.size());
+                // The newest stains first: a full cube keeps its most recent.
+                for(std::size_t t=j;t>j-count;--t)out.listed.push_back(touches[t-1].record);
+                std::uint32_t slot=hashOf(touches[i].x,touches[i].y,touches[i].z)&(kTableSize-1);
+                bool placed=false;
+                for(std::uint32_t probe=0;probe<kProbes;++probe) {
+                    auto& cell=out.cells[(slot+probe)&(kTableSize-1)];
+                    if(cell[3]==0) {
+                        cell={static_cast<std::uint32_t>(touches[i].x),static_cast<std::uint32_t>(touches[i].y),static_cast<std::uint32_t>(touches[i].z),
+                            offset|(static_cast<std::uint32_t>(count)<<20)};
+                        placed=true;break;
+                    }
+                }
+                if(!placed){++overfull;out.listed.resize(offset);}
+                i=j;
+            }
+            out.version=++versionClock;
+            ++rebuilds;
+        }
+
+        // ---- Render-thread state ----
+        std::vector<char> artFile;
+        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};
+        struct Resources {
+            bool tried{},ready{};std::uint64_t uploaded{};
+            ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11Buffer* constants{};
+            ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* listBuffer{};
+            ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* listView{};
+            ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
+            ID3D11BlendState* blend{};ID3D11DepthStencilState* noDepth{};ID3D11RasterizerState* raster{};
+            std::uint32_t stainCount{};
+        } gpu;
+        std::uint64_t frames{},drawn{},failures{},lastReport{};
+
+        template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
+        bool structured(ID3D11Device* device,UINT stride,UINT count,ID3D11Buffer*& buffer,ID3D11ShaderResourceView*& view) {
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=stride*count;desc.Usage=D3D11_USAGE_DYNAMIC;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=stride;
+            if(FAILED(device->CreateBuffer(&desc,nullptr,&buffer)))return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_UNKNOWN;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=count;
+            return SUCCEEDED(device->CreateShaderResourceView(buffer,&v,&view));
+        }
+        // The stain array from world_stains.dds: a DX10 header naming BC3 and
+        // the array size, then every layer's mips in order.
+        bool createArt(ID3D11Device* device) {
+            const auto* data=reinterpret_cast<const std::uint8_t*>(artFile.data());
+            if(artFile.size()<148||std::memcmp(data,"DDS ",4)!=0||std::memcmp(data+84,"DX10",4)!=0)return false;
+            std::uint32_t height{},width{},mips{},format{},layers{};
+            std::memcpy(&height,data+12,4);std::memcpy(&width,data+16,4);std::memcpy(&mips,data+28,4);
+            std::memcpy(&format,data+128,4);std::memcpy(&layers,data+140,4);
+            if(format!=DXGI_FORMAT_BC3_UNORM||!width||!height||!layers||!mips||mips>16)return false;
+            std::vector<D3D11_SUBRESOURCE_DATA> sub;sub.reserve(static_cast<std::size_t>(layers)*mips);
+            std::size_t offset=148;
+            for(std::uint32_t layer=0;layer<layers;++layer)for(std::uint32_t mip=0;mip<mips;++mip) {
+                const std::uint32_t w=std::max(1u,width>>mip),h=std::max(1u,height>>mip);
+                const std::size_t pitch=static_cast<std::size_t>(std::max(1u,(w+3)/4))*16,size=pitch*std::max(1u,(h+3)/4);
+                if(offset+size>artFile.size())return false;
+                sub.push_back({data+offset,static_cast<UINT>(pitch),0});
+                offset+=size;
+            }
+            D3D11_TEXTURE2D_DESC desc{};desc.Width=width;desc.Height=height;desc.MipLevels=mips;desc.ArraySize=layers;
+            desc.Format=DXGI_FORMAT_BC3_UNORM;desc.SampleDesc.Count=1;desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            if(FAILED(device->CreateTexture2D(&desc,sub.data(),&gpu.art)))return false;
+            if(FAILED(device->CreateShaderResourceView(gpu.art,nullptr,&gpu.artView)))return false;
+            artFile.clear();artFile.shrink_to_fit();
+            return true;
+        }
+        bool create(ID3D11Device* device) {
+            gpu.tried=true;
+            if(!vertexCode||!pixelCode)return false;
+            if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
+                FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps)))return false;
+            D3D11_BUFFER_DESC constants{};constants.ByteWidth=64;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            constants.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            if(FAILED(device->CreateBuffer(&constants,nullptr,&gpu.constants)))return false;
+            if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView)||
+                !structured(device,16,kTableSize,gpu.cellBuffer,gpu.cellView)||
+                !structured(device,4,kMaxListed,gpu.listBuffer,gpu.listView))return false;
+            if(!createArt(device)){spdlog::error("World paint: the stain art could not be made into a texture");return false;}
+            D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_ANISOTROPIC;sampler.MaxAnisotropy=8;
+            sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
+            if(FAILED(device->CreateSamplerState(&sampler,&gpu.sampler)))return false;
+            // Albedo: the blood's colour over the surface by its coverage;
+            // material and specular: MAX of the wet gloss and strength, as on bodies.
+            D3D11_BLEND_DESC blend{};blend.IndependentBlendEnable=TRUE;
+            auto& albedo=blend.RenderTarget[0];
+            albedo.BlendEnable=TRUE;albedo.SrcBlend=D3D11_BLEND_SRC_ALPHA;albedo.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;albedo.BlendOp=D3D11_BLEND_OP_ADD;
+            albedo.SrcBlendAlpha=D3D11_BLEND_ZERO;albedo.DestBlendAlpha=D3D11_BLEND_ONE;albedo.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+            albedo.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            for(int slot=1;slot<3;++slot) {
+                auto& wet=blend.RenderTarget[slot];
+                wet.BlendEnable=TRUE;wet.SrcBlend=D3D11_BLEND_ONE;wet.DestBlend=D3D11_BLEND_ONE;wet.BlendOp=D3D11_BLEND_OP_MAX;
+                wet.SrcBlendAlpha=D3D11_BLEND_ONE;wet.DestBlendAlpha=D3D11_BLEND_ONE;wet.BlendOpAlpha=D3D11_BLEND_OP_MAX;
+            }
+            blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
+            blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
+            if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
+            D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=FALSE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_ALWAYS;
+            if(FAILED(device->CreateDepthStencilState(&depth,&gpu.noDepth)))return false;
+            D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=FALSE;
+            if(FAILED(device->CreateRasterizerState(&raster,&gpu.raster)))return false;
+            gpu.ready=true;
+            return true;
+        }
+        template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+            if(bytes)std::memcpy(mapped.pData,data,bytes);
+            c->Unmap(buffer,0);return true;
+        }
+        void report() {
+            const auto now=GetTickCount64();
+            if(now-lastReport<5000)return;
+            lastReport=now;
+            if(!drawn&&!failures&&!laid)return;
+            spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} framesDrawn={} failures={}",
+                laid,dropped,rebuilds,overfull,gpu.stainCount,drawn,failures);
+            laid=dropped=rebuilds=overfull=drawn=failures=0;
+        }
+        bool compile(const char* body,const char* name,const char* target,ID3DBlob*& code) {
+            std::string text(kCommon);text+=body;
+            ID3DBlob* errors{};
+            const HRESULT result=D3DCompile(text.data(),text.size(),name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(result))spdlog::error("World paint: {} did not compile: {}",name,errors?static_cast<const char*>(errors->GetBufferPointer()):"no message");
+            release(errors);
+            return SUCCEEDED(result);
+        }
+    }
+
+    bool install() noexcept {
+        try {
+            std::ifstream file(kArtPath,std::ios::binary);
+            if(!file){spdlog::error("World paint: {} is missing; world blood stays off",kArtPath);return false;}
+            artFile.assign(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
+            if(!compile(kVertexShader,"SCISSORS world paint VS","vs_5_0",vertexCode)||!compile(kPixelShader,"SCISSORS world paint PS","ps_5_0",pixelCode))return false;
+            kept.reserve(kMaxStains);
+            spdlog::info("World paint: stain art read ({} bytes)",artFile.size());
+            return true;
+        }catch(...){spdlog::error("World paint: install failed");return false;}
+    }
+
+    void stain(const RE::NiPoint3& point,const RE::NiPoint3& normal,const RE::NiPoint3& travel,float width,float length,std::uint16_t layer) noexcept {
+        try {
+            if(!vertexCode||!(width>0.0f)||!(length>0.0f)){++dropped;return;}
+            const std::uint32_t space=spaceOfPlayer();
+            const float n=std::sqrt(normal.x*normal.x+normal.y*normal.y+normal.z*normal.z);
+            if(!space||n<1e-4f){++dropped;return;}
+            const RE::NiPoint3 up{normal.x/n,normal.y/n,normal.z/n};
+            // The art's top along the travel within the surface, else any direction in it.
+            RE::NiPoint3 along{travel.x,travel.y,travel.z};
+            const float into=along.x*up.x+along.y*up.y+along.z*up.z;
+            along={along.x-up.x*into,along.y-up.y*into,along.z-up.z*into};
+            float a=std::sqrt(along.x*along.x+along.y*along.y+along.z*along.z);
+            if(a<1e-3f) {
+                along=std::fabs(up.z)<0.9f?RE::NiPoint3{-up.y,up.x,0.0f}:RE::NiPoint3{0.0f,-up.z,up.y};
+                a=std::sqrt(along.x*along.x+along.y*along.y+along.z*along.z);
+            }
+            along={along.x/a,along.y/a,along.z/a};
+            Kept k{point,up,along,width*0.5f,length*0.5f,layer,clockNow(),space};
+            if(kept.size()<kMaxStains)kept.push_back(k);
+            else {kept[keptNext]=k;keptNext=(keptNext+1)%kMaxStains;}
+            dirty=true;++laid;
+        }catch(...){++dropped;}
+    }
+
+    void publish() noexcept {
+        try {
+            const std::uint32_t space=spaceOfPlayer();
+            const auto current=published.load(std::memory_order_relaxed);
+            const float now=clockNow();
+            if(space!=publishedSpace||(dirty&&now-lastBuild>=kRebuildSeconds)) {
+                auto& next=snapshots[current^1u];
+                build(next,space);
+                next.clock=now;
+                published.store(current^1u,std::memory_order_release);
+                dirty=false;publishedSpace=space;lastBuild=now;
+            }else snapshots[current].clock=now;
+        }catch(...){}
+    }
+
+    void clearSession() noexcept {
+        kept.clear();keptNext=0;dirty=true;
+    }
+
+    bool pending() noexcept {
+        const auto& s=snapshots[published.load(std::memory_order_acquire)];
+        return !s.records.empty();
+    }
+
+    void render(const Frame& frame) noexcept {
+        __try {
+            [&]() {
+                ++frames;
+                auto* c=frame.context;
+                const auto& s=snapshots[published.load(std::memory_order_acquire)];
+                if(s.records.empty()||!frame.depth||!frame.width||!frame.height)return;
+                if(!gpu.tried&&!create(frame.device))spdlog::error("World paint: creating its shaders and buffers failed; world blood is off");
+                if(!gpu.ready)return;
+                if(gpu.uploaded!=s.version) {
+                    const auto stains=std::min(s.records.size(),kMaxStains);
+                    if(!upload(c,gpu.stainBuffer,s.records.data(),stains*sizeof(Record))||
+                        !upload(c,gpu.cellBuffer,s.cells.data(),s.cells.size()*16)||
+                        !upload(c,gpu.listBuffer,s.listed.data(),std::min(s.listed.size(),kMaxListed)*4)){++failures;return;}
+                    gpu.uploaded=s.version;gpu.stainCount=static_cast<std::uint32_t>(stains);
+                }
+                const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];} constants{
+                    {s.anchor[0],s.anchor[1],s.anchor[2],kCube},
+                    {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
+                    {s.clock,kWetSeconds,kDrySeconds,0.0f},
+                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,0,0}};
+                if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
+                D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
+                c->RSSetViewports(1,&viewport);
+                c->OMSetRenderTargets(3,frame.targets,nullptr);
+                c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.noDepth,0);c->RSSetState(gpu.raster);
+                c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
+                c->VSSetConstantBuffers(11,1,&gpu.constants);c->PSSetConstantBuffers(11,1,&gpu.constants);
+                ID3D11ShaderResourceView* views[5]{frame.depth,gpu.stainView,gpu.cellView,gpu.listView,gpu.artView};
+                c->PSSetShaderResources(0,5,views);c->PSSetSamplers(0,1,&gpu.sampler);
+                c->DrawInstanced(6,frame.stereo?2u:1u,0,0);
+                ID3D11ShaderResourceView* none[5]{};
+                c->PSSetShaderResources(0,5,none);
+                ++drawn;
+            }();
+        }__except(EXCEPTION_EXECUTE_HANDLER){++failures;}
+        report();
+    }
+}

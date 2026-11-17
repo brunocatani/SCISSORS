@@ -1,5 +1,6 @@
 #include "SurfacePaint.h"
 #include "Decals.h"
+#include "WorldPaint.h"
 #include "HookSites.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/NetImmerse/NiAVObject.h>
@@ -32,7 +33,7 @@ namespace scissors::surface_paint {
         // RendererData ([60F3CE8], read at 1D9B1EC): depth records at +0x2588,
         // stride 0x98, read-only-depth DSVs at +0x28 (raw 1D9B190).
         constexpr std::uintptr_t kRendererData=0x60F3CE8,kRendererDataRead=0x1D9B1EC;
-        constexpr std::uintptr_t kDepthArray=0x2588,kDepthStride=0x98,kReadOnlyDepth=0x28;
+        constexpr std::uintptr_t kDepthArray=0x2588,kDepthStride=0x98,kReadOnlyDepth=0x28,kDepthView=0x88;
         constexpr std::uint32_t kDepthTargets=18;
         // RenderTargetManager maps, logical to physical (read at 1DB9E14 and 1DB9E64).
         constexpr std::uintptr_t kTargetManager=0x38AC010,kColourMap=0x13BC,kDepthMap=0x15FC;
@@ -298,11 +299,20 @@ Out main(In i) {
             if(physical>=kColourTargets)return nullptr;
             return at<ID3D11RenderTargetView*>(reinterpret_cast<void*>(base+kRenderer),kColourRtv+physical*kColourStride);
         }
-        ID3D11DepthStencilView* readOnlyDepth(bool stereoView) {
+        void* depthRecord(bool stereoView) {
             const auto physical=at<std::uint32_t>(reinterpret_cast<void*>(base+kTargetManager),kDepthMap+(stereoView?kDepthStereo:kDepthMono)*4);
             const auto data=at<std::uintptr_t>(reinterpret_cast<void*>(base+kRendererData),0);
             if(physical>=kDepthTargets||!data)return nullptr;
-            return at<ID3D11DepthStencilView*>(reinterpret_cast<void*>(data),kDepthArray+physical*kDepthStride+kReadOnlyDepth);
+            return reinterpret_cast<void*>(data+kDepthArray+physical*kDepthStride);
+        }
+        ID3D11DepthStencilView* readOnlyDepth(bool stereoView) {
+            void* record=depthRecord(stereoView);
+            return record?at<ID3D11DepthStencilView*>(record,kReadOnlyDepth):nullptr;
+        }
+        // The scene depth's shader view (record +0x88), which the world pass reads.
+        ID3D11ShaderResourceView* depthView(bool stereoView) {
+            void* record=depthRecord(stereoView);
+            return record?at<ID3D11ShaderResourceView*>(record,kDepthView):nullptr;
         }
 
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
@@ -376,6 +386,8 @@ Out main(In i) {
             ID3D11Buffer* vb{};UINT stride{},offset{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11GeometryShader* gs{};ID3D11HullShader* hs{};ID3D11DomainShader* ds{};
             ID3D11Buffer* vsCb[2]{};ID3D11Buffer* psCb{};
+            ID3D11ShaderResourceView* psViews[5]{};ID3D11SamplerState* psSampler{};
+            D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewportCount{D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE};
             explicit SavedState(ID3D11DeviceContext* context):c(context) {
                 c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
                 c->OMGetBlendState(&blend,factor,&mask);c->OMGetDepthStencilState(&depth,&stencilRef);c->RSGetState(&raster);
@@ -384,6 +396,7 @@ Out main(In i) {
                 c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);
                 c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
                 c->VSGetConstantBuffers(10,2,vsCb);c->PSGetConstantBuffers(11,1,&psCb);
+                c->PSGetShaderResources(0,5,psViews);c->PSGetSamplers(0,1,&psSampler);c->RSGetViewports(&viewportCount,viewports);
             }
             ~SavedState() {
                 c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
@@ -392,6 +405,9 @@ Out main(In i) {
                 c->IASetIndexBuffer(ib,ibFormat,ibOffset);
                 c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->GSSetShader(gs,nullptr,0);c->HSSetShader(hs,nullptr,0);c->DSSetShader(ds,nullptr,0);
                 c->VSSetConstantBuffers(10,2,vsCb);c->PSSetConstantBuffers(11,1,&psCb);
+                c->PSSetShaderResources(0,5,psViews);c->PSSetSamplers(0,1,&psSampler);c->RSSetViewports(viewportCount,viewports);
+                for(auto*& v:psViews)release(v);
+                release(psSampler);
                 for(auto*& v:rtv)release(v);
                 release(dsv);release(blend);release(depth);release(raster);release(layout);release(vb);release(ib);
                 release(vs);release(ps);release(gs);release(hs);release(ds);release(vsCb[0]);release(vsCb[1]);release(psCb);
@@ -472,7 +488,8 @@ Out main(In i) {
             const bool gbuffer=bound[0]==targets[0]&&bound[2]==targets[1]&&bound[3]==targets[2];
             for(auto*& view:bound)release(view);
             if(!gbuffer){++unresolved;return;}
-            if(!frame.count)return;
+            const bool world=world_paint::pending();
+            if(!frame.count&&!world)return;
             ID3D11Device* device{};c->GetDevice(&device);
             if(!device){++unresolved;return;}
             if(!gpu.tried&&!create(device))spdlog::error("Surface paint: creating its shaders and states failed; bodies are not painted");
@@ -484,6 +501,22 @@ Out main(In i) {
             if(gpu.ready&&depth&&cameraBound) {
                 ++painting;
                 SavedState saved(c);
+                const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
+                const UINT instances=renderer[1]&&renderer[2]?2u:1u;
+                if(world) {
+                    // Blood on the world first, then the bodies' marks over it.
+                    world_paint::Frame w{};
+                    w.context=c;w.device=device;w.targets[0]=targets[0];w.targets[1]=targets[1];w.targets[2]=targets[2];
+                    w.depth=depthView(stereoView);w.stereo=instances==2;
+                    ID3D11Resource* resource{};targets[0]->GetResource(&resource);
+                    if(resource) {
+                        D3D11_TEXTURE2D_DESC desc{};static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
+                        w.width=desc.Width;w.height=desc.Height;resource->Release();
+                    }
+                    c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
+                    world_paint::render(w);
+                    c->RSSetViewports(saved.viewportCount,saved.viewports);
+                }
                 c->OMSetRenderTargets(3,targets,depth);
                 c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -491,8 +524,6 @@ Out main(In i) {
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
-                const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
-                const UINT instances=renderer[1]&&renderer[2]?2u:1u;
                 for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances,frame.clock);
             }else ++unresolved;
             device->Release();
