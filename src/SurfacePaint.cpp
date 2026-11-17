@@ -118,7 +118,7 @@ Out main(In v) {
         // hole four rows: (centre, radius across), (axis into the body,
         // depth), (across, radius to the side), (made).
 constexpr char kPaintCommon[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; float4 hole[64]; };
+cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; float4 hole[192]; };
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
 struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -246,7 +246,8 @@ Out main(In i) {
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
         // A hole in the shape's bind space: centre on the skin, unit axis into
         // the body, unit `across` perpendicular to it, the two radii and depth.
-        constexpr std::size_t kMaxHoles=16;
+        // 48: a long slash's groove takes up to 12 of them, beside the shots.
+        constexpr std::size_t kMaxHoles=48;
         constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
         // ragged: how far the opening's edge wanders, in radii (torn exits more).
         struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged;};

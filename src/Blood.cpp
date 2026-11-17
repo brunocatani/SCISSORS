@@ -1098,6 +1098,81 @@ namespace scissors::blood {
                     if(const Scene* scene=sceneOf(s.scene,now))startWallRun(*scene,s.triangle,s.point,normal,s.size,s.victim);
             }
         }
+        // Cuts carved into the skin (TTWVR doc 07, cuts: lines on the body):
+        // the swing's line is read onto the posed skin point by point, the
+        // points chain into a cut, and a point that finds no skin, or lies too
+        // far from the last, starts a new one, so one swing across two limbs
+        // makes two cuts. Each link of the chain is a slit hole
+        // (surface_paint::hole) straight into the skin, overlapping the next,
+        // narrowing and shallowing toward the cut's ends; the skin beside it
+        // soaks. Width, depth and how torn the edge is follow the weapon, and
+        // the blow's strength (plan.t, which rises over repeated blows) scales
+        // width and depth by 0.7-1.3.
+        struct Groove {float halfWidth,depth,ragged,halfLength;};
+        Groove grooveOf(Cause cause) {
+            switch(cause) {
+            case Cause::Knife:return {0.10f,0.9f,0.15f,3.0f};
+            case Cause::Sword:case Cause::Machete:case Cause::Shishkebab:return {0.16f,1.4f,0.15f,5.0f};
+            case Cause::Axe:return {0.30f,2.2f,0.4f,4.0f};
+            case Cause::Ripper:return {0.30f,1.2f,0.8f,4.0f};
+            case Cause::Scratch:return {0.06f,0.3f,0.3f,2.5f};
+            default:return {0.12f,0.8f,0.5f,3.0f}; // claws, bites and other edges
+            }
+        }
+        constexpr std::size_t kMaxGroovePoints=13;
+        constexpr float kGrooveStep=2.0f,kGrooveGap=2.5f,kGrooveOverlap=0.25f,kGrooveEnd=0.35f;
+        std::uint64_t groovesCut{},grooveLinks{};
+        // Carves the swing from `from` to `to` (world, on or near the skin), read along -outward.
+        void carve(RE::Actor& target,const Hit& hit,const Vec& from,const Vec& to,const Vec& outward) {
+            Vec normal{};
+            if(!unit(outward,normal))return;
+            const Groove g=grooveOf(hit.cause);
+            const float strength=0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f);
+            const float span=length(sub(to,from));
+            const int samples=std::clamp(static_cast<int>(std::ceil(span/kGrooveStep)),1,static_cast<int>(kMaxGroovePoints)-1)+1;
+            const decals::SkinSession posedOnce;
+            std::array<Vec,kMaxGroovePoints> points{},normals{};
+            std::size_t count=0;
+            const auto lay=[&]() {
+                if(count>=2) {
+                    ++groovesCut;
+                    for(std::size_t i=0;i+1<count;++i) {
+                        const Vec a=points[i],b=points[i+1],link=sub(b,a);
+                        const float u=(static_cast<float>(i)+0.5f)/static_cast<float>(count-1);
+                        const float shape=kGrooveEnd+(1.0f-kGrooveEnd)*std::sin(3.14159265f*u);
+                        Vec into{};
+                        if(!unit(mul(add(normals[i],normals[i+1]),-1.0f),into))continue;
+                        const Vec middle=mul(add(a,b),0.5f);
+                        surface_paint::hole(target,middle,into,link,length(link)*0.5f+kGrooveOverlap,g.halfWidth*strength*shape,
+                            g.depth*strength*shape,g.ragged);
+                        surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
+                        ++grooveLinks;
+                    }
+                }
+                count=0;
+            };
+            for(int i=0;i<samples;++i) {
+                const float f=samples>1?static_cast<float>(i)/static_cast<float>(samples-1):0.5f;
+                const Vec at=add(from,mul(sub(to,from),f));
+                decals::Crossing c{};
+                if(!crossing(target,at,mul(normal,-1.0f),kMeleeSearch,kMeleeSearch,c)||!c.found){lay();continue;}
+                const Vec point=add(at,mul(normal,kMeleeSearch-c.entry));
+                if(count>0&&length(sub(point,points[count-1]))>kGrooveGap*std::max(kGrooveStep,span/static_cast<float>(samples-1)))lay();
+                points[count]=point;normals[count]=c.entryNormal;++count;
+            }
+            lay();
+        }
+        // A cut with no swing path: a groove centred where it struck, along the
+        // stroke's motion over the skin, as long as its weapon's cut.
+        void carveAt(RE::Actor& target,const Hit& hit) {
+            if(!hit.skin)return;
+            Vec along{};
+            if(!onSurface(motion(hit).tangent,hit.outward,along))return;
+            const float half=grooveOf(hit.cause).halfLength*(0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f));
+            carve(target,hit,sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward);
+        }
+        // A swing whose cut waits for its path is carved when the path comes.
+        bool carvedLater(const Hit& hit){return hit.swing&&hit.plan.lay==Lay::Motion;}
         // A swing this short on the skin is laid as it struck.
         constexpr float kShortestPath=1.5f;
         Random cutting{0x1B873593u};
@@ -1121,7 +1196,7 @@ namespace scissors::blood {
             const Vec travel=sub(path.end,path.start);
             const float span=length(sub(travel,mul(cut.outward,dot(travel,cut.outward))));
             Vec along{};
-            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,cutting);return;}
+            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,cutting);carveAt(target,cut);return;}
             Plan plan=hit.plan;
             if(std::find(kCutTiers.begin(),kCutTiers.end(),plan.family)!=kCutTiers.end())cutOf(span,plan.family,plan.t);
             else plan.t=std::clamp(sized(plan.family,span),0.0f,1.0f);
@@ -1135,6 +1210,8 @@ namespace scissors::blood {
                 cut.point.x,cut.point.y,cut.point.z,along.x,along.y,along.z,cut.skin,laid);
             if(laid){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            // The groove follows the swing itself, start to end, read onto the skin.
+            if(plan.spray==Spray::Cut&&cut.skin)carve(target,cut,path.start,path.end,cut.outward);
         }
         RE::Actor* woundable(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
@@ -1265,6 +1342,7 @@ namespace scissors::blood {
             if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
             const Opening opening=hit.plan.spray==Spray::Shot?Opening::Entry:(hit.plan.spray==Spray::Stab?Opening::Stab:Opening::None);
             startSite(hit,hit.point,hit.outward,now,opening);
+            if(hit.plan.spray==Spray::Cut&&!carvedLater(hit))if(auto* actor=woundable(hit.target))carveAt(*actor,hit);
             if(hit.exits)startSite(hit,hit.exit,hit.exitOutward,now,hit.plan.spray==Spray::Shot?Opening::Exit:Opening::None);
         }
         void emitDrop(const Vec& origin,const Vec& velocity,double now,std::uint32_t victim) {
@@ -1340,7 +1418,7 @@ namespace scissors::blood {
             }
             if(!on||!artBound.load(std::memory_order_acquire))return;
             for(std::size_t i=0;i<laidCount;++i)if(auto* actor=woundable(laid[i].first.target))placeAlong(*actor,laid[i].first,laid[i].second);
-            for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target))placeNow(*actor,due[i],cutting);
+            for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)){placeNow(*actor,due[i],cutting);if(due[i].plan.spray==Spray::Cut)carveAt(*actor,due[i]);}
         }
         double ticksToMicroseconds(std::uint64_t ticks) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
@@ -1354,17 +1432,17 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&poolPeak<1.0;
+            const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
