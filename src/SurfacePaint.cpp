@@ -210,6 +210,8 @@ Out main(In i) {
         }
         alpha = 1.0;
         colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind), float3(0.30, 0.03, 0.03), 0.25 * fresh);
+        // DIAGNOSTIC: the view ray against the axis (green > 0.5, yellow > 0.05, blue near 0, magenta negative).
+        colour = along > 0.5 ? float3(0, 0.6, 0) : (along > 0.05 ? float3(0.6, 0.6, 0) : (along > -0.05 ? float3(0, 0, 0.6) : float3(0.6, 0, 0.6)));
         wet = max(wet, fresh);
     }
     if (alpha <= 0.01) discard;
@@ -607,6 +609,17 @@ Out main(In i) {
             ++slot->holeNext;
             const auto& c=nearest->bind;
             slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow()};
+            // DIAGNOSTIC: the hole's axes and the triangle's own bind normal.
+            {
+                const std::uint16_t* v=&posed.indices[static_cast<std::size_t>(nearest->triangle)*3];
+                P bn=cross3(P{posed.bind[v[1]].x-posed.bind[v[0]].x,posed.bind[v[1]].y-posed.bind[v[0]].y,posed.bind[v[1]].z-posed.bind[v[0]].z},
+                    P{posed.bind[v[2]].x-posed.bind[v[0]].x,posed.bind[v[2]].y-posed.bind[v[0]].y,posed.bind[v[2]].z-posed.bind[v[0]].z});
+                P wn=cross3(P{posed.world[v[1]].x-posed.world[v[0]].x,posed.world[v[1]].y-posed.world[v[0]].y,posed.world[v[1]].z-posed.world[v[0]].z},
+                    P{posed.world[v[2]].x-posed.world[v[0]].x,posed.world[v[2]].y-posed.world[v[0]].y,posed.world[v[2]].z-posed.world[v[0]].z});
+                unit3(bn);unit3(wn);
+                spdlog::info("SURFACE_PAINT hole into=({:.2f},{:.2f},{:.2f}) worldNormal=({:.2f},{:.2f},{:.2f}) axis=({:.2f},{:.2f},{:.2f}) bindNormal=({:.2f},{:.2f},{:.2f}) bind=({:.1f},{:.1f},{:.1f}) r={:.2f} distance={:.2f}",
+                    into.x,into.y,into.z,wn.x,wn.y,wn.z,axis.x,axis.y,axis.z,bn.x,bn.y,bn.z,c.x,c.y,c.z,radiusAcross,nearest->distance);
+            }
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 
