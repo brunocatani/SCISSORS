@@ -34,6 +34,8 @@ namespace scissors::blood_pools {
     // drops are one shape under his root, rebuilt every frame (as a pool
     // build, a new shape each time), each drop a small body stretched along
     // its travel. Game thread, every frame; an empty list removes them all.
-    struct AirborneDrop {RE::NiPoint3 position{},velocity{};float size{};std::uint32_t victim{};};
+    // linked: a stream's piece still joined to the one before it, drawn as a
+    // tube from tail to position instead of a drop along its velocity.
+    struct AirborneDrop {RE::NiPoint3 position{},velocity{};float size{};std::uint32_t victim{};RE::NiPoint3 tail{};bool linked{};};
     void drawDrops(std::span<const AirborneDrop> drops) noexcept;
 }

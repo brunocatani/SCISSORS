@@ -650,14 +650,18 @@ namespace scissors::blood_pools {
         // A drop's body: an octahedron along its travel, longer the faster it
         // flies (the streak one frame of motion leaves), thicker the bigger it is.
         constexpr float kDropLengthPerSize=0.15f,kDropLengthPerSpeed=0.004f,kDropShortest=0.25f,kDropLongest=2.5f;
-        constexpr float kDropWidthPerSize=0.06f,kDropThinnest=0.06f,kDropThickest=0.25f;
+        constexpr float kDropWidthPerSize=0.06f,kDropThinnest=0.06f,kDropThickest=0.25f,kLinkOverlap=0.15f;
         void addDrop(const AirborneDrop& d,const Vec& origin,float& radius) {
-            const Vec centre=sub(d.position,origin);
+            const Vec span=sub(d.position,d.tail);
+            const float link=std::sqrt(dot(span,span));
+            const bool joined=d.linked&&link>1.0e-3f;
+            const Vec centre=sub(joined?mul(add(d.position,d.tail),0.5f):d.position,origin);
             const float speed=std::sqrt(dot(d.velocity,d.velocity));
-            const Vec axis=normalized(d.velocity,{0.0f,0.0f,1.0f});
+            const Vec axis=joined?mul(span,1.0f/link):normalized(d.velocity,{0.0f,0.0f,1.0f});
             const Vec side=normalized(cross(std::abs(axis.z)<0.9f?Vec{0,0,1}:Vec{1,0,0},axis),{1,0,0});
             const Vec other=cross(axis,side);
-            const float half=std::clamp(kDropLengthPerSize*d.size+kDropLengthPerSpeed*speed,kDropShortest,kDropLongest);
+            // A joined piece reaches a little past both ends, so the tube has no gaps.
+            const float half=joined?link*0.5f+kLinkOverlap:std::clamp(kDropLengthPerSize*d.size+kDropLengthPerSpeed*speed,kDropShortest,kDropLongest);
             const float width=std::clamp(kDropWidthPerSize*d.size,kDropThinnest,kDropThickest);
             const Vec tips[6]{mul(axis,half),mul(axis,-half),mul(side,width),mul(other,width),mul(side,-width),mul(other,-width)};
             const auto first=static_cast<std::uint16_t>(dropVertices.size());

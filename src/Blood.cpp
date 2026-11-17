@@ -879,6 +879,28 @@ namespace scissors::blood {
             if(found&&dot(normal,direction)>0.0f)normal=mul(normal,-1.0f);
             return found;
         }
+        // A big drop landing fast throws a few droplets on along its motion
+        // over the surface, lifted off it, which land as a directional splash
+        // ahead of the stain. Droplets are too small to splash again, and they
+        // leave room in the drop table for the next burst.
+        constexpr float kSplashSpeed=1.5f*kGamePerMeter,kSplashSize=1.0f,kSplashCone=25.0f;
+        constexpr std::size_t kSplashRoom=32;
+        std::uint64_t splashes{};
+        void splash(const Vec& point,const Vec& normal,const Vec& impact,float size,std::uint32_t victim,double now) {
+            const float speed=length(impact);
+            if(speed<kSplashSpeed||size<kSplashSize)return;
+            Vec along{};
+            if(!unit(sub(impact,mul(normal,dot(impact,normal))),along))return;
+            const int count=speed>2.0f*kSplashSpeed?4:2;
+            for(int k=0;k<count&&dropCount+kSplashRoom<drops.size();++k) {
+                const float lift=spatter.range(25.0f,40.0f)*0.0174533f;
+                Vec direction{};
+                if(!unit(add(mul(along,std::cos(lift)),mul(normal,std::sin(lift))),direction))continue;
+                drops[dropCount++]={add(point,mul(normal,0.2f)),mul(cone(direction,kSplashCone),speed*spatter.range(0.25f,0.4f)),0.0f,now,
+                    spatter.range(0.4f,0.8f),victim};
+                ++spawned;++splashes;
+            }
+        }
         void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
             const double now=seconds();
             bool raysRefused=false;
@@ -912,10 +934,12 @@ namespace scissors::blood {
                 }
                 if(hit) {
                     const float landing=t0+fraction*kChordSeconds;
+                    const Vec impact=velocityAt(d,landing);
                     if(stainCount<stains.size()) {
-                        stains[stainCount++]={point,normal,velocityAt(d,landing),d.spawn+landing,d.size,d.victim,d.cluster,landedScene,triangle};
+                        stains[stainCount++]={point,normal,impact,d.spawn+landing,d.size,d.victim,d.cluster,landedScene,triangle};
                         ++landed;
                     }else ++lost;
+                    splash(point,normal,impact,d.size,d.victim,now);
                     d=drops[--dropCount];continue;
                 }
                 d.t=t1;
@@ -1278,11 +1302,34 @@ namespace scissors::blood {
         // moves, and its drops fly and stain like spatter (castArcs).
         // A stump always jets, and a jet from a stump outlasts his death: after
         // a beheading the heart still beats for seconds.
+        // A jet's stream: aim is the nozzle's direction in the bone's frame,
+        // rolled each beat; planes are where this beat's stream lands.
+        struct Plane {Vec point{},normal{};};
         struct Site {
             std::uint32_t victim{};std::size_t bone{};Vec local{},normal{};double start{};
             float size{},phase{},gushCarry{},jetCarry{};bool jet{},stump{};
+            std::uint32_t stream{},seq{};Vec aim{};float breakup{},streamCarry{};bool aimed{},predict{};
+            double lastPiece{}; // a site outlives its jet until its last stream piece has landed
+            std::array<Plane,3> planes{};std::uint32_t planeCount{};
         };
         std::array<Site,32> sites{};std::size_t siteCount{};
+        // Arterial streams. TTWVR's jet (doc 06: 1.25 Hz heartbeat, its speed,
+        // 14 degree cone and vertical bias, full for 5 s and gone by 10 s) lets
+        // its drops go one by one, which reads as scattered drops. Here the
+        // jet's nozzle holds one direction for a beat and pushes a stream of
+        // pieces along it while the heart pushes: each piece flies its own
+        // arc, joined to the one before it (a tube) until the stream breaks
+        // into drops 0.10-0.18 s out. The jet's own drops (8.46 a second)
+        // still fly, land and stain; the stream's pieces are drawn only and
+        // end on the surfaces the beat's arcs reach (cast once per beat at
+        // its slowest, middle and peak speed against the burst's scene).
+        struct StreamPiece {Vec origin,velocity;double spawn{};float size{},breakup{};std::uint32_t victim{},stream{},seq{};bool alive{};};
+        constexpr std::size_t kMaxStreamPieces=512;
+        std::array<StreamPiece,kMaxStreamPieces> pieces{};std::size_t nextPiece{};
+        std::uint32_t nextStream{1};
+        constexpr float kStreamPiecesPerSecond=60.0f,kStreamFlowing=0.05f,kStreamJitter=1.5f,kStreamLinkMax=4.0f;
+        constexpr float kBreakupMin=0.10f,kBreakupMax=0.18f,kStreamSeconds=1.2f,kStreamChord=0.04f;
+        std::uint64_t streamPieces{},streamPredictions{};
         constexpr float kGushSeconds=1.1f,kGushDecaySeconds=0.45f,kGushDropsPerSecond=15.0f,kGushCone=25.0f;
         constexpr float kJetFullSeconds=5.0f,kJetEndSeconds=10.0f,kHeartbeatHz=1.25f,kJetDropsPerSecond=8.46f,kJetCone=14.0f;
         constexpr std::size_t kMaxJets=16;
@@ -1360,7 +1407,7 @@ namespace scissors::blood {
             const bool jet=!actor->IsDead(false)&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
             const float size=std::clamp(hit.damage/25.0f,0.6f,2.0f);
             sites[siteCount++]={hit.target,bone,wound_bones::toLocal(frame,point),wound_bones::directionToLocal(frame,normal),now,
-                size,spatter.next(),0.0f,0.0f,jet,false};
+                size,spatter.next(),0.0f,0.0f,jet,false,nextStream++};
             ++sitesStarted;if(jet)++jetsStarted;
             // The skin around an open wound soaks with its blood, and blood runs down from it.
             surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
@@ -1393,7 +1440,7 @@ namespace scissors::blood {
             wound_bones::Bones bones{};
             if(!actor||!wound_bones::of(*actor,bones)||!bones[bone])return;
             if(siteCount==sites.size()){++sitesLost;return;}
-            sites[siteCount++]={target,bone,Vec{0.0f,0.0f,0.0f},Vec{1.0f,0.0f,0.0f},now,2.0f,spatter.next(),0.0f,0.0f,true,true};
+            sites[siteCount++]={target,bone,Vec{0.0f,0.0f,0.0f},Vec{1.0f,0.0f,0.0f},now,2.0f,spatter.next(),0.0f,0.0f,true,true,nextStream++};
             ++sitesStarted;++jetsStarted;++stumpsStarted;
             surface_paint::soak(*actor,bones[bone]->world.translate,kStumpSoakRadius,1.0f);
             for(int run=0;run<kStumpRuns;++run)
@@ -1435,7 +1482,7 @@ namespace scissors::blood {
                 const bool dead=body&&body->valid&&body->actor->IsDead(false);
                 const bool jetting=s.jet&&(!dead||s.stump)&&age<kJetEndSeconds;
                 RE::NiAVObject* bone=body&&body->valid?body->bones[s.bone]:nullptr;
-                if(!bone||(!jetting&&age>=kGushSeconds)){s=sites[--siteCount];continue;}
+                if(!bone||(!jetting&&age>=kGushSeconds&&now-s.lastPiece>kStreamSeconds)){s=sites[--siteCount];continue;}
                 const Vec point=wound_bones::toWorld(bone->world,s.local);
                 Vec normal{};
                 if(!unit(wound_bones::directionToWorld(bone->world,s.normal),normal)){s=sites[--siteCount];continue;}
@@ -1447,8 +1494,24 @@ namespace scissors::blood {
                 }
                 if(jetting) {
                     const float fade=age<kJetFullSeconds?1.0f:(kJetEndSeconds-age)/(kJetEndSeconds-kJetFullSeconds);
+                    const float before=s.phase;
                     s.phase=std::fmod(s.phase+kHeartbeatHz*dt,1.0f);
                     const float beat=std::pow(std::max(0.0f,std::sin(6.2831853f*s.phase)),3.0f);
+                    // Each beat the nozzle takes a new direction in the jet's cone, and the stream's landing is cast again.
+                    if(!s.aimed||s.phase<before) {
+                        Vec aim=cone(normal,kJetCone);aim.z+=spatter.range(-0.1f,0.25f);
+                        if(unit(aim,aim)){s.aim=wound_bones::directionToLocal(bone->world,aim);s.aimed=true;s.predict=true;s.planeCount=0;}
+                        s.breakup=spatter.range(kBreakupMin,kBreakupMax);
+                    }
+                    Vec aim{};
+                    if(s.aimed&&beat>kStreamFlowing&&unit(wound_bones::directionToWorld(bone->world,s.aim),aim)) {
+                        s.streamCarry+=kStreamPiecesPerSecond*dt;
+                        const float pushed=std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter;
+                        for(;s.streamCarry>=1.0f;s.streamCarry-=1.0f) {
+                            pieces[nextPiece]={origin,mul(cone(aim,kStreamJitter),pushed),now,1.2f+1.2f*beat*fade,s.breakup,s.victim,s.stream,s.seq++,true};
+                            nextPiece=(nextPiece+1)%kMaxStreamPieces;++streamPieces;s.lastPiece=now;
+                        }
+                    }else s.streamCarry=0.0f;
                     s.jetCarry+=kJetDropsPerSecond*s.size*fade*beat*dt;
                     const float speed=std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter;
                     for(;s.jetCarry>=1.0f;s.jetCarry-=1.0f) {
@@ -1458,6 +1521,89 @@ namespace scissors::blood {
                 }
                 ++i;
             }
+        }
+        // Where a jet's stream lands this beat: its arc at the beat's slowest,
+        // middle and peak speed (TTWVR's jet speed) along the nozzle, chord by
+        // chord against the scene around the wound. A jet whose scene this
+        // frame's queries could not gather asks again next frame.
+        void predictStreams(Services& services,const rock::api::core::Snapshot& frame,double now) {
+            for(std::size_t i=0;i<siteCount;++i) {
+                Site& s=sites[i];
+                if(!s.predict||!s.jet)continue;
+                auto* actor=woundable(s.victim);
+                wound_bones::Bones bones{};
+                if(!actor||!wound_bones::of(*actor,bones)||!bones[s.bone]){s.predict=false;continue;}
+                const auto& world=bones[s.bone]->world;
+                Vec normal{},aim{};
+                if(!unit(wound_bones::directionToWorld(world,s.normal),normal)||!unit(wound_bones::directionToWorld(world,s.aim),aim)){s.predict=false;continue;}
+                const Vec origin=add(wound_bones::toWorld(world,s.local),mul(normal,kSiteLift));
+                const std::uint32_t id=sceneFor(services,frame,origin,now);
+                if(id==kSceneUnassigned)continue;
+                s.predict=false;s.planeCount=0;
+                const Scene* scene=id!=kNoScene?sceneOf(id,now):nullptr;
+                if(!scene)continue;
+                const float age=static_cast<float>(now-s.start);
+                const float fade=age<kJetFullSeconds?1.0f:std::max(0.0f,(kJetEndSeconds-age)/(kJetEndSeconds-kJetFullSeconds));
+                for(const float beat:{0.0f,0.5f,1.0f}) {
+                    const Drop arc{origin,mul(aim,std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter)};
+                    for(float t=0.0f;t<kStreamSeconds;t+=kStreamChord) {
+                        const Vec a=at(arc,t),b=at(arc,t+kStreamChord);
+                        Vec direction{};float hit{};Vec n{};std::uint32_t triangle{};
+                        if(!unit(sub(b,a),direction))break;
+                        if(length(sub(b,scene->centre))>=kSceneRadius)break;
+                        if(crossScene(*scene,a,direction,length(sub(b,a)),hit,n,triangle)){s.planes[s.planeCount++]={add(a,mul(direction,hit)),n};break;}
+                    }
+                }
+                ++streamPredictions;
+            }
+        }
+        // The stream's pieces in flight: each ends on the first of its beat's
+        // landing surfaces it passes (its start in front of the surface, it
+        // behind), or when it has flown kStreamSeconds.
+        const Site* siteOfStream(std::uint32_t stream) {
+            for(std::size_t i=0;i<siteCount;++i)if(sites[i].stream==stream)return &sites[i];
+            return nullptr;
+        }
+        Vec pieceAt(const StreamPiece& p,float t){return {p.origin.x+p.velocity.x*t,p.origin.y+p.velocity.y*t,p.origin.z+p.velocity.z*t-0.5f*kGravity*t*t};}
+        void stepStreams(double now) {
+            for(auto& p:pieces) {
+                if(!p.alive)continue;
+                const float t=static_cast<float>(now-p.spawn);
+                if(t>kStreamSeconds){p.alive=false;continue;}
+                const Site* s=siteOfStream(p.stream);
+                if(!s)continue;
+                const Vec here=pieceAt(p,t);
+                for(std::uint32_t k=0;k<s->planeCount;++k) {
+                    const Plane& plane=s->planes[k];
+                    if(dot(sub(p.origin,plane.point),plane.normal)>0.0f&&dot(sub(here,plane.point),plane.normal)<0.0f){p.alive=false;break;}
+                }
+            }
+        }
+        // The pieces to draw: each joined to the piece of its stream emitted
+        // just before it while both are young enough not to have broken up.
+        std::size_t streamDrops(double now,blood_pools::AirborneDrop* out,std::size_t room) {
+            std::size_t count=0;
+            for(std::size_t k=0;k<kMaxStreamPieces&&count<room;++k) {
+                const std::size_t i=(nextPiece+k)%kMaxStreamPieces; // oldest first
+                const StreamPiece& p=pieces[i];
+                if(!p.alive)continue;
+                const float t=static_cast<float>(now-p.spawn);
+                const Vec here=pieceAt(p,t);
+                blood_pools::AirborneDrop d{here,Vec{p.velocity.x,p.velocity.y,p.velocity.z-kGravity*t},p.size,p.victim};
+                if(t<p.breakup)
+                    for(std::size_t back=1;back<=16;++back) {
+                        const StreamPiece& q=pieces[(i+kMaxStreamPieces-back)%kMaxStreamPieces];
+                        if(!q.alive||q.stream!=p.stream)continue;
+                        if(q.seq+1==p.seq) {
+                            const float tq=static_cast<float>(now-q.spawn);
+                            const Vec there=pieceAt(q,tq);
+                            if(tq<q.breakup&&length(sub(here,there))<kStreamLinkMax){d.tail=there;d.linked=true;}
+                        }
+                        break;
+                    }
+                out[count++]=d;
+            }
+            return count;
         }
         // The blood a wound lets out into the pool he leaves once he lies
         // still: by its damage, less for blows that seldom open the skin.
@@ -1500,14 +1646,14 @@ namespace scissors::blood {
             const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} streamPieces={} streamCasts={} splashes={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,streamPieces,streamPredictions,splashes,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=streamPieces=streamPredictions=splashes=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
@@ -1524,6 +1670,7 @@ namespace scissors::blood {
         {std::scoped_lock lock(queueLock);queued=0;}
         {std::scoped_lock lock(swingLock);waiting={};pathCount=0;}
         dropCount=0;stainCount=0;siteCount=0;
+        for(auto& p:pieces)p.alive=false;
         for(auto& s:scenes)s.id=0;
         surface_paint::clearSession();
         body_runs::clear();
@@ -1614,19 +1761,22 @@ namespace scissors::blood {
                 const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
                 for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
+            else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
             surface_paint::publish();
             world_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();
             castArcs(services,frame,budget);
-            // The drops still in the air after this frame's landings, drawn where they are now.
+            predictStreams(services,frame,now);
+            stepStreams(now);
+            // The drops still in the air after this frame's landings, drawn where they are now, and the streams.
             {
-                std::array<blood_pools::AirborneDrop,192> airborne{};std::size_t flying{};
+                static std::array<blood_pools::AirborneDrop,drops.size()+kMaxStreamPieces> airborne{};std::size_t flying{};
                 for(std::size_t i=0;i<dropCount&&flying<airborne.size();++i) {
                     const Drop& d=drops[i];
                     airborne[flying++]={at(d,d.t),velocityAt(d,d.t),d.size,d.victim};
                 }
+                flying+=streamDrops(now,airborne.data()+flying,airborne.size()-flying);
                 blood_pools::drawDrops(std::span<const blood_pools::AirborneDrop>(airborne.data(),flying));
             }
             placeStains(now);
