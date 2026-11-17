@@ -496,36 +496,43 @@ namespace scissors::blood_pools {
         // redo his geometry; marking the shader's cached pass stale was not
         // enough). The new shape goes in before the old comes out, and the
         // old is held until the next build, past any frame that drew it.
-        bool show(Pool& pool) {
-            if(mesh.indices.empty()||mesh.vertices.size()>0xFFFF)return true;
+        // A fresh copy of the template shape holding this mesh, faded with
+        // `fade`; null when the copy or the renderer refuses it.
+        RE::NiPointer<RE::NiAVObject> upload(const std::vector<PackedVertex>& vertices,const std::vector<std::uint16_t>& indices,float radius,void* fade) {
             auto fresh=copyShape();
-            if(!fresh){++refused;return false;}
-            std::uint32_t bytes=static_cast<std::uint32_t>(mesh.vertices.size()*sizeof(PackedVertex));
+            if(!fresh)return {};
+            std::uint32_t bytes=static_cast<std::uint32_t>(vertices.size()*sizeof(PackedVertex));
             void* data{};
-            if(void* buffer=engine.vertexBuffer(engine.renderer,&bytes,mesh.vertices.data(),0,kDesc)) {
-                data=engine.rendererData(engine.renderer,buffer,kDesc,mesh.indices.data(),static_cast<std::uint32_t>(mesh.indices.size()));
+            if(void* buffer=engine.vertexBuffer(engine.renderer,&bytes,vertices.data(),0,kDesc)) {
+                data=engine.rendererData(engine.renderer,buffer,kDesc,indices.data(),static_cast<std::uint32_t>(indices.size()));
                 engine.releaseVertexBuffer(engine.renderer,buffer);
             }
-            if(!data)return false;
+            if(!data)return {};
             void* shape=fresh.get();
             void* old=at<void*>(shape,kRendererData);
             engine.setRendererData(shape,data);
-            at<std::uint32_t>(shape,kTriangles)=static_cast<std::uint32_t>(mesh.indices.size()/3);
-            at<std::uint16_t>(shape,kVertices)=static_cast<std::uint16_t>(mesh.vertices.size());
+            at<std::uint32_t>(shape,kTriangles)=static_cast<std::uint32_t>(indices.size()/3);
+            at<std::uint16_t>(shape,kVertices)=static_cast<std::uint16_t>(vertices.size());
             if(old)releaseRendererData(old);
-            at<std::array<float,4>>(shape,kModelBound)={0.0f,0.0f,0.0f,mesh.radius+1.0f};
+            at<std::array<float,4>>(shape,kModelBound)={0.0f,0.0f,0.0f,radius+1.0f};
             void* shader=at<void*>(shape,kShader);
             // The lighting shader multiplies every pass's alpha by its fade
             // node's current fade (+0x1E0, a decal's +0x1E4; 1427A3250), which
             // the culler updates only on fade nodes it processes; the copy's
             // material still names the template's root, never in the scene.
-            // The pool fades with the corpse it lies under.
-            at<void*>(shader,kFadeNode)=pool.fade.get();
+            // The mesh fades with the body it hangs under.
+            at<void*>(shader,kFadeNode)=fade;
             // The loader sets a material up for its geometry (vertex colours
             // from the desc, the material's per-geometry state); a built mesh
             // gets the same call.
             if(at<std::uintptr_t>(shader,0)==REL::Module::get().base()+kLightingShaderVtable)
                 reinterpret_cast<bool(*)(void*,void*)>(at<void**>(shader,0)[kSetupGeometrySlot/8])(shader,shape);
+            return fresh;
+        }
+        bool show(Pool& pool) {
+            if(mesh.indices.empty()||mesh.vertices.size()>0xFFFF)return true;
+            auto fresh=upload(mesh.vertices,mesh.indices,mesh.radius,pool.fade.get());
+            if(!fresh){++refused;return false;}
             pool.retired=pool.shape;
             pool.shape=fresh;
             pool.parent->AttachChild(pool.shape.get(),false);
