@@ -42,15 +42,16 @@ namespace scissors::surface_paint {
         constexpr std::uintptr_t kSelector=0x1D947D0;
         constexpr std::array<std::uint8_t,5> kSelectorBytes{0x0F,0xB6,0x41,0x04,0xC3};
         constexpr std::uint32_t kAlbedoStereo=0x63,kAlbedoMono=0x1C,kDepthStereo=0x0C,kDepthMono=0x01;
-        // Geometry (BSGeometry, VR): skin instance, renderer data, desc,
-        // triangles; skin: bone count +0x38, palette +0xA0 (0x30 per bone),
-        // the frame it was computed +0xBC against the frame counter [65A2B48].
-        constexpr std::size_t kSkin=0x180,kGeometryRendererData=0x188,kTriangles=0x1A0;
+        // Geometry (BSGeometry, VR): skin instance, renderer data; skin: bone
+        // count +0x38, palette +0xA0 (0x30 per bone), the frame it was
+        // computed +0xBC against the frame counter [65A2B48].
+        constexpr std::size_t kSkin=0x180,kGeometryRendererData=0x188;
         constexpr std::size_t kSkinBones=0x38,kSkinPalette=0xA0,kSkinFrame=0xBC;
         constexpr std::uintptr_t kFrame=0x65A2B48;
-        // Renderer data: vertex holder +0x08, index holder +0x10; holder:
-        // ID3D11Buffer at +0x00, byte offset +0x48 (engine draw 1D8ECA0).
-        constexpr std::size_t kVertexHolder=0x08,kIndexHolder=0x10,kHolderOffset=0x48;
+        // Renderer data: vertex holder +0x08; holder: ID3D11Buffer at +0x00,
+        // byte offset +0x48 (engine draw 1D8ECA0). The index holder comes from
+        // decals::indexSource.
+        constexpr std::size_t kVertexHolder=0x08,kHolderOffset=0x48;
         // Vertex desc: nibble 0 stream size / 4, nibble 7 skin data offset / 4; flags from bit 44.
         constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44;
         constexpr std::uint32_t kMaxBones=60;
@@ -92,10 +93,12 @@ Out main(In v) {
     return o;
 }
 )";
-        // Each stain soaks the skin within its radius, its rim broken by
-        // value noise in bind space, so it never shows a perfect circle.
+        // Every mark is a capsule in bind space (a soak is one of zero length,
+        // a run a chain of them) that covers the skin within its radius, its
+        // rim broken by value noise in bind space, so a soak never shows a
+        // perfect circle and a run's width wanders along it.
         constexpr char kPixelShader[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 stain[16]; float4 look[16]; };
+cbuffer Stains : register(b11) { uint4 count; float4 head[192]; float4 tail[192]; };
 struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(float3 x) {
@@ -105,10 +108,12 @@ float noise(float3 x) {
 }
 float4 main(In i) : SV_Target0 {
     float cover = 0.0;
+    float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
     for (uint n = 0; n < count.x; ++n) {
-        float d = distance(i.bind, stain[n].xyz) / stain[n].w;
-        float rim = (noise(i.bind * 0.7 + look[n].y * 31.7) - 0.5) * 0.6;
-        cover = max(cover, look[n].x * saturate((1.0 - d + rim) * 3.0));
+        float3 a = head[n].xyz, ab = tail[n].xyz - a;
+        float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
+        float d = distance(i.bind, a + ab * t) / head[n].w;
+        cover = max(cover, tail[n].w * saturate((1.0 - d + rim) * 3.0));
     }
     if (cover <= 0.01) discard;
     // A tint the albedo is multiplied by: what is already there (skin, the
@@ -118,17 +123,24 @@ float4 main(In i) : SV_Target0 {
 )";
 
         // ---- Game-thread paint store ----
-        constexpr std::size_t kMaxShapes=16,kMaxStains=16;
-        struct Stain {float x,y,z,radius;float strength,seed,unused0,unused1;};
+        // A shape keeps its last kMaxMarks marks; a new one past that replaces
+        // the oldest. generation names each mark's write, so a run's handle to
+        // a mark that was replaced (or a shape that was cleared) does nothing.
+        constexpr std::size_t kMaxShapes=16,kMaxMarks=192;
+        struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;};
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
-            std::array<Stain,kMaxStains> stains{};std::size_t count{},next{};std::uint64_t touched{};
+            std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
+            std::size_t count{},next{};std::uint64_t touched{};
         };
         std::uint64_t paintClock{};
+        std::uint32_t markClock{};
         std::array<Painted,kMaxShapes> painted{};
-        std::uint32_t seedCounter{};
         // One frame's draw list, written by publish, read by the hook.
-        struct DrawShape {RE::NiAVObject* shape{};std::array<Stain,kMaxStains> stains{};std::uint32_t count{};};
+        struct DrawShape {
+            RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};
+            std::array<Capsule,kMaxMarks> marks{};std::uint32_t count{};
+        };
         struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};};
         std::array<Snapshot,2> snapshots{};
         std::atomic<std::uint32_t> published{0};
@@ -180,7 +192,7 @@ float4 main(In i) : SV_Target0 {
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=180*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
-            buffer.ByteWidth=(1+2*kMaxStains)*16;
+            buffer.ByteWidth=static_cast<UINT>((1+2*kMaxMarks)*16);
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
             // Multiply: albedo * tint.
@@ -262,26 +274,28 @@ float4 main(In i) : SV_Target0 {
             if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
             const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
             if(!(desc&kSkinned)||!(desc&kHasPosition)){++shapesStale;return;}
-            void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=at<void*>(data,kIndexHolder);
+            // The triangles the engine draws: a dismembered shape's index
+            // source leaves the hidden parts out, so no mark is drawn where a
+            // severed limb was.
+            void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=d.indexHolder;
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
-            const auto triangles=at<std::uint32_t>(d.shape,kTriangles);
             auto* layout=layoutFor(device,desc);
-            if(!vb||!ib||!triangles||!layout){++shapesStale;return;}
+            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
             if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
-            // The stain buffer is laid out as count, centres (xyz, radius), then looks.
-            struct {std::uint32_t count[4];float centre[kMaxStains][4];float look[kMaxStains][4];} cb{};
+            // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
+            struct {std::uint32_t count[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];} cb{};
             cb.count[0]=d.count;
             for(std::uint32_t i=0;i<d.count;++i) {
-                const auto& s=d.stains[i];
-                cb.centre[i][0]=s.x;cb.centre[i][1]=s.y;cb.centre[i][2]=s.z;cb.centre[i][3]=s.radius;
-                cb.look[i][0]=s.strength;cb.look[i][1]=s.seed;
+                const auto& m=d.marks[i];
+                cb.head[i][0]=m.ax;cb.head[i][1]=m.ay;cb.head[i][2]=m.az;cb.head[i][3]=m.radius;
+                cb.tail[i][0]=m.bx;cb.tail[i][1]=m.by;cb.tail[i][2]=m.bz;cb.tail[i][3]=m.strength;
             }
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
             c->IASetInputLayout(layout);
             c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
-            c->DrawIndexedInstanced(triangles*3,instances,0,0,0);
+            c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
             ++shapesDrawn;
         }
 
@@ -378,6 +392,37 @@ float4 main(In i) : SV_Target0 {
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
 
+    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        if(!gbufferEnd||!shape||!(radius>0.0f))return {};
+        try {
+            Painted* slot=nullptr;
+            for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
+            if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
+            if(!slot) {
+                // The shape painted longest ago gives way.
+                slot=&painted[0];
+                for(auto& p:painted)if(p.touched<slot->touched)slot=&p;
+                *slot=Painted{};
+            }
+            if(!slot->shape){slot->shape.reset(shape);slot->actor=actor.GetFormID();}
+            slot->touched=++paintClock;
+            const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
+            ++slot->next;
+            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f)};
+            if(++markClock==0)++markClock;
+            slot->generation[index]=markClock;
+            return {static_cast<std::uint32_t>(slot-painted.data()),static_cast<std::uint32_t>(index),markClock};
+        }catch(...){return {};}
+    }
+
+    void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept {
+        if(!handle.generation||handle.slot>=kMaxShapes||handle.index>=kMaxMarks)return;
+        auto& p=painted[handle.slot];
+        if(!p.shape||p.generation[handle.index]!=handle.generation)return;
+        auto& m=p.marks[handle.index];
+        m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);
+    }
+
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
         try {
@@ -389,25 +434,11 @@ float4 main(In i) : SV_Target0 {
                 const decals::SkinSession posedOnce;
                 count=decals::bindPoints(root,point,radius,found.data(),found.size());
             }
-            const auto form=actor.GetFormID();
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
-                Painted* slot=nullptr;
-                for(auto& p:painted)if(p.shape.get()==hit.shape){slot=&p;break;}
-                if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
-                if(!slot) {
-                    // The shape painted longest ago gives way.
-                    slot=&painted[0];
-                    for(auto& p:painted)if(p.touched<slot->touched)slot=&p;
-                    *slot=Painted{};
-                }
-                if(!slot->shape){slot->shape.reset(hit.shape);slot->actor=form;}
-                slot->touched=++paintClock;
                 // Within its radius the stain thins with the distance from the skin.
                 const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
-                Stain s{hit.bind.x,hit.bind.y,hit.bind.z,radius,std::clamp(strength*reached,0.0f,1.0f),static_cast<float>(++seedCounter%97),0,0};
-                slot->stains[slot->count<kMaxStains?slot->count++:slot->next%kMaxStains]=s;
-                ++slot->next;
+                mark(actor,hit.shape,hit.bind,hit.bind,radius,strength*reached);
             }
         }catch(...){spdlog::error("Surface paint: soaking a wound failed");}
     }
@@ -421,8 +452,12 @@ float4 main(In i) : SV_Target0 {
             next.count=0;
             for(const auto& p:painted) {
                 if(!p.shape||!p.count)continue;
+                const auto source=decals::indexSource(p.shape.get());
+                if(!source.holder||!source.count)continue;
                 auto& d=next.shapes[next.count++];
-                d.shape=p.shape.get();d.count=static_cast<std::uint32_t>(p.count);d.stains=p.stains;
+                d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;
+                d.count=static_cast<std::uint32_t>(p.count);
+                std::copy_n(p.marks.begin(),p.count,d.marks.begin());
             }
             published.store(writing,std::memory_order_release);
         }catch(...){}

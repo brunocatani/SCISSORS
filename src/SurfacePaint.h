@@ -30,6 +30,13 @@ namespace scissors::surface_paint {
     // Game thread. Blood soaks into the skin around point (world), radius in
     // game units, strength 0..1, on every body shape of the actor it reaches.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    // Game thread. One mark on a shape: a capsule from `from` to `to` in the
+    // shape's bind space (decals::PosedShape::bind). A shape keeps its last 192
+    // marks. The handle lets the caller move the mark's end while it is the
+    // same mark; once replaced, extend does nothing.
+    struct Mark {std::uint32_t slot{},index{},generation{};};
+    Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
+    void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
     // Game thread, every frame: what the next world render paints.
     void publish() noexcept;
     // Game thread, first frame after a save load or new game.

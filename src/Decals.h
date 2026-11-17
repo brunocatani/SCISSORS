@@ -3,6 +3,7 @@
 #include <RE/Bethesda/TESForms.h>
 #include <RE/NetImmerse/NiAVObject.h>
 #include <cstdint>
+#include <span>
 
 // The game's own decal placement (BGSDecalManager), driven with an explicit
 // frame instead of the vanilla random roll.
@@ -74,8 +75,24 @@ namespace scissors::decals {
     // its bind space (the stored vertex frame the skinning shader reads) through
     // the nearest posed triangle. Face parts (dynamic positions) are skipped.
     // Same threads as crossSkin; returns how many were written.
-    struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};};
+    // triangle and weights: the nearest posed triangle (index into the shape's
+    // drawn index list / 3) and the point's barycentric weights on it.
+    struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};std::uint32_t triangle{};RE::NiPoint3 weights{};};
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept;
+    // One statically skinned shape as this thread's open SkinSession poses it:
+    // world positions, stored (bind) positions and normals (normals empty when
+    // the shape stores none), and the index list it draws (a dismembered
+    // shape's visible triangles only). Valid until the session closes.
+    struct PosedShape {
+        std::span<const RE::NiPoint3> world,bind,normals;std::span<const std::uint16_t> indices;
+    };
+    bool posedShape(RE::NiAVObject* shape,PosedShape& out) noexcept;
+    // The index buffer holder and index count the shape draws with: a
+    // dismembered sub-index shape's custom buffer (hidden parts left out),
+    // else its own. Holder layout: ID3D11Buffer* +0x00, byte offset +0x48.
+    // Game thread.
+    struct IndexSource {void* holder{};std::uint32_t count{};};
+    IndexSource indexSource(RE::NiAVObject* shape) noexcept;
     // While one is alive on a thread, crossSkin and place on that thread pose
     // each skinned mesh once and reuse it. Open one around a single hit's or
     // placement's synchronous work only, never across frames: the actor's

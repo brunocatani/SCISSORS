@@ -4,6 +4,7 @@
 #include "BloodPools.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
+#include "BodyRuns.h"
 #include "SurfacePaint.h"
 #include "WoundBones.h"
 #include <F4SE/F4SE.h>
@@ -990,6 +991,11 @@ namespace scissors::blood {
         std::uint64_t sitesStarted{},jetsStarted{},sitesLost{};
         // Soaked skin around a wound (surface_paint), game units.
         constexpr float kSoakRadius=3.0f,kSoakPerSize=2.5f,kStumpSoakRadius=8.0f;
+        // How far a run from a wound can flow (body_runs), game units.
+        constexpr float kRunVolume=14.0f,kRunVolumePerSize=10.0f,kStumpRunVolume=30.0f;
+        constexpr int kStumpRuns=3;
+        constexpr float kRunDripSpeed=20.0f;     // a drop leaving the skin, game units per second
+        double lastRunStep{};
         double lastSiteStep{};
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now) {
             auto* actor=woundable(hit.target);
@@ -1007,8 +1013,10 @@ namespace scissors::blood {
             sites[siteCount++]={hit.target,bone,wound_bones::toLocal(frame,point),wound_bones::directionToLocal(frame,normal),now,
                 size,spatter.next(),0.0f,0.0f,jet,false};
             ++sitesStarted;if(jet)++jetsStarted;
-            // The skin around an open wound soaks with its blood.
+            // The skin around an open wound soaks with its blood, and blood runs down from it.
             surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
+            for(int run=0;run<(jet?2:1);++run)
+                body_runs::start(*actor,point,kRunVolume+kRunVolumePerSize*size,static_cast<std::uint32_t>(spatter.next()*1e6f));
         }
         // Severed limbs, queued from the strike's thread for the game thread.
         std::mutex stumpLock;
@@ -1038,6 +1046,8 @@ namespace scissors::blood {
             sites[siteCount++]={target,bone,Vec{0.0f,0.0f,0.0f},Vec{1.0f,0.0f,0.0f},now,2.0f,spatter.next(),0.0f,0.0f,true,true};
             ++sitesStarted;++jetsStarted;++stumpsStarted;
             surface_paint::soak(*actor,bones[bone]->world.translate,kStumpSoakRadius,1.0f);
+            for(int run=0;run<kStumpRuns;++run)
+                body_runs::start(*actor,bones[bone]->world.translate,kStumpRunVolume,static_cast<std::uint32_t>(spatter.next()*1e6f));
         }
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
@@ -1163,6 +1173,7 @@ namespace scissors::blood {
         dropCount=0;stainCount=0;siteCount=0;
         for(auto& s:scenes)s.id=0;
         surface_paint::clearSession();
+        body_runs::clear();
         {std::scoped_lock lock(stumpLock);severedCount=0;}
         blood_pools::clearSession();
     }
@@ -1229,8 +1240,14 @@ namespace scissors::blood {
                 {std::scoped_lock lock(stumpLock);cuts=severedCount;std::copy_n(severedLimbs.begin(),cuts,cut.begin());severedCount=0;}
                 for(std::size_t i=0;i<cuts;++i)startStump(cut[i].first,cut[i].second,now);
                 bleedSites(now);
+                // Runs that fall off the skin where it faces down drip into the world.
+                std::array<body_runs::Fall,8> falls{};
+                const float runStep=static_cast<float>(std::clamp(now-lastRunStep,0.0,kLongestSiteStep));
+                lastRunStep=now;
+                const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
+                for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();}
+            else {dropCount=0;stainCount=0;siteCount=0;surface_paint::clearSession();body_runs::clear();}
             surface_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));
             decals::followHeads();

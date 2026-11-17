@@ -275,7 +275,7 @@ namespace scissors::decals {
         // skinning shader reads), decoded from the CPU copy (block 5).
         struct SkinnedMesh {
             void* mesh{};void* rendererData{};std::uint16_t vertices{};bool usable{};std::uint32_t triangles{};
-            std::vector<RE::NiPoint3> world,bind;std::vector<std::uint16_t> indices;
+            std::vector<RE::NiPoint3> world,bind,normals;std::vector<std::uint16_t> indices;
         };
         constexpr std::uint64_t kFullPrecision=1ull<<54;
         float halfToFloat(std::uint16_t h) {
@@ -288,9 +288,21 @@ namespace scissors::decals {
             float out{};std::memcpy(&out,&bits,4);return out;
         }
         // Stored positions at vertex offset 0: half4 (xyz, bitangent.x) or float4 at full precision.
-        bool decodeBind(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind) {
+        // Stored normals (when the desc has them) at nibble 4 * 4: unorm bytes, n = b / 255 * 2 - 1.
+        bool decodeBind(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind,std::vector<RE::NiPoint3>& normals) {
             const std::size_t stride=static_cast<std::size_t>(desc&0xF)*4;
+            normals.clear();
             if(!vertices||!(desc&kHasPosition)||stride<8)return false;
+            if(desc&kHasNormal) {
+                const std::size_t offset=static_cast<std::size_t>((desc>>16)&0xF)*4;
+                if(offset+3<stride) {
+                    normals.resize(count);
+                    for(std::size_t i=0;i<count;++i) {
+                        const auto* n=reinterpret_cast<const std::uint8_t*>(vertices+i*stride+offset);
+                        normals[i]={n[0]/127.5f-1.0f,n[1]/127.5f-1.0f,n[2]/127.5f-1.0f};
+                    }
+                }
+            }
             bind.resize(count);
             for(std::size_t i=0;i<count;++i) {
                 const std::byte* v=vertices+i*stride;
@@ -343,7 +355,7 @@ namespace scissors::decals {
                 for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
                 entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
                 entry.triangles=triangles;entry.usable=true;
-                if(!decodeBind(reinterpret_cast<const std::byte*>(blocks[5]),engine.vertexDesc(mesh),vertices,entry.bind))entry.bind.clear();
+                if(!decodeBind(reinterpret_cast<const std::byte*>(blocks[5]),engine.vertexDesc(mesh),vertices,entry.bind,entry.normals)){entry.bind.clear();entry.normals.clear();}
             }
             if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
             engine.releaseReadBack(engine.renderer,blocks);
@@ -969,8 +981,29 @@ namespace scissors::decals {
             if(bestTriangle==SIZE_MAX)return;
             const auto &a=mesh->bind[mesh->indices[bestTriangle*3]],&b=mesh->bind[mesh->indices[bestTriangle*3+1]],&c=mesh->bind[mesh->indices[bestTriangle*3+2]];
             out.points[out.count++]={static_cast<RE::NiAVObject*>(object),
-                {a.x*weights.x+b.x*weights.y+c.x*weights.z,a.y*weights.x+b.y*weights.y+c.y*weights.z,a.z*weights.x+b.z*weights.y+c.z*weights.z},std::sqrt(best)};
+                {a.x*weights.x+b.x*weights.y+c.x*weights.z,a.y*weights.x+b.y*weights.y+c.y*weights.z,a.z*weights.x+b.z*weights.y+c.z*weights.z},std::sqrt(best),
+                static_cast<std::uint32_t>(bestTriangle),weights};
         }
+    }
+    bool posedShape(RE::NiAVObject* shape,PosedShape& out) noexcept {
+        if(!faces||!shape)return false;
+        try {
+            const auto* mesh=skinnedMesh(shape);
+            if(!mesh||mesh->bind.size()!=mesh->world.size())return false;
+            out.world=mesh->world;out.bind=mesh->bind;out.normals=mesh->normals;
+            out.indices=std::span<const std::uint16_t>(mesh->indices.data(),static_cast<std::size_t>(mesh->triangles)*3);
+            return true;
+        }catch(...) {return false;}
+    }
+    IndexSource indexSource(RE::NiAVObject* shape) noexcept {
+        if(!faces||!shape)return {};
+        try {
+            void* rendererData=at<void*>(shape,kRendererData);
+            if(!rendererData)return {};
+            void* custom=vcall<void*>(shape,0x200);void* subIndex=vcall<void*>(shape,0x68);
+            if(custom&&subIndex)return {custom,at<std::uint32_t>(subIndex,0x1C0)};
+            return {at<void*>(rendererData,0x10),at<std::uint32_t>(shape,kTriangles)*3};
+        }catch(...) {return {};}
     }
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept {
         if(!faces||!skin||!out||!capacity||!(reach>0.0f))return 0;
