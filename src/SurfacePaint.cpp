@@ -191,7 +191,7 @@ Out main(In i) {
         // of a shot, on the same line) the hole's cone does not reach.
         if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
-        float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * 0.25;
+        float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * hole[k * 4 + 3].y;
         open += ragged;
         if (open > 1.35) continue;
         float fresh = wetness(hole[k * 4 + 3].x);
@@ -248,7 +248,8 @@ Out main(In i) {
         // the body, unit `across` perpendicular to it, the two radii and depth.
         constexpr std::size_t kMaxHoles=16;
         constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
-        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made;};
+        // ragged: how far the opening's edge wanders, in radii (torn exits more).
+        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged;};
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
@@ -446,7 +447,7 @@ Out main(In i) {
                 cb.hole[i*4][0]=h.cx;cb.hole[i*4][1]=h.cy;cb.hole[i*4][2]=h.cz;cb.hole[i*4][3]=h.rAcross;
                 cb.hole[i*4+1][0]=h.ax;cb.hole[i*4+1][1]=h.ay;cb.hole[i*4+1][2]=h.az;cb.hole[i*4+1][3]=h.depth;
                 cb.hole[i*4+2][0]=h.mx;cb.hole[i*4+2][1]=h.my;cb.hole[i*4+2][2]=h.mz;cb.hole[i*4+2][3]=h.rSide;
-                cb.hole[i*4+3][0]=h.made;
+                cb.hole[i*4+3][0]=h.made;cb.hole[i*4+3][1]=h.ragged;
             }
             cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
             for(std::uint32_t i=0;i<d.count;++i) {
@@ -628,7 +629,7 @@ Out main(In i) {
         }
     }
 
-    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth) noexcept {
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged) noexcept {
         if(!gbufferEnd||!(radiusAcross>0.0f)||!(radiusSide>0.0f)||!(depth>0.0f))return;
         try {
             auto* root=actor.Get3D();
@@ -653,7 +654,7 @@ Out main(In i) {
             const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
             ++slot->holeNext;
             const auto& c=nearest->bind;
-            slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow()};
+            slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged};
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 

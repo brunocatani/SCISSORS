@@ -5,6 +5,7 @@
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include "BodyRuns.h"
+#include "Calibres.h"
 #include "SurfacePaint.h"
 #include "WorldPaint.h"
 #include "WoundBones.h"
@@ -96,6 +97,26 @@ namespace scissors::blood {
         constexpr const char* kCauses[]{"ballistic","shotgun","laser","plasma","flame","syringe","shrapnel","plasma blast","bloodless",
             "knife","sword","machete","shishkebab","axe","ripper","fist","boxing glove","knuckles","power fist","gauntlet",
             "light blunt","blunt","sledgehammer","super sledge","gun bash","bite","small bite","scratch","claw","pincer","sting","crush","heavy crush","none"};
+        // Rounds (calibres::kRows, Flying BRICKS' registry), resolved at data
+        // ready and read-only afterwards: a bullet's diameter and energy, by the
+        // vanilla ammunition form or by the projectile form a round fires.
+        struct Round {const RE::TESForm* form{};float diameter{},energy{};};
+        std::vector<Round> rounds;
+        std::atomic<bool> roundsBound{false};
+        const Round* roundOf(std::uint32_t ammoForm) {
+            if(!ammoForm||!roundsBound.load(std::memory_order_acquire))return nullptr;
+            const auto find=[](const RE::TESForm* form)->const Round* {
+                const auto it=std::lower_bound(rounds.begin(),rounds.end(),form,[](const Round& r,const RE::TESForm* f){return r.form<f;});
+                return it!=rounds.end()&&it->form==form?&*it:nullptr;
+            };
+            auto* ammo=RE::TESForm::GetFormByID(ammoForm);
+            if(!ammo)return nullptr;
+            if(const Round* r=find(ammo))return r;
+            auto* record=ammo->As<RE::TESAmmo>();
+            return record&&record->data.projectile?find(record->data.projectile):nullptr;
+        }
+        // A shotgun hit is one pellet (00 buck), not the shell's bore, and carries its share of the shell's energy.
+        constexpr float kPelletDiameter=0.33f,kPellets=9.0f;
         // Fallout4.esm keywords (KYWD) the classification reads, resolved at data ready.
         enum class Keyword : std::uint8_t {
             Knife,Switchblade,Machete,ChineseSword,RevolutionarySword,Shishkebab,ShishkebabType,Ripper,RipperType,HandySaw,HandyPincher,
@@ -144,6 +165,14 @@ namespace scissors::blood {
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{};
             bool skin{},exits{},grazes{},ghoul{};
         };
+        // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
+        struct Bore {float diameter{},energy{};bool known{};};
+        Bore boreOf(const Hit& hit) {
+            const Round* round=roundOf(hit.ammo);
+            if(!round)return {};
+            if(hit.cause==Cause::Shotgun)return {kPelletDiameter,round->energy/kPellets,true};
+            return {round->diameter,round->energy,true};
+        }
         // Blows build on each other: each earlier blow on the same target
         // within kBlowMemoryMs of the last one makes the next wound larger
         // (kBlowGrowth of its family's size range) and its spatter fuller
@@ -605,6 +634,8 @@ namespace scissors::blood {
             if(!placed){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(Spray::Stab)].fetch_add(1,std::memory_order_relaxed);
         }
+        // Bullet decal sizes from the round: entries over 0.22-0.50 in, exits up to 5000 ft-lb.
+        constexpr float kEntryDecalNarrow=0.22f,kEntryDecalWide=0.5f,kExitDecalEnergy=5000.0f;
         // Places a wound where its hit says: on the hit thread, or on the game
         // thread for a cut whose swing path never came.
         void placeNow(RE::Actor& target,const Hit& hit,Random& random) {
@@ -620,7 +651,9 @@ namespace scissors::blood {
                 auto exit=skinPlacement(skin,cell,hit.exit,mul(hit.exitOutward,-1.0f),true);
                 upright(exit,random);
                 const auto exitChoice=single(Family::NpcExit,random);
-                if(place(exit,exitChoice,skinSide(Family::NpcExit,exitChoice,random.next())))wounds.fetch_add(1,std::memory_order_relaxed);
+                const Bore bore=boreOf(hit);
+                const float exitSize=bore.known?std::clamp(bore.energy/kExitDecalEnergy,0.0f,1.0f):random.next();
+                if(place(exit,exitChoice,skinSide(Family::NpcExit,exitChoice,exitSize)))wounds.fetch_add(1,std::memory_order_relaxed);
                 else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             }
             if(placed){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);}
@@ -654,6 +687,9 @@ namespace scissors::blood {
             if(!hit.plan.valid||absorbed(hit))return;
             if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
             if(defer(hit))return;
+            // A bullet's entry art is as wide as its round within the family's range.
+            if(hit.plan.spray==Spray::Shot)if(const Bore bore=boreOf(hit);bore.known)
+                hit.plan.t=std::clamp((bore.diameter-kEntryDecalNarrow)/(kEntryDecalWide-kEntryDecalNarrow),0.0f,1.0f);
             placeNow(target,hit,random);
         }
         // Machines and Gen 1-2 synths have no skin or blood.
@@ -1142,7 +1178,13 @@ namespace scissors::blood {
         // The hole a wound opens (surface_paint::hole): a round bullet hole along
         // the shot, a wider one where it leaves, a slit across a stab's blade.
         enum class Opening {Entry,Exit,Stab,None};
-        constexpr float kBulletHole=0.25f,kBulletHolePerSize=0.08f,kExitHoleGrowth=1.8f,kBulletDepth=2.5f,kExitDepth=2.0f;
+        // An entry is the bullet's own width (inches to game units: 2.54 / 1.428,
+        // halved for the radius); its exit opens wider and tears more the more
+        // energy the round carries through. Without a known round, TTWVR's track
+        // (radius 0.20-0.23) grows a little with the damage.
+        constexpr float kRadiusPerInch=0.889f,kBulletHole=0.22f,kBulletHolePerSize=0.03f,kBulletDepth=2.5f,kExitDepth=2.0f;
+        constexpr float kExitGrowthBase=1.5f,kExitGrowthPerEnergy=1.0f/1500.0f,kExitGrowthMax=6.0f,kExitGrowthUnknown=1.8f;
+        constexpr float kEntryRagged=0.25f,kExitRagged=0.6f,kExitRaggedEnergy=3000.0f;
         constexpr float kStabHalfLength=0.8f,kStabHalfWidth=0.15f,kStabDepth=2.0f;
         void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size) {
             if(opening==Opening::None)return;
@@ -1150,11 +1192,18 @@ namespace scissors::blood {
             // A shot or stab goes in along its travel unless it runs nearly along the skin.
             if(opening!=Opening::Exit&&unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
             if(opening==Opening::Stab) {
-                surface_paint::hole(actor,point,into,hit.edge,kStabHalfLength,kStabHalfWidth,kStabDepth);
+                surface_paint::hole(actor,point,into,hit.edge,kStabHalfLength,kStabHalfWidth,kStabDepth,kEntryRagged);
                 return;
             }
-            const float radius=(kBulletHole+kBulletHolePerSize*size)*(opening==Opening::Exit?kExitHoleGrowth:1.0f);
-            surface_paint::hole(actor,point,into,Vec{},radius,radius,opening==Opening::Exit?kExitDepth:kBulletDepth);
+            const Bore bore=boreOf(hit);
+            const float entry=bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size;
+            if(opening==Opening::Entry) {
+                surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged);
+                return;
+            }
+            const float growth=bore.known?std::clamp(kExitGrowthBase+bore.energy*kExitGrowthPerEnergy,kExitGrowthBase,kExitGrowthMax):kExitGrowthUnknown;
+            const float ragged=kEntryRagged+(kExitRagged-kEntryRagged)*(bore.known?std::clamp(bore.energy/kExitRaggedEnergy,0.0f,1.0f):0.3f);
+            surface_paint::hole(actor,point,into,Vec{},entry*growth,entry*growth,kExitDepth,ragged);
         }
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now,Opening opening) {
             auto* actor=woundable(hit.target);
@@ -1380,6 +1429,18 @@ namespace scissors::blood {
                 auto* form=RE::TESForm::GetFormByID(kKeywords[k]);
                 keywords[k]=form?form->As<RE::BGSKeyword>():nullptr;
                 if(!keywords[k])spdlog::warn("Blood: Fallout4.esm keyword {:06X} missing; its weapons fall back to their animation type",kKeywords[k]);
+            }
+            // Rounds of plugins not loaded are skipped; a bullet whose round is
+            // unknown keeps the damage-sized wound.
+            if(!roundsBound.load(std::memory_order_acquire)&&data) {
+                for(const auto& row:calibres::kRows) {
+                    const RE::TESForm* form=data->LookupModByName(row.plugin)?data->LookupForm(row.local,row.plugin):nullptr;
+                    if(form)rounds.push_back({form,row.diameterInches,row.energyFtLb});
+                }
+                std::sort(rounds.begin(),rounds.end(),[](const Round& a,const Round& b){return a.form<b.form;});
+                rounds.erase(std::unique(rounds.begin(),rounds.end(),[](const Round& a,const Round& b){return a.form==b.form;}),rounds.end());
+                roundsBound.store(true,std::memory_order_release);
+                spdlog::info("Blood: {} of {} rounds sized by their calibre",rounds.size(),calibres::kRows.size());
             }
             artBound.store(complete,std::memory_order_release);
             if(complete)spdlog::info("Blood art bound: {} texture sets from {}",bound,kPlugin);

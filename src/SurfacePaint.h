@@ -38,8 +38,9 @@ namespace scissors::surface_paint {
     // Game thread. A wound's opening on the skin nearest point (world): a
     // cavity along `into` (world, into the body), elliptical with
     // radiusAcross along `across` and radiusSide perpendicular to it,
-    // narrowing toward depth (game units). A shape keeps its last 16.
-    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth) noexcept;
+    // narrowing toward depth (game units); ragged: how far its edge wanders,
+    // in radii (0.25 a clean puncture, more for a torn exit). A shape keeps its last 16.
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged) noexcept;
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
     // Game thread, every frame: what the next world render paints.
