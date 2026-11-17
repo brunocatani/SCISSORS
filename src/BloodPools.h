@@ -11,9 +11,9 @@ namespace RE { class Actor; }
 // he lies dead and still. The ground under him is sampled into a heightfield
 // with ROCK's Surfaces raycasts, and the blood is a film on that heightfield
 // that runs to lower neighbours: it spreads, slows as it thins, runs downhill,
-// gathers in hollows and drips off edges. Each pool is drawn as one mesh of
-// its outline, a copy of Meshes/SCISSORS/BloodPool.nif whose geometry
-// is rebuilt while the blood moves.
+// gathers in hollows and drips off edges. The world pass (world_paint) draws
+// each pool's film into the G-buffer, handed over whenever it moves. Drops in
+// flight are still meshes, copies of Meshes/SCISSORS/BloodPool.nif.
 //
 // Thread model: game thread only (the blood update in ROCK's frame callback).
 namespace scissors::blood_pools {

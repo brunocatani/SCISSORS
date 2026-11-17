@@ -1,6 +1,7 @@
 #pragma once
 #include <RE/NetImmerse/NiPoint.h>
 #include <cstdint>
+#include <span>
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -36,7 +37,15 @@ namespace scissors::world_paint {
     // and length along it in game units (the art's whole canvas), layer the
     // catalogue variant.
     void stain(const RE::NiPoint3& point,const RE::NiPoint3& normal,const RE::NiPoint3& travel,float width,float length,std::uint16_t layer) noexcept;
-    // Game thread, every frame: the stains of the player's current space.
+    // Game thread. A blood pool's film (blood_pools' simulation): grid x grid
+    // points `cell` apart centred on origin, row by row; per point the film
+    // depth (game units, negative off the floor) and the ground height
+    // relative to origin.z. age: seconds since it began, for its darkening
+    // and drying. slot: the pool's own slot, below kMaxPools.
+    inline constexpr std::size_t kMaxPools=8;
+    void pool(std::size_t slot,const RE::NiPoint3& origin,std::span<const float> depth,std::span<const float> ground,int grid,float cell,float age) noexcept;
+    void removePool(std::size_t slot) noexcept;
+    // Game thread, every frame: the stains and pools of the player's current space.
     void publish() noexcept;
     void clearSession() noexcept;
     // Render thread, inside surface_paint's pass with its state saved:

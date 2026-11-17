@@ -84,6 +84,9 @@ StructuredBuffer<Stain> stains : register(t1);
 StructuredBuffer<uint4> cells : register(t2);
 StructuredBuffer<uint> listed : register(t3);
 Texture2DArray art : register(t4);
+struct Pool { float4 origin; float4 shape; };   // origin: world, cell size; shape: age, grid, first cell
+StructuredBuffer<Pool> pools : register(t5);
+StructuredBuffer<float2> poolCells : register(t6); // film depth less the iso level, ground height
 SamplerState artSampler : register(s0);
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
 float3 positionAt(int2 px, VOut v) {
@@ -110,7 +113,10 @@ Out main(VOut v) {
         if (entry.w == 0) break;
         if (all(asint(entry.xyz) == cube)) { found = true; break; }
     }
-    if (!found) discard;
+    if (!found && table.z == 0) discard;
+    float keep = 1.0, wet = 0.0;
+    float3 colour = float3(0, 0, 0);
+    if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
     float3 u = positionAt(px - int2(0, 1), v), b = positionAt(px + int2(0, 1), v);
@@ -118,8 +124,6 @@ Out main(VOut v) {
     float3 sy = length(b - p) < length(p - u) ? b - p : p - u;
     float3 n = normalize(cross(sx, sy));
     uint offset = entry.w & 0xFFFFF, count = entry.w >> 20;
-    float keep = 1.0, wet = 0.0, fresh = 0.0;
-    float3 colour = float3(0, 0, 0);
     [loop] for (uint i = 0; i < count; ++i) {
         Stain s = stains[listed[offset + i]];
         float3 d = p - s.centre.xyz;
@@ -141,6 +145,34 @@ Out main(VOut v) {
         wet = max(wet, a * w);
         keep *= 1.0 - a;
         if (keep < 0.002) break;
+    }
+    }
+    // Pools: the film sampled between its grid points, on its own ground, its
+    // edge where the depth crosses the iso level, one pixel wide (doc 04).
+    // Thin blood is lighter, thick darker, and it darkens over five minutes.
+    float footprint = max(length(pdx), length(pdy));
+    [loop] for (uint pi = 0; pi < table.z && keep >= 0.002; ++pi) {
+        Pool pool = pools[pi];
+        float3 q = p + (anchor.xyz - pool.origin.xyz);
+        float g = pool.shape.y, cell = pool.origin.w;
+        float2 at = q.xy / cell + (g - 1.0) * 0.5;
+        if (any(at < 0.0) || any(at > g - 1.0)) continue;
+        int2 i0 = min(int2(floor(at)), int(g) - 2);
+        float2 f = at - i0;
+        uint first = (uint)pool.shape.z + (uint)i0.y * (uint)g + (uint)i0.x;
+        float2 c00 = poolCells[first], c10 = poolCells[first + 1], c01 = poolCells[first + (uint)g], c11 = poolCells[first + (uint)g + 1];
+        float2 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+        if (abs(q.z - c.y) > 3.0) continue;
+        float slope = max(abs(c10.x - c00.x), abs(c01.x - c00.x)) / cell;
+        float a = saturate(c.x / max(slope * footprint, 1e-4) + 0.5);
+        if (a <= 0.0) continue;
+        float depthHere = c.x + 0.06;
+        float age = pool.shape.x;
+        float shade = (1.0 - 0.2 * smoothstep(0.16, 0.64, depthHere)) * (1.0 - 0.45 * saturate(age / 300.0));
+        a *= 0.85 + 0.15 * smoothstep(0.06, 0.224, depthHere);
+        colour += keep * a * float3(0.10, 0.006, 0.005) * shade;
+        wet = max(wet, a * (1.0 - smoothstep(180.0, 600.0, age)));
+        keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
     if (cover <= 0.004) discard;
@@ -170,6 +202,28 @@ Out main(VOut v) {
         std::atomic<std::uint32_t> published{0};
         std::uint64_t versionClock{};
         std::uint64_t laid{},dropped{},rebuilds{},overfull{};
+        // Pools: the newest film of each slot; published with their own
+        // version, every frame one changed (a pool moves at 45 Hz).
+        constexpr int kMaxPoolGrid=40;
+        struct PoolRecord {float origin[4];float shape[4];};
+        static_assert(sizeof(PoolRecord)==32);
+        struct PoolState {bool active{};RE::NiPoint3 origin{};float cell{},age{};int grid{};std::uint32_t space{};std::vector<std::array<float,2>> cells;};
+        std::array<PoolState,kMaxPools> poolStates{};
+        bool poolsDirty{};
+        struct PoolSnapshot {std::vector<PoolRecord> records;std::vector<std::array<float,2>> cells;std::uint64_t version{};};
+        std::array<PoolSnapshot,2> poolSnapshots{};
+        std::atomic<std::uint32_t> poolsPublished{0};
+        void buildPools(PoolSnapshot& out,std::uint32_t space) {
+            out.records.clear();out.cells.clear();
+            for(const auto& state:poolStates) {
+                if(!state.active||state.space!=space)continue;
+                PoolRecord r{{state.origin.x,state.origin.y,state.origin.z,state.cell},
+                    {state.age,static_cast<float>(state.grid),static_cast<float>(out.cells.size()),0.0f}};
+                out.records.push_back(r);
+                out.cells.insert(out.cells.end(),state.cells.begin(),state.cells.end());
+            }
+            out.version=++versionClock;
+        }
 
         std::uint32_t hashOf(std::int32_t x,std::int32_t y,std::int32_t z) {
             return (static_cast<std::uint32_t>(x)*73856093u)^(static_cast<std::uint32_t>(y)*19349663u)^(static_cast<std::uint32_t>(z)*83492791u);
@@ -243,6 +297,8 @@ Out main(VOut v) {
             ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* listBuffer{};
             ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* listView{};
             ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
+            ID3D11Buffer* poolBuffer{};ID3D11Buffer* poolCellBuffer{};ID3D11ShaderResourceView* poolView{};ID3D11ShaderResourceView* poolCellView{};
+            std::uint64_t poolsUploaded{};std::uint32_t poolCount{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* noDepth{};ID3D11RasterizerState* raster{};
             std::uint32_t stainCount{};
         } gpu;
@@ -291,7 +347,9 @@ Out main(VOut v) {
             if(FAILED(device->CreateBuffer(&constants,nullptr,&gpu.constants)))return false;
             if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView)||
                 !structured(device,16,kTableSize,gpu.cellBuffer,gpu.cellView)||
-                !structured(device,4,kMaxListed,gpu.listBuffer,gpu.listView))return false;
+                !structured(device,4,kMaxListed,gpu.listBuffer,gpu.listView)||
+                !structured(device,sizeof(PoolRecord),kMaxPools,gpu.poolBuffer,gpu.poolView)||
+                !structured(device,8,static_cast<UINT>(kMaxPools*kMaxPoolGrid*kMaxPoolGrid),gpu.poolCellBuffer,gpu.poolCellView))return false;
             if(!createArt(device)){spdlog::error("World paint: the stain art could not be made into a texture");return false;}
             D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_ANISOTROPIC;sampler.MaxAnisotropy=8;
             sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
@@ -391,16 +449,39 @@ Out main(VOut v) {
                 published.store(current^1u,std::memory_order_release);
                 dirty=false;publishedSpace=space;lastBuild=now;
             }else snapshots[current].clock=now;
+            if(poolsDirty||space!=publishedSpace) {
+                const auto pc=poolsPublished.load(std::memory_order_relaxed);
+                buildPools(poolSnapshots[pc^1u],space);
+                poolsPublished.store(pc^1u,std::memory_order_release);
+                poolsDirty=false;
+            }
         }catch(...){}
     }
 
     void clearSession() noexcept {
         kept.clear();keptNext=0;dirty=true;
+        for(auto& state:poolStates)state=PoolState{};
+        poolsDirty=true;
+    }
+
+    void pool(std::size_t slot,const RE::NiPoint3& origin,std::span<const float> depth,std::span<const float> ground,int grid,float cell,float age) noexcept {
+        try {
+            if(slot>=kMaxPools||grid<2||grid>kMaxPoolGrid||depth.size()!=static_cast<std::size_t>(grid*grid)||ground.size()!=depth.size())return;
+            auto& state=poolStates[slot];
+            state.active=true;state.origin=origin;state.cell=cell;state.age=age;state.grid=grid;state.space=spaceOfPlayer();
+            state.cells.resize(depth.size());
+            for(std::size_t i=0;i<depth.size();++i)state.cells[i]={depth[i],ground[i]};
+            poolsDirty=true;
+        }catch(...){++dropped;}
+    }
+
+    void removePool(std::size_t slot) noexcept {
+        if(slot<kMaxPools&&poolStates[slot].active){poolStates[slot]=PoolState{};poolsDirty=true;}
     }
 
     bool pending() noexcept {
         const auto& s=snapshots[published.load(std::memory_order_acquire)];
-        return !s.records.empty();
+        return !s.records.empty()||!poolSnapshots[poolsPublished.load(std::memory_order_acquire)].records.empty();
     }
 
     void render(const Frame& frame) noexcept {
@@ -409,7 +490,8 @@ Out main(VOut v) {
                 ++frames;
                 auto* c=frame.context;
                 const auto& s=snapshots[published.load(std::memory_order_acquire)];
-                if(s.records.empty()||!frame.depth||!frame.width||!frame.height)return;
+                const auto& pools=poolSnapshots[poolsPublished.load(std::memory_order_acquire)];
+                if((s.records.empty()&&pools.records.empty())||!frame.depth||!frame.width||!frame.height)return;
                 if(!gpu.tried&&!create(frame.device))spdlog::error("World paint: creating its shaders and buffers failed; world blood is off");
                 if(!gpu.ready)return;
                 if(gpu.uploaded!=s.version) {
@@ -419,11 +501,16 @@ Out main(VOut v) {
                         !upload(c,gpu.listBuffer,s.listed.data(),std::min(s.listed.size(),kMaxListed)*4)){++failures;return;}
                     gpu.uploaded=s.version;gpu.stainCount=static_cast<std::uint32_t>(stains);
                 }
+                if(gpu.poolsUploaded!=pools.version) {
+                    if(!upload(c,gpu.poolBuffer,pools.records.data(),pools.records.size()*sizeof(PoolRecord))||
+                        !upload(c,gpu.poolCellBuffer,pools.cells.data(),pools.cells.size()*8)){++failures;return;}
+                    gpu.poolsUploaded=pools.version;gpu.poolCount=static_cast<std::uint32_t>(pools.records.size());
+                }
                 const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];} constants{
                     {s.anchor[0],s.anchor[1],s.anchor[2],kCube},
                     {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
                     {s.clock,kWetSeconds,kDrySeconds,0.0f},
-                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,0,0}};
+                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,0}};
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
                 D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
                 c->RSSetViewports(1,&viewport);
@@ -432,11 +519,11 @@ Out main(VOut v) {
                 c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
                 c->VSSetConstantBuffers(11,1,&gpu.constants);c->PSSetConstantBuffers(11,1,&gpu.constants);
-                ID3D11ShaderResourceView* views[5]{frame.depth,gpu.stainView,gpu.cellView,gpu.listView,gpu.artView};
-                c->PSSetShaderResources(0,5,views);c->PSSetSamplers(0,1,&gpu.sampler);
+                ID3D11ShaderResourceView* views[7]{frame.depth,gpu.stainView,gpu.cellView,gpu.listView,gpu.artView,gpu.poolView,gpu.poolCellView};
+                c->PSSetShaderResources(0,7,views);c->PSSetSamplers(0,1,&gpu.sampler);
                 c->DrawInstanced(6,frame.stereo?2u:1u,0,0);
-                ID3D11ShaderResourceView* none[5]{};
-                c->PSSetShaderResources(0,5,none);
+                ID3D11ShaderResourceView* none[7]{};
+                c->PSSetShaderResources(0,7,none);
                 ++drawn;
             }();
         }__except(EXCEPTION_EXECUTE_HANDLER){++failures;}

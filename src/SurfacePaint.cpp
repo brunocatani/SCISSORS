@@ -386,7 +386,7 @@ Out main(In i) {
             ID3D11Buffer* vb{};UINT stride{},offset{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11GeometryShader* gs{};ID3D11HullShader* hs{};ID3D11DomainShader* ds{};
             ID3D11Buffer* vsCb[2]{};ID3D11Buffer* psCb{};
-            ID3D11ShaderResourceView* psViews[5]{};ID3D11SamplerState* psSampler{};
+            ID3D11ShaderResourceView* psViews[7]{};ID3D11SamplerState* psSampler{};
             D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewportCount{D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE};
             explicit SavedState(ID3D11DeviceContext* context):c(context) {
                 c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
@@ -396,7 +396,7 @@ Out main(In i) {
                 c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);
                 c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
                 c->VSGetConstantBuffers(10,2,vsCb);c->PSGetConstantBuffers(11,1,&psCb);
-                c->PSGetShaderResources(0,5,psViews);c->PSGetSamplers(0,1,&psSampler);c->RSGetViewports(&viewportCount,viewports);
+                c->PSGetShaderResources(0,7,psViews);c->PSGetSamplers(0,1,&psSampler);c->RSGetViewports(&viewportCount,viewports);
             }
             ~SavedState() {
                 c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
@@ -405,7 +405,7 @@ Out main(In i) {
                 c->IASetIndexBuffer(ib,ibFormat,ibOffset);
                 c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->GSSetShader(gs,nullptr,0);c->HSSetShader(hs,nullptr,0);c->DSSetShader(ds,nullptr,0);
                 c->VSSetConstantBuffers(10,2,vsCb);c->PSSetConstantBuffers(11,1,&psCb);
-                c->PSSetShaderResources(0,5,psViews);c->PSSetSamplers(0,1,&psSampler);c->RSSetViewports(viewportCount,viewports);
+                c->PSSetShaderResources(0,7,psViews);c->PSSetSamplers(0,1,&psSampler);c->RSSetViewports(viewportCount,viewports);
                 for(auto*& v:psViews)release(v);
                 release(psSampler);
                 for(auto*& v:rtv)release(v);

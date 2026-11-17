@@ -1,4 +1,5 @@
 #include "BloodPools.h"
+#include "WorldPaint.h"
 #include "Decals.h"
 #include "WoundBones.h"
 #include <REL/Relocation.h>
@@ -194,25 +195,18 @@ namespace scissors::blood_pools {
             bool simulating{},settled{},sourcesStopped{};
             // Set by advance() when a redraw is wanted; overdue is how far past its interval it is.
             bool buildWanted{};double overdue{};
-            std::uint32_t builds{},vertices{},triangles{};float radius{};
-            // fade: the corpse's fade node, which the pool's material fades
-            // with (a plain pointer in the material, so held here; declared
-            // first, released last). body: the corpse 3D it was taken from.
-            RE::NiPointer<RE::NiNode> fade;RE::NiAVObject* body{};
-            // shape: the drawn shape (none before the first build); retired:
-            // the one it replaced, out of the scene, held one build longer.
-            RE::NiPointer<RE::NiAVObject> shape,retired;RE::NiPointer<RE::NiNode> parent;bool attached{};
+            std::uint32_t builds{};
+            // parent: the corpse's root node, whose leaving the scene (his cell
+            // unloaded) ends the pool; body: the corpse 3D it was taken from.
+            RE::NiPointer<RE::NiNode> parent;RE::NiAVObject* body{};
             Pool()=default;Pool(const Pool&)=delete;Pool& operator=(const Pool&)=delete;
-            ~Pool() {
-                if(parent&&shape&&shape->parent==parent.get()){RE::NiPointer<RE::NiAVObject> detached;parent->DetachChild(shape.get(),detached);}
-            }
         };
         std::array<std::unique_ptr<Pool>,kMaxPools> pools{};
         // model: the loaded template; blueprint: its shape once prepared, which each pool copies.
         RE::NiPointer<RE::NiNode> model;RE::NiPointer<RE::NiAVObject> blueprint;bool blueprintFailed{};
         Random random{};
         std::uint64_t steps{},builds{},refused{},frames{},hidden{},deferred{};
-        double simulationMicroseconds{},buildMicroseconds{},meshMicroseconds{},frameMicroseconds{},worstFrameMicroseconds{},lastReport{};
+        double simulationMicroseconds{},buildMicroseconds{},frameMicroseconds{},worstFrameMicroseconds{},lastReport{};
 
         // The template shape: its material (Materials/SCISSORS/BloodPool.bgsm)
         // is the vanilla blood puddle's (wet, screen-space reflections, a
@@ -379,10 +373,6 @@ namespace scissors::blood_pools {
             return moved*0.5f*kCell*kCell;
         }
 
-        // The pool's outline: marching triangles over the grid at the iso
-        // depth, so its edge moves smoothly between grid points as blood
-        // arrives. Thin blood is lighter and lets the ground through; thick
-        // blood is darker, and it all darkens as it dries.
         #pragma pack(push,1)
         struct PackedVertex {
             std::uint16_t position[3],bitangentX;std::uint16_t uv[2];
@@ -393,92 +383,6 @@ namespace scissors::blood_pools {
         // Half positions, UVs, normals, tangents and colours: stride 24, UV at
         // 8, normal at 12, tangent at 16, colour at 20 (the desc's 4-byte units).
         constexpr std::uint64_t kDesc=(0x3Bull<<44)|(5ull<<24)|(4ull<<20)|(3ull<<16)|(2ull<<8)|6ull;
-        struct Mesh {
-            std::vector<PackedVertex> vertices;std::vector<std::uint16_t> indices;
-            std::array<int,kGrid*kGrid> point{},right{},up{},diagonal{};
-            float radius{};
-        };
-        Mesh mesh{};
-        int vertex(Mesh& m,const Pool& pool,int a,int b,float t,float age) {
-            const auto& pa=pool;
-            const int ax=a%kGrid,ay=a/kGrid,bx=b%kGrid,by=b/kGrid;
-            const float groundA=pa.kind[a]==Ground::Floor?pa.ground[a]:pa.ground[b];
-            const float groundB=pa.kind[b]==Ground::Floor?pa.ground[b]:pa.ground[a];
-            const float d=pa.depth[a]+(pa.depth[b]-pa.depth[a])*t;
-            const Vec p{-kHalf+(ax+(bx-ax)*t)*kCell,-kHalf+(ay+(by-ay)*t)*kCell,groundA+(groundB-groundA)*t+0.12f+std::min(d,0.8f)*0.6f+1.0f}; // TEMPORARY: lift above the ground rays' floor, under test
-            const Vec n=normalized(add(mul(pa.normal[a],1.0f-t),mul(pa.normal[b],t)),{0,0,1});
-            const Vec bitangent=normalized(sub(Vec{1,0,0},mul(n,n.x)),{1,0,0});
-            const Vec tangent=cross(bitangent,n);
-            const float shade=(1.0f-0.2f*smoothstep(kFilm,kFilm*4.0f,d))*(1.0f-0.45f*std::clamp(age/static_cast<float>(kDarkenSeconds),0.0f,1.0f));
-            const float alpha=0.85f+0.15f*smoothstep(kIso,kFilm*1.4f,d);
-            PackedVertex v{};
-            v.position[0]=toHalf(p.x);v.position[1]=toHalf(p.y);v.position[2]=toHalf(p.z);v.bitangentX=toHalf(bitangent.x);
-            v.uv[0]=toHalf(p.x/64.0f+0.5f);v.uv[1]=toHalf(0.5f-p.y/64.0f);
-            v.normal[0]=unitByte(n.x);v.normal[1]=unitByte(n.y);v.normal[2]=unitByte(n.z);v.bitangentY=unitByte(bitangent.y);
-            v.tangent[0]=unitByte(tangent.x);v.tangent[1]=unitByte(tangent.y);v.tangent[2]=unitByte(tangent.z);v.bitangentZ=unitByte(bitangent.z);
-            const auto c=static_cast<std::uint8_t>(std::lround(255.0f*shade));
-            v.color[0]=v.color[1]=v.color[2]=c;v.color[3]=static_cast<std::uint8_t>(std::lround(255.0f*alpha));
-            m.radius=std::max(m.radius,std::sqrt(dot(p,p)));
-            m.vertices.push_back(v);
-            return static_cast<int>(m.vertices.size()-1);
-        }
-        int pointVertex(Mesh& m,const Pool& pool,int a,float age) {
-            if(m.point[a]<0)m.point[a]=vertex(m,pool,a,a,0.0f,age);
-            return m.point[a];
-        }
-        int edgeVertex(Mesh& m,const Pool& pool,int a,int b,float va,float vb,float age) {
-            const int low=std::min(a,b),high=std::max(a,b);
-            int& slot=high-low==1?m.right[low]:high-low==kGrid?m.up[low]:m.diagonal[low];
-            if(slot<0)slot=vertex(m,pool,a,b,va/(va-vb),age);
-            return slot;
-        }
-        void buildMesh(const Pool& pool,float age) {
-            mesh.vertices.clear();mesh.indices.clear();mesh.radius=0;
-            mesh.point.fill(-1);mesh.right.fill(-1);mesh.up.fill(-1);mesh.diagonal.fill(-1);
-            const auto value=[&](int i){return pool.kind[i]==Ground::Floor?pool.depth[i]-kIso:-1.0f;};
-            const auto clip=[&](int a,int b,int c) {
-                const int corners[3]{a,b,c};const float values[3]{value(a),value(b),value(c)};
-                if(values[0]<=0&&values[1]<=0&&values[2]<=0)return;
-                int polygon[4];int count=0;
-                for(int e=0;e<3;++e) {
-                    const int u=e,v=(e+1)%3;
-                    if(values[u]>0)polygon[count++]=pointVertex(mesh,pool,corners[u],age);
-                    if((values[u]>0)!=(values[v]>0))polygon[count++]=edgeVertex(mesh,pool,corners[u],corners[v],values[u],values[v],age);
-                }
-                for(int k=1;k+1<count;++k) {
-                    mesh.indices.push_back(static_cast<std::uint16_t>(polygon[0]));
-                    mesh.indices.push_back(static_cast<std::uint16_t>(polygon[k]));
-                    mesh.indices.push_back(static_cast<std::uint16_t>(polygon[k+1]));
-                }
-            };
-            for(int y=0;y+1<kGrid;++y)for(int x=0;x+1<kGrid;++x) {
-                const int p00=y*kGrid+x,p10=p00+1,p01=p00+kGrid,p11=p01+1;
-                clip(p00,p10,p11);clip(p00,p11,p01);
-            }
-        }
-        // The pool's frame relative to its parent node, so it lies at its
-        // origin, upright and unscaled in the world.
-        void place(Pool& pool) {
-            const auto& frame=pool.parent->world;
-            const float s=frame.scale!=0.0f?frame.scale:1.0f;
-            auto& local=at<RE::NiTransform>(pool.shape.get(),kLocal);
-            local.rotate=frame.rotate.Transpose();
-            local.translate=toLocal(frame,pool.origin);
-            local.scale=1.0f/s;
-        }
-        // Every frame: the corpse root turns and shifts as his ragdoll settles
-        // and when he is moved, so the pool's local frame is renewed from his
-        // root's current world frame, and its world frame and bound are set
-        // flat at its origin for whichever comes first, the render or the
-        // engine's own update of his subtree (bench: placed only on rebuilds,
-        // the pool tilted with the body).
-        void anchor(Pool& pool) {
-            place(pool);
-            void* shape=pool.shape.get();
-            auto& world=at<RE::NiTransform>(shape,kWorld);
-            world.rotate.MakeIdentity();world.translate={pool.origin.x,pool.origin.y,pool.origin.z};world.scale=1.0f;
-            at<std::array<float,4>>(shape,kWorldBound)={pool.origin.x,pool.origin.y,pool.origin.z,at<std::array<float,4>>(shape,kModelBound)[3]};
-        }
         // A copy of the template shape, independent of it and of every other.
         RE::NiPointer<RE::NiAVObject> copyShape() {
             RE::NiCloningProcess cloning{};
@@ -529,22 +433,6 @@ namespace scissors::blood_pools {
                 reinterpret_cast<bool(*)(void*,void*)>(at<void**>(shader,0)[kSetupGeometrySlot/8])(shader,shape);
             return fresh;
         }
-        bool show(Pool& pool) {
-            if(mesh.indices.empty()||mesh.vertices.size()>0xFFFF)return true;
-            auto fresh=upload(mesh.vertices,mesh.indices,mesh.radius,pool.fade.get());
-            if(!fresh){++refused;return false;}
-            pool.retired=pool.shape;
-            pool.shape=fresh;
-            pool.parent->AttachChild(pool.shape.get(),false);
-            if(pool.retired&&pool.retired->parent==pool.parent.get()){RE::NiPointer<RE::NiAVObject> detached;pool.parent->DetachChild(pool.retired.get(),detached);}
-            pool.attached=true;
-            anchor(pool);
-            pool.radius=mesh.radius;
-            pool.vertices=static_cast<std::uint32_t>(mesh.vertices.size());pool.triangles=static_cast<std::uint32_t>(mesh.indices.size()/3);
-            ++pool.builds;
-            return true;
-        }
-
         Victim* victimOf(std::uint32_t form,bool create) {
             Victim* free{};Victim* oldest{};
             for(auto& v:victims) {
@@ -581,18 +469,11 @@ namespace scissors::blood_pools {
             // holds it flat on the floor each frame however the body turns.
             auto* parent=root?static_cast<RE::NiNode*>(vcall<void*>(root,0x20)):nullptr;
             if(!parent){++refused;return;}
-            void* fade=fadeNodeOf(root,0);
-            if(!fade){++refused;spdlog::warn("Blood pool for {:08X} skipped: his body has no drawn shape to fade with",victim.form);return;}
-            // Each build hangs a copy of the template shape alone under him:
-            // the culler draws a fade node's flattened geometry list (geomArray)
-            // instead of walking its children, so a mesh under a copied model
-            // root is never visited (bench render probe: no pass-builder call).
-            if(!copyShape()){++refused;spdlog::warn("Blood pool for {:08X} skipped: the template copy is not independent",victim.form);return;}
             std::size_t slot=0;
             for(std::size_t i=0;i<pools.size();++i){if(!pools[i]){slot=i;break;}if(pools[i]->created<pools[slot]->created)slot=i;}
             auto pool=std::make_unique<Pool>();
             pool->victim=victim.form;pool->created=now;
-            pool->fade.reset(static_cast<RE::NiNode*>(fade));pool->body=root;
+            pool->body=root;
             pool->parent.reset(parent);
             const Vec torso=bones[kTorsoBone]->world.translate;
             Vec centre=torso;float weight=1.0f;
@@ -649,16 +530,14 @@ namespace scissors::blood_pools {
         void report(double now) {
             if(now-lastReport<5.0)return;
             lastReport=now;
-            std::size_t active=0,shown=0;std::uint32_t triangles=0;
-            for(const auto& p:pools)if(p){++active;if(p->attached){++shown;triangles+=p->triangles;}}
+            std::size_t active=0;
+            for(const auto& p:pools)if(p)++active;
             if(!active&&!steps&&!builds&&!refused)return;
-            float radius=0.0f;for(const auto& p:pools)if(p&&p->attached)radius=std::max(radius,p->radius);
             const auto each=[](double total,std::uint64_t count){return count?total/static_cast<double>(count):0.0;};
-            spdlog::info("BLOOD pools={} shown={} triangles={} radius={:.1f} steps={} ({:.1f}us each) builds={} ({:.1f}us each: mesh {:.1f}, shape {:.1f}) "
-                "frames={} ({:.1f}us each, worst {:.1f}) offScreen={} deferred={} refused={}",active,shown,triangles,radius,steps,each(simulationMicroseconds,steps),builds,
-                each(buildMicroseconds,builds),each(meshMicroseconds,builds),each(buildMicroseconds-meshMicroseconds,builds),
-                frames,each(frameMicroseconds,frames),worstFrameMicroseconds,hidden,deferred,refused);
-            steps=builds=refused=frames=hidden=deferred=0;simulationMicroseconds=buildMicroseconds=meshMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
+            spdlog::info("BLOOD pools={} steps={} ({:.1f}us each) handed to the world pass={} ({:.1f}us each) "
+                "frames={} ({:.1f}us each, worst {:.1f}) offScreen={} deferred={} refused={}",active,steps,each(simulationMicroseconds,steps),builds,
+                each(buildMicroseconds,builds),frames,each(frameMicroseconds,frames),worstFrameMicroseconds,hidden,deferred,refused);
+            steps=builds=refused=frames=hidden=deferred=0;simulationMicroseconds=buildMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
         }
         double microsecondsSince(const LARGE_INTEGER& start) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
@@ -667,6 +546,7 @@ namespace scissors::blood_pools {
         }
         void drop(std::unique_ptr<Pool>& pool,const char* why) {
             spdlog::info("Blood pool for {:08X} removed ({}): poured {:.0f} units^3, dripped {:.0f}, {} builds",pool->victim,why,pool->poured,pool->dripped,pool->builds);
+            world_paint::removePool(static_cast<std::size_t>(&pool-pools.data()));
             pool.reset();
         }
         // The redraw interval for a pool seen from the headset, or a negative value while it is off screen.
@@ -684,25 +564,14 @@ namespace scissors::blood_pools {
         void advance(Services& services,const rock::api::core::Snapshot& frame,std::unique_ptr<Pool>& owner,std::uint32_t& raycasts,double now,float frameSeconds,const Vec& player,
             const View& view) {
             Pool& pool=*owner;pool.buildWanted=false;
-            if(pool.attached&&pool.shape->parent!=pool.parent.get()){drop(owner,"its cell unloaded");return;}
-            if(dot(sub(pool.origin,player),sub(pool.origin,player))>kDropDistance*kDropDistance){drop(owner,"far away");return;}
             // A rebuilt corpse 3D (after the death fall, on a reload) leaves the
-            // old one out of the scene: the pool moves to the new root and
-            // fades with its fade node.
+            // old one out of the scene: the pool follows his new root.
             if(auto* actor=actorOf(pool.victim)) {
                 auto* body=actor->Get3D();
-                auto* node=body&&body!=pool.body?static_cast<RE::NiNode*>(vcall<void*>(body,0x20)):nullptr;
-                if(void* fade=node?fadeNodeOf(body,0):nullptr) {
-                    if(pool.attached) {
-                        RE::NiPointer<RE::NiAVObject> detached;
-                        if(pool.shape->parent==pool.parent.get())pool.parent->DetachChild(pool.shape.get(),detached);
-                        if(void* shader=at<void*>(pool.shape.get(),kShader))at<void*>(shader,kFadeNode)=fade;
-                        node->AttachChild(pool.shape.get(),false);
-                    }
-                    pool.parent.reset(node);
-                    pool.fade.reset(static_cast<RE::NiNode*>(fade));pool.body=body; // the material names the new one before the old is released
-                }
+                if(auto* node=body&&body!=pool.body?static_cast<RE::NiNode*>(vcall<void*>(body,0x20)):nullptr){pool.parent.reset(node);pool.body=body;}
             }
+            if(pool.parent&&!pool.parent->parent){drop(owner,"its cell unloaded");return;}
+            if(dot(sub(pool.origin,player),sub(pool.origin,player))>kDropDistance*kDropDistance){drop(owner,"far away");return;}
             // A body carried off stops pouring here; one still falling starts
             // again where he comes to rest. One whose 3D is briefly gone (the
             // engine rebuilds a corpse's 3D after the death fall) keeps pouring.
@@ -754,14 +623,13 @@ namespace scissors::blood_pools {
             Pool& pool=*owner;pool.buildWanted=false;
             const float age=static_cast<float>(now-pool.simulationStart);
             LARGE_INTEGER start{};QueryPerformanceCounter(&start);
-            buildMesh(pool,age);
-            meshMicroseconds+=microsecondsSince(start);
-            const bool shown=show(pool);
-            buildMicroseconds+=microsecondsSince(start);++builds;
+            // The film as the world pass draws it: depth over the iso level on
+            // the floor (negative elsewhere, which closes the edge), and the ground.
+            std::array<float,kGrid*kGrid> value{};
+            for(int i=0;i<kGrid*kGrid;++i)value[i]=pool.kind[i]==Ground::Floor?pool.depth[i]-kIso:-1.0f;
+            world_paint::pool(static_cast<std::size_t>(&owner-pools.data()),pool.origin,value,pool.ground,kGrid,kCell,age);
+            buildMicroseconds+=microsecondsSince(start);++builds;++pool.builds;
             pool.lastBuild=now;pool.movedSinceBuild=0;
-            if(!shown){drop(owner,"renderer data refused");return;}
-            // The new shape is placed before it is drawn, as advance's anchor did for the old one.
-            if(pool.attached)anchor(pool);
         }
 
         // Drops in flight: one shape per victim under his root, rebuilt every
@@ -998,7 +866,6 @@ namespace scissors::blood_pools {
                 if(dot(moved,moved)>kStillSpeed*kStillSpeed||victim.stillSince==0){victim.stillSince=now;continue;}
                 if(now-victim.stillSince<kStillSeconds||now-victim.deadSince<kDeadSeconds)continue;
                 spdlog::info("Blood pool: {:08X} lies still at ({:.1f},{:.1f},{:.1f})",victim.form,torso.x,torso.y,torso.z);
-                if(!blueprint){victim.pooled=true;continue;} // prepare() found no template at data ready
                 start(victim,*actor,bones,now);
             }
             View view{};
@@ -1008,7 +875,6 @@ namespace scissors::blood_pools {
             }
             for(auto& pool:pools) {
                 if(pool)advance(services,frame,pool,raycasts,now,frameSeconds,here,view);
-                if(pool&&pool->attached)anchor(*pool);
             }
             for(std::size_t built=0;built<kBuildsPerFrame;++built) {
                 std::unique_ptr<Pool>* next=nullptr;
