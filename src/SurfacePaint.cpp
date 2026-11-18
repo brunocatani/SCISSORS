@@ -208,9 +208,12 @@ Out main(In i) {
         // fragment inside the opening marches the view ray down the cavity in
         // 14 steps until it meets the wall or the bottom, and shows the wall
         // at that depth: torn skin, fat, muscle, then dark, darker the deeper
-        // (1 - 0.7 depth / max). Around the opening the torn rim darkens. The
-        // colour, gloss and specular replace the skin's (alpha blend): the
-        // cavity is matte, the fresh rim keeps a little sheen.
+        // (1 - 0.85 depth / max), so the opening reads as a hole. Around it
+        // lies its collar (row 3 .z, in radii past the opening): the abraded,
+        // bruised skin a bullet's entry leaves, nearly black at the opening and
+        // dark red-brown as it fades into the skin; an exit's and a blade's
+        // are narrow. The colour, gloss and specular replace the skin's (alpha
+        // blend): the cavity is matte, the fresh collar keeps a little sheen.
         // The walls take the game's own flesh where it loaded (count.z bit 0):
         // the meat cap's texture below the fat, the collar's (the fat and
         // torn edge of a stump) in the fat layer, wrapped round the cavity
@@ -238,7 +241,7 @@ float3 wallAt(float h, float depth, float3 p, float2 uv) {
     c = lerp(c, muscle, smoothstep(0.18, 0.3, h + grain * 0.06));
     c = lerp(c, dark, smoothstep(1.1, 1.68, h));
     // The wall lies in the cavity's shadow, which the skin's normal does not know.
-    return c * 0.6 * (1.0 - 0.7 * saturate(h / depth));
+    return c * 0.4 * (1.0 - 0.85 * saturate(h / depth));
 }
 Out main(In i) {
     float3 v = normalize(i.view);
@@ -255,12 +258,16 @@ Out main(In i) {
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
         float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * hole[k * 4 + 3].y;
         open += ragged;
-        if (open > 1.35) continue;
+        float collar = hole[k * 4 + 3].z;
+        if (open > 1.0 + collar) continue;
         float fresh = wetness(hole[k * 4 + 3].x);
         if (open >= 1.0) {
-            // The torn, bruised rim around the opening.
-            float rim = smoothstep(1.35, 1.0, open) * 0.75;
-            if (rim > alpha) { alpha = rim; colour = float3(0.064, 0.004, 0.003); wet = max(wet, fresh * rim); }
+            // The collar: darkest at the opening, fading into the skin with a
+            // mottled edge.
+            float t = saturate((open - 1.0) / collar + (noise(i.bind * 6.0 + k * 3.1) - 0.5) * 0.3);
+            float rim = (1.0 - smoothstep(0.35, 1.0, t)) * 0.95;
+            float3 shade = lerp(float3(0.016, 0.002, 0.0015), float3(0.075, 0.018, 0.012), smoothstep(0.0, 0.7, t));
+            if (rim > alpha) { alpha = rim; colour = shade; wet = max(wet, fresh * rim); }
             continue;
         }
         float along = dot(v, axis);
@@ -283,7 +290,7 @@ Out main(In i) {
         }
         float2 uv = float2(atan2(dot(wall, minor), dot(wall, major)) * 0.5 * (rMajor + rMinor), h) / kFleshTile + k * 0.37;
         alpha = 1.0;
-        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), float3(0.073, 0.002, 0.002), 0.25 * fresh);
+        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), float3(0.035, 0.001, 0.001), 0.35 * fresh);
         inside = 1.0;
         wet = max(wet, fresh);
     }
@@ -361,7 +368,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // hole too: at the neck the head's seam overlaps the body's.
         constexpr float kHoleSeam=1.5f;
         // ragged: how far the opening's edge wanders, in radii (torn exits more).
-        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged;};
+        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
@@ -667,7 +674,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
                 auto* h=static_cast<float*>(mapped.pData);
                 for(const auto& k:paint.holes) {
-                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,0.0f,0.0f};
+                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.collar,0.0f};
                     std::memcpy(h,row,sizeof(row));h+=16;
                 }
                 c->Unmap(slotGpu.holes,0);
@@ -961,7 +968,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
     }
 
-    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged) noexcept {
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,float collar) noexcept {
         if(!gbufferEnd||!(radiusAcross>0.0f)||!(radiusSide>0.0f)||!(depth>0.0f))return;
         try {
             auto* root=actor.Get3D();
@@ -990,7 +997,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
                 ++slot->holeNext;
                 const auto& c=one.bind;
-                slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged};
+                slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged,std::max(collar,0.05f)};
             }
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }

@@ -1192,6 +1192,9 @@ namespace scissors::blood {
             default:return {0.12f,0.8f,0.5f,3.0f}; // claws, bites and other edges
             }
         }
+        // The bruised, abraded collar round an opening, in its radii: a bullet's
+        // entry wears a wide one, an exit and a blade's slit narrow ones.
+        constexpr float kEntryCollar=0.7f,kExitCollar=0.3f,kSlitCollar=0.2f;
         constexpr std::size_t kMaxGroovePoints=13;
         constexpr float kGrooveStep=2.0f,kGrooveGap=2.5f,kGrooveOverlap=0.25f,kGrooveEnd=0.35f;
         std::uint64_t groovesCut{},grooveLinks{};
@@ -1216,7 +1219,7 @@ namespace scissors::blood {
                         if(!unit(mul(add(normals[i],normals[i+1]),-1.0f),into))continue;
                         const Vec middle=mul(add(a,b),0.5f);
                         surface_paint::hole(target,middle,into,link,length(link)*0.5f+kGrooveOverlap,g.halfWidth*strength*shape,
-                            g.depth*strength*shape,g.ragged);
+                            g.depth*strength*shape,g.ragged,kSlitCollar);
                         surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
                         ++grooveLinks;
                     }
@@ -1427,18 +1430,18 @@ namespace scissors::blood {
             if(opening!=Opening::Exit&&unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
             if(opening==Opening::Stab) {
                 const Slit slit=slitOf(hit);
-                surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged);
+                surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,kSlitCollar);
                 return;
             }
             const Bore bore=boreOf(hit);
             const float entry=bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size;
             if(opening==Opening::Entry) {
-                surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged);
+                surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,kEntryCollar);
                 return;
             }
             const float growth=bore.known?std::clamp(kExitGrowthBase+bore.energy*kExitGrowthPerEnergy,kExitGrowthBase,kExitGrowthMax):kExitGrowthUnknown;
             const float ragged=kEntryRagged+(kExitRagged-kEntryRagged)*(bore.known?std::clamp(bore.energy/kExitRaggedEnergy,0.0f,1.0f):0.3f);
-            surface_paint::hole(actor,point,into,Vec{},entry*growth,entry*growth,kExitDepth,ragged);
+            surface_paint::hole(actor,point,into,Vec{},entry*growth,entry*growth,kExitDepth,ragged,kExitCollar);
         }
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now,Opening opening) {
             auto* actor=woundable(hit.target);
@@ -1536,7 +1539,7 @@ namespace scissors::blood {
             const RE::NiPoint3 at{point.x,point.y,point.z},into{-outward.x,-outward.y,-outward.z};
             const float rim=cut*kRimReach;
             // The rim is painted before the cut, while the skin at its centre is still there to key it to.
-            surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f);
+            surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f,kExitCollar);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
             if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
             vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
