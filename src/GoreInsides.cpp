@@ -5,8 +5,11 @@
 #include <RE/NetImmerse/NiAVObject.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <REL/Relocation.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace scissors::gore_insides {
     namespace {
@@ -25,11 +28,20 @@ namespace scissors::gore_insides {
         constexpr std::uintptr_t kClone=0x1C13FF0,kCloneList1=0x36FF560,kCloneList2=0x36FF564;
         constexpr std::array<std::uint8_t,24> kCloneBytes{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xFA,0x48,0x8B,0xF1};
 
-        struct Model {const char* path;const char* bone;const char* name;float scale;RE::NiPointer<RE::NiNode> loaded;};
-        // A little under the skin: the gore was made for one body, his may be slimmer.
-        std::array<Model,2> models{{
-            {"Gore\\GoreHumanHead01.nif","Head","SCISSORS gore head",0.9f,{}},
-            {"Gore\\GoreHumanTorso.nif","COM","SCISSORS gore torso",0.9f,{}},
+        struct Model {const char* path;RE::NiPointer<RE::NiNode> loaded;};
+        std::array<Model,2> models{{{"Gore\\GoreHumanHead01.nif",{}},{"Gore\\GoreHumanTorso.nif",{}}}};
+        // What each part shows, by the model's shapes: a belly shot the guts
+        // (the organ mass and the organ bits on the lower bones,
+        // GoreOrgans.BGSM), a chest shot the ribcage, the lung and the bones,
+        // a head shot the skull's pieces. A little under the skin: the gore
+        // was made for one body, his may be slimmer.
+        constexpr std::array<const char*,3> kGuts{"GoreOrgans001:0","Object004:0","Object005:0"};
+        constexpr std::array<const char*,6> kChest{"CritSkeletonWithMeat001:0","BonesLowerLeft:0","Object004:1","LowerRightRibs:0","UpperRightBones:0","RightLung:0"};
+        struct Piece {std::size_t model;const char* bone;const char* name;float scale;std::span<const char* const> keep;};
+        const std::array<Piece,3> pieces{{
+            {0,"Head","SCISSORS gore head",0.85f,{}},
+            {1,"COM","SCISSORS gore guts",0.75f,kGuts},
+            {1,"COM","SCISSORS gore chest",0.75f,kChest},
         }};
         Demand demand{};Clone clone{};std::uintptr_t base{};
         bool installed{};
@@ -38,6 +50,21 @@ namespace scissors::gore_insides {
             if(!object||depth>16)return;
             object->collisionObject.reset();
             if(auto* node=object->IsNode())for(auto& child:node->children)stripPhysics(child.get(),depth+1);
+        }
+        // The copy's shapes the piece does not show, found by the model's own
+        // names (the clone may rename), walking both trees together.
+        struct Drop {RE::NiNode* parent;RE::NiAVObject* child;};
+        void unwanted(const RE::NiAVObject* original,RE::NiAVObject* copy,std::span<const char* const> keep,std::vector<Drop>& out,int depth) {
+            const auto* from=original?original->IsNode():nullptr;auto* to=copy?copy->IsNode():nullptr;
+            if(!from||!to||depth>16)return;
+            const auto count=std::min(from->children.size(),to->children.size());
+            for(auto i=decltype(count){0};i<count;++i) {
+                const auto* o=from->children[i].get();auto* c=to->children[i].get();
+                if(!o||!c)continue;
+                if(o->IsNode()){unwanted(o,c,keep,out,depth+1);continue;}
+                const bool wanted=std::any_of(keep.begin(),keep.end(),[&](const char* n){return o->name==RE::BSFixedString(n);});
+                if(!wanted)out.push_back({to,c});
+            }
         }
     }
 
@@ -66,27 +93,35 @@ namespace scissors::gore_insides {
     void place(RE::Actor& actor,Part part) noexcept {
         if(!installed)return;
         try {
-            auto& m=models[static_cast<std::size_t>(part)];
+            const auto& piece=pieces[static_cast<std::size_t>(part)];
+            auto& m=models[piece.model];
             auto* root=actor.Get3D();
             if(!m.loaded||!root)return;
-            auto* boneObject=root->GetObjectByName(RE::BSFixedString(m.bone));
+            auto* boneObject=root->GetObjectByName(RE::BSFixedString(piece.bone));
             auto* bone=boneObject?boneObject->IsNode():nullptr;
             if(!bone)return;
-            const RE::BSFixedString name(m.name);
+            const RE::BSFixedString name(piece.name);
             for(auto& child:bone->children)if(child&&child->name==name)return;
             CloneProcess process{};
             process.unk18=reinterpret_cast<std::uint64_t*>(base+kCloneList1);process.unk48=reinterpret_cast<std::uint64_t*>(base+kCloneList2);
             RE::NiPointer<RE::NiNode> copy(clone(m.loaded.get(),&process));
             if(!copy)return;
             stripPhysics(copy.get(),0);
+            if(!piece.keep.empty()) {
+                std::vector<Drop> drops;unwanted(m.loaded.get(),copy.get(),piece.keep,drops,0);
+                for(const auto& d:drops)d.parent->DetachChild(d.child);
+            }
             copy->name=name;
-            copy->local.scale=m.scale;
-            // The models are authored in his model frame (Z up the spine, Y
-            // forward) at the bone, not in the bone's own frame: keep their
-            // root rotation under his root's orientation, as seen from the bone.
-            copy->local.rotate=bone->world.rotate.Transpose()*root->world.rotate*copy->local.rotate;
+            copy->local.scale=piece.scale;
+            // The models are authored at the bone in a frame upside down to his
+            // model frame (their spine runs down its Z): their root rotation,
+            // turned half round his X, under his root's orientation, as seen
+            // from the bone.
+            RE::NiMatrix3 upright{};
+            upright.entry[0]={1.0f,0.0f,0.0f,0.0f};upright.entry[1]={0.0f,-1.0f,0.0f,0.0f};upright.entry[2]={0.0f,0.0f,-1.0f,0.0f};
+            copy->local.rotate=bone->world.rotate.Transpose()*root->world.rotate*upright*copy->local.rotate;
             bone->AttachChild(copy.get(),true);
-            spdlog::info("Gore insides: {} placed in {:08X} at {}",m.path,actor.GetFormID(),m.bone);
+            spdlog::info("Gore insides: {} placed in {:08X} at {}",piece.name,actor.GetFormID(),piece.bone);
         }catch(...){spdlog::error("Gore insides: placing the gore failed");}
     }
 }

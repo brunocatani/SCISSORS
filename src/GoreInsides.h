@@ -12,12 +12,13 @@ namespace RE { class Actor; }
 // is whole, seen through any crater cut out of it (body_cuts). Each copy is
 // the model database's (141D0DEE0, archives and cache) cloned (141C13FF0, the
 // clone process the CommonFramework uses), its physics stripped (NiAVObject
-// +0x100) so nothing falls out, scaled a little under the skin, attached once
-// per actor and part. It goes with his 3D.
+// +0x100) so nothing falls out, cut down to the part's shapes, scaled a
+// little under the skin, attached once per actor and part. It goes with his 3D.
 //
 // Game thread.
 namespace scissors::gore_insides {
-    enum class Part {Head,Torso};
+    // Head: the skull's pieces; Guts: the torso model's organs; Chest: its ribcage, lung and bones.
+    enum class Part {Head,Guts,Chest};
     bool install();
     void prepare() noexcept;    // Data loaded: the models demanded once.
     void place(RE::Actor& actor,Part part) noexcept;
