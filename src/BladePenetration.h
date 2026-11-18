@@ -79,11 +79,17 @@ namespace scissors {
             Skewered  // the tip has left the skin on the far side
         };
         Stage _stage{Stage::Free};
-        // A free blade (BladeStabMode 2, or 1 in a body that cannot give way):
-        // in him past the contact exclusion with no slider holding it, as
-        // TTWVR's weapons pass into its NPCs. Its depth is measured along the
-        // entry line; it ends when pulled back out or off that line.
-        bool _free{};
+        // Hand authority (BladeStabMode 1): the slider's line is the hand's,
+        // not the struck body's. The guide takes the weapon pose the hand
+        // implies (the requested pose with the offset it had from the
+        // physical one at entry, _handOffset) and slides along that line to
+        // stay level with the first contact on his body (_contactLocal), so
+        // he moves under the blade. Written by update, read by step (one
+        // guard serializes them): _lineRotate, _lineTip, _lineAxis.
+        bool _hand{};
+        RE::NiTransform _handOffset{};
+        RE::NiPoint3 _contactLocal{},_lineTip{},_lineAxis{};
+        RE::NiMatrix3 _lineRotate{};
         // ROCK holds this slot's weapon contact exclusion for the target.
         bool _pair{};
         // The skin along the blade's line at entry: where it lies past the
@@ -132,8 +138,10 @@ namespace scissors {
         // retires, ROCK has lodged it.
         bool _lodgeMarked{};
         std::uint64_t _equippedAt{};
-        bool attach(Services&,const havok::BodySample& weapon,const havok::BodySample& target,const RE::NiPoint3& pivot,
-            const RE::NiPoint3& axis,float minimumGame,float maximumGame);
+        // anchorPose: where the guide starts, the struck body's pose, or the
+        // hand's line under hand authority.
+        bool attach(Services&,const havok::BodySample& weapon,const havok::BodySample& target,const havok::physics::Transform& anchorPose,
+            const RE::NiPoint3& pivot,const RE::NiPoint3& axis,float minimumGame,float maximumGame);
         bool resume(Services&,const ni::WeaponFrame&,const RE::NiTransform& physical,const havok::BodySample& weapon,float depth);
         bool _skinUnavailableLogged{};
         std::uint64_t _lastRefusalLog{};std::uint32_t _lastRefusalBody{};

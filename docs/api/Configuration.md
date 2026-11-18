@@ -95,7 +95,7 @@ its last valid value.
 | 9 | `DeathSpasmChance` | Developer | `RagdollDeathSpasmChance` | 0.75 | 0 to 1 | 0.05 |
 | 10 | `DeathThrow` | Developer | `RagdollDeathThrow` | 0.2 | 0 to 1 | 0.05 |
 | 11 | `MuscleForce` | Developer | `RagdollMuscleForce` | 300 | 25 to 3000 | 25 |
-| 12 | `BladeStabMode` | Developer | `BladeStabMode` | 0 | 0 to 2 | 1 |
+| 12 | `BladeStabMode` | Developer | `BladeStabMode` | 0 | 0 to 1 | 1 |
 
 ## Records
 

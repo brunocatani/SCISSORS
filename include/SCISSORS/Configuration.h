@@ -142,8 +142,8 @@ namespace scissors::configuration {
             "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths."},
         NumberMetadata{Number::MuscleForce, Group::Developer, "RagdollMuscleForce", 300.0f, 25.0f, 3000.0f, 25.0f,
             "With ActiveRagdollForceLimit: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger). Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live."},
-        NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 2.0f, 1.0f,
-            "How a blade that goes into an NPC behaves. 0: it is held in him on its line, with resistance; it can lodge, and comes out when pulled off the line long enough. 1 (hybrid): held like 0 in limbs that can give way (an active ragdoll's), free like 2 in any other body. 2 (TTWVR): free; it passes into him with nothing holding it, so he never pulls your hand, and it never lodges. Every mode deals the entry, deep and skewer hits. Applies to the next stab."},
+        NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
+            "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (hand authority): on your hand's line; he moves under the blade, not the blade with him, the blade goes in along your hand at up to 80 degrees off his skin, and a slow press enters at once. Both slide in against the same resistance, lodge, and come out when drawn back or, in 1, when the wound ends up off your blade long enough. Applies to the next stab."},
     };
 
     struct Snapshot {
