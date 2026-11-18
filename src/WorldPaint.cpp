@@ -11,8 +11,8 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
-#include <tuple>
 #include <vector>
 #include <spdlog/spdlog.h>
 
@@ -21,9 +21,10 @@ namespace scissors::world_paint {
         // ---- Tuning (TTWVR doc 04 where it gives numbers) ----
         constexpr float kCube=35.5549f;              // TTWVR's world cube, 0.508 m
         constexpr std::size_t kMaxStains=32768;      // the oldest gives way past this (a hundred shotgun blasts)
-        constexpr std::size_t kTableSize=16384;      // hash slots (power of two)
-        constexpr std::size_t kMaxListed=131072;     // stain references across all cubes (20 bits of a cell's offset)
+        constexpr std::size_t kTableSize=65536;      // cube slots (power of two), room for every kept stain's cubes
+        constexpr std::size_t kNodes=262144;         // list nodes, a ring: eight cubes for every kept stain
         constexpr std::uint32_t kProbes=16;
+        constexpr std::uint32_t kNoNode=0xFFFFFFFFu;
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
 
@@ -83,7 +84,7 @@ struct Stain { float4 centre; float4 normal; float4 along; float4 look; };
 Texture2D<float> depth : register(t0);
 StructuredBuffer<Stain> stains : register(t1);
 StructuredBuffer<uint4> cells : register(t2);
-StructuredBuffer<uint> listed : register(t3);
+StructuredBuffer<uint3> nodes : register(t3);     // stain record, next node, stain sequence
 Texture2DArray art : register(t4);
 struct Pool { float4 origin; float4 shape; };   // origin: world, cell size; shape: age, grid, first cell
 StructuredBuffer<Pool> pools : register(t5);
@@ -124,9 +125,15 @@ Out main(VOut v) {
     float3 sx = length(r - p) < length(p - l) ? r - p : p - l;
     float3 sy = length(b - p) < length(p - u) ? b - p : p - u;
     float3 n = normalize(cross(sx, sy));
-    uint offset = entry.w & 0xFFFFF, count = entry.w >> 20;
-    [loop] for (uint i = 0; i < count; ++i) {
-        Stain s = stains[listed[offset + i]];
+    // The cube's list, newest stain first. Sequences fall along a list; one
+    // that does not, or is older than the oldest kept stain (table.w), is a
+    // node reused or a stain gone, and the list ends there.
+    uint node = entry.w - 1, newer = 0xFFFFFFFFu;
+    [loop] for (uint i = 0; i < 4095u && node != 0xFFFFFFFFu; ++i) {
+        uint3 nd = nodes[node];
+        if (nd.z >= newer || nd.z < table.w) break;
+        newer = nd.z; node = nd.y;
+        Stain s = stains[nd.x];
         float3 d = p - s.centre.xyz;
         float halfWidth = s.centre.w, halfLength = s.normal.w;
         // The same surface: near the stain's plane and facing as it does.
@@ -188,23 +195,54 @@ Out main(VOut v) {
         // ---- Game-thread store ----
         struct Record {float centre[4];float normal[4];float along[4];float look[4];}; // shader's Stain
         static_assert(sizeof(Record)==64);
-        struct Kept {RE::NiPoint3 point,normal,along;float halfWidth{},halfLength{};std::uint16_t layer{};float made{};std::uint32_t space{};};
+        // sequence: the order stains were laid in (from 1), which lists and the floor below go by.
+        struct Kept {RE::NiPoint3 point,normal,along;float halfWidth{},halfLength{};std::uint16_t layer{};float made{};std::uint32_t space{};std::uint32_t sequence{};};
         std::vector<Kept> kept;std::size_t keptNext{};
         std::vector<Kept> staged;   // read from the co-save, adopted by the next publish
+        std::uint32_t nextSequence{1};
         // A kept stain as the co-save holds it: its age instead of its time on this session's clock.
         struct Saved {float point[3],normal[3],along[3],halfWidth,halfLength;std::uint32_t layer;float age;std::uint32_t space;};
         static_assert(sizeof(Saved)==56);
-        bool dirty{};std::uint32_t publishedSpace{};float lastBuild{-1.0f};
-        // New stains wait for the next rebuild, at most this often: a rebuild sorts every kept stain.
-        constexpr float kRebuildSeconds=0.1f;
         const std::uint64_t clockStart=GetTickCount64();
         float clockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
-        struct Snapshot {
-            std::vector<Record> records;std::vector<std::array<std::uint32_t,4>> cells;std::vector<std::uint32_t> listed;
-            float anchor[3]{};std::uint64_t version{};float clock{};
+        // The hash grid of the player's space, kept up to date stain by stain
+        // on the game thread: each cube a list of its stains, newest first,
+        // through a ring of nodes. Nothing is ever taken out of a list:
+        // stains and nodes are both rings, so a gone stain is older than the
+        // oldest kept one (the floor) and a reused node breaks its old list's
+        // falling sequences, and the shader stops at either. Laying a stain
+        // costs only its own cubes; the grid is built whole only for a new
+        // space, a load, a session clear or the render thread's new buffers.
+        struct Node {std::uint32_t record,next,sequence;};
+        static_assert(sizeof(Node)==12);
+        using Cell=std::array<std::uint32_t,4>;  // cube x, y, z; its newest node + 1 (0: empty)
+        struct Grid {
+            std::uint32_t space{};RE::NiPoint3 anchor{};
+            std::vector<Cell> cells;std::vector<std::uint32_t> cellNewest; // the newest sequence filed in each cell
+            std::vector<std::uint32_t> nodeSequence;std::size_t nextNode{};
+            std::uint32_t shown{};                                        // kept stains of this space
+        } cubes;
+        bool gridDue{true};
+        // What the render thread still has to copy into its buffers, in order:
+        // the whole grid first when `full`, then single records, nodes and cells.
+        struct Changes {
+            bool fresh{},full{};float anchor[3]{};std::uint32_t floor{},shown{};
+            std::vector<Record> allRecords;std::vector<Node> allNodes;std::vector<Cell> allCells;
+            std::vector<std::uint32_t> recordAt;std::vector<Record> records;
+            std::vector<std::uint32_t> nodeAt;std::vector<Node> nodes;
+            std::vector<std::uint32_t> cellAt;std::vector<Cell> cells;
+            void reset() {
+                fresh=full=false;allRecords.clear();allNodes.clear();allCells.clear();
+                recordAt.clear();records.clear();nodeAt.clear();nodes.clear();cellAt.clear();cells.clear();
+            }
         };
-        std::array<Snapshot,2> snapshots{};
-        std::atomic<std::uint32_t> published{0};
+        Changes outgoing;   // game thread: since the last publish
+        // Thread model: publish appends `outgoing` to `handed` and render
+        // swaps `handed` out, each under handLock for that append or swap
+        // only. renderNeedsGrid: render made its buffers (game thread sends the whole grid).
+        std::mutex handLock;Changes handed;
+        std::atomic<bool> renderNeedsGrid{false},anyStains{false};
+        std::atomic<float> publishedClock{0.0f};
         std::uint64_t versionClock{};
         std::uint64_t laid{},dropped{},rebuilds{},overfull{};
         // Pools: the newest film of each slot; published with their own
@@ -240,56 +278,85 @@ Out main(VOut v) {
             if(cell->IsInterior())return cell->GetFormID();
             return cell->worldSpace?cell->worldSpace->GetFormID():cell->GetFormID();
         }
-        // The cubes and their lists for the stains of `space`, positions
-        // relative to the player (the anchor) for the shader's precision.
-        void build(Snapshot& out,std::uint32_t space) {
-            auto* player=RE::PlayerCharacter::GetSingleton();
-            const RE::NiPoint3 anchor=player?player->GetPosition():RE::NiPoint3{};
-            out.records.clear();out.listed.clear();
-            out.cells.assign(kTableSize,{0,0,0,0});
-            out.anchor[0]=anchor.x;out.anchor[1]=anchor.y;out.anchor[2]=anchor.z;
-            // Which cubes each stain touches, as (cube hash key, record).
-            struct Touch {std::int32_t x,y,z;std::uint32_t record;};
-            std::vector<Touch> touches;touches.reserve(kept.size()*2);
-            for(const auto& k:kept) {
-                if(k.space!=space)continue;
-                const auto index=static_cast<std::uint32_t>(out.records.size());
-                Record r{};
-                r.centre[0]=k.point.x-anchor.x;r.centre[1]=k.point.y-anchor.y;r.centre[2]=k.point.z-anchor.z;r.centre[3]=k.halfWidth;
-                r.normal[0]=k.normal.x;r.normal[1]=k.normal.y;r.normal[2]=k.normal.z;r.normal[3]=k.halfLength;
-                r.along[0]=k.along.x;r.along[1]=k.along.y;r.along[2]=k.along.z;r.along[3]=static_cast<float>(k.layer);
-                r.look[0]=k.made;r.look[1]=1.0f;
-                out.records.push_back(r);
-                const float reach=std::max(k.halfWidth,k.halfLength)+1.0f;
-                const auto low=[&](float v){return static_cast<std::int32_t>(std::floor((v-reach)/kCube));};
-                const auto high=[&](float v){return static_cast<std::int32_t>(std::floor((v+reach)/kCube));};
-                for(auto x=low(k.point.x);x<=high(k.point.x);++x)
-                    for(auto y=low(k.point.y);y<=high(k.point.y);++y)
-                        for(auto z=low(k.point.z);z<=high(k.point.z);++z)touches.push_back({x,y,z,index});
-            }
-            std::sort(touches.begin(),touches.end(),[](const Touch& a,const Touch& b){return std::tie(a.x,a.y,a.z,a.record)<std::tie(b.x,b.y,b.z,b.record);});
-            for(std::size_t i=0;i<touches.size();) {
-                std::size_t j=i;
-                while(j<touches.size()&&touches[j].x==touches[i].x&&touches[j].y==touches[i].y&&touches[j].z==touches[i].z)++j;
-                const std::size_t count=std::min<std::size_t>(j-i,0xFFF);
-                if(out.listed.size()+count>kMaxListed){++overfull;break;}
-                const auto offset=static_cast<std::uint32_t>(out.listed.size());
-                // The newest stains first: a full cube keeps its most recent.
-                for(std::size_t t=j;t>j-count;--t)out.listed.push_back(touches[t-1].record);
-                std::uint32_t slot=hashOf(touches[i].x,touches[i].y,touches[i].z)&(kTableSize-1);
-                bool placed=false;
-                for(std::uint32_t probe=0;probe<kProbes;++probe) {
-                    auto& cell=out.cells[(slot+probe)&(kTableSize-1)];
-                    if(cell[3]==0) {
-                        cell={static_cast<std::uint32_t>(touches[i].x),static_cast<std::uint32_t>(touches[i].y),static_cast<std::uint32_t>(touches[i].z),
-                            offset|(static_cast<std::uint32_t>(count)<<20)};
-                        placed=true;break;
+        // The oldest kept stain's sequence: anything older is gone.
+        std::uint32_t floorOf() {
+            if(kept.empty())return nextSequence;
+            return kept.size()<kMaxStains?kept.front().sequence:kept[keptNext].sequence;
+        }
+        // Positions relative to the grid's anchor (the player when it was
+        // built) for the shader's precision.
+        Record recordOf(const Kept& k) {
+            const auto& a=cubes.anchor;
+            Record r{};
+            r.centre[0]=k.point.x-a.x;r.centre[1]=k.point.y-a.y;r.centre[2]=k.point.z-a.z;r.centre[3]=k.halfWidth;
+            r.normal[0]=k.normal.x;r.normal[1]=k.normal.y;r.normal[2]=k.normal.z;r.normal[3]=k.halfLength;
+            r.along[0]=k.along.x;r.along[1]=k.along.y;r.along[2]=k.along.z;r.along[3]=static_cast<float>(k.layer);
+            r.look[0]=k.made;r.look[1]=1.0f;
+            return r;
+        }
+        // Files the stain kept at `index` at the head of every cube it
+        // reaches. A cube's cell is found within kProbes of its hash slot
+        // (the shader's probes); a cell whose newest stain is gone is taken
+        // over by a new cube, since every cell stays non-empty and no probe
+        // chain breaks. whole: building the grid (no single changes recorded).
+        void file(std::uint32_t index,bool whole) {
+            const Kept& k=kept[index];
+            const std::uint32_t floor=floorOf();
+            const float reach=std::max(k.halfWidth,k.halfLength)+1.0f;
+            const auto low=[&](float v){return static_cast<std::int32_t>(std::floor((v-reach)/kCube));};
+            const auto high=[&](float v){return static_cast<std::int32_t>(std::floor((v+reach)/kCube));};
+            for(auto x=low(k.point.x);x<=high(k.point.x);++x)
+                for(auto y=low(k.point.y);y<=high(k.point.y);++y)
+                    for(auto z=low(k.point.z);z<=high(k.point.z);++z) {
+                        const Cell key{static_cast<std::uint32_t>(x),static_cast<std::uint32_t>(y),static_cast<std::uint32_t>(z),0};
+                        const std::uint32_t slot=hashOf(x,y,z)&(kTableSize-1);
+                        std::size_t at=kTableSize,free=kTableSize;
+                        for(std::uint32_t probe=0;probe<kProbes;++probe) {
+                            const std::size_t i=(slot+probe)&(kTableSize-1);
+                            const Cell& c=cubes.cells[i];
+                            if(!c[3]){if(free==kTableSize)free=i;break;}
+                            if(c[0]==key[0]&&c[1]==key[1]&&c[2]==key[2]){at=i;break;}
+                            if(free==kTableSize&&cubes.cellNewest[i]<floor)free=i;
+                        }
+                        if(at==kTableSize) {
+                            if(free==kTableSize){++overfull;continue;}
+                            at=free;cubes.cells[at]=key;
+                        }
+                        Cell& cell=cubes.cells[at];
+                        // The cell's old head, unless its node went to a newer stain since.
+                        std::uint32_t next=kNoNode;
+                        if(cell[3]&&cubes.nodeSequence[cell[3]-1]==cubes.cellNewest[at])next=cell[3]-1;
+                        const auto node=static_cast<std::uint32_t>(cubes.nextNode);
+                        if(cubes.nodeSequence[node]>=floor)++overfull; // a kept stain's oldest cube gives way
+                        cubes.nextNode=(cubes.nextNode+1)%kNodes;
+                        const Node n{index,next,k.sequence};
+                        cubes.nodeSequence[node]=k.sequence;
+                        cell[3]=node+1;cubes.cellNewest[at]=k.sequence;
+                        if(whole)outgoing.allNodes[node]=n;
+                        else {
+                            outgoing.nodeAt.push_back(node);outgoing.nodes.push_back(n);
+                            outgoing.cellAt.push_back(static_cast<std::uint32_t>(at));outgoing.cells.push_back(cell);
+                        }
                     }
-                }
-                if(!placed){++overfull;out.listed.resize(offset);}
-                i=j;
+        }
+        // The whole grid of `space` from the kept stains, oldest first, so
+        // each cube's list ends newest first; replaces whatever is outgoing.
+        void rebuild(std::uint32_t space) {
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            cubes.space=space;cubes.anchor=player?player->GetPosition():RE::NiPoint3{};
+            cubes.cells.assign(kTableSize,Cell{});cubes.cellNewest.assign(kTableSize,0);
+            cubes.nodeSequence.assign(kNodes,0);cubes.nextNode=0;cubes.shown=0;
+            outgoing.reset();outgoing.full=true;
+            outgoing.allRecords.assign(kMaxStains,Record{});outgoing.allNodes.assign(kNodes,Node{0,kNoNode,0});
+            const std::size_t n=kept.size(),first=n<kMaxStains?0:keptNext;
+            for(std::size_t m=0;m<n;++m) {
+                const auto i=static_cast<std::uint32_t>((first+m)%n);
+                if(kept[i].space!=space)continue;
+                outgoing.allRecords[i]=recordOf(kept[i]);
+                file(i,true);
+                ++cubes.shown;
             }
-            out.version=++versionClock;
+            outgoing.allCells=cubes.cells;
             ++rebuilds;
         }
 
@@ -297,10 +364,16 @@ Out main(VOut v) {
         std::vector<char> artFile;
         ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};
         struct Resources {
-            bool tried{},ready{};std::uint64_t uploaded{};
+            bool tried{},ready{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11Buffer* constants{};
-            ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* listBuffer{};
-            ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* listView{};
+            ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* nodeBuffer{};
+            ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* nodeView{};
+            float anchor[3]{};std::uint32_t floor{};
+            // A deferred context whose driver has no command lists applies a
+            // boxed UpdateSubresource's offset to the source too (the
+            // runtime's emulation, documented under UpdateSubresource), so
+            // the source is handed in that much earlier. Read once.
+            bool contextKnown{},shiftSource{};
             ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
             ID3D11Buffer* poolBuffer{};ID3D11Buffer* poolCellBuffer{};ID3D11ShaderResourceView* poolView{};ID3D11ShaderResourceView* poolCellView{};
             std::uint64_t poolsUploaded{};std::uint32_t poolCount{};
@@ -310,9 +383,11 @@ Out main(VOut v) {
         std::uint64_t frames{},drawn{},failures{},lastReport{};
 
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
-        bool structured(ID3D11Device* device,UINT stride,UINT count,ID3D11Buffer*& buffer,ID3D11ShaderResourceView*& view) {
-            D3D11_BUFFER_DESC desc{};desc.ByteWidth=stride*count;desc.Usage=D3D11_USAGE_DYNAMIC;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=stride;
+        // changing: rewritten whole every upload (Map discard); otherwise the
+        // grid's buffers, written in parts (UpdateSubresource with a box).
+        bool structured(ID3D11Device* device,UINT stride,UINT count,ID3D11Buffer*& buffer,ID3D11ShaderResourceView*& view,bool changing=true) {
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=stride*count;desc.Usage=changing?D3D11_USAGE_DYNAMIC:D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            desc.CPUAccessFlags=changing?D3D11_CPU_ACCESS_WRITE:0u;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=stride;
             if(FAILED(device->CreateBuffer(&desc,nullptr,&buffer)))return false;
             D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_UNKNOWN;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=count;
             return SUCCEEDED(device->CreateShaderResourceView(buffer,&v,&view));
@@ -350,9 +425,9 @@ Out main(VOut v) {
             D3D11_BUFFER_DESC constants{};constants.ByteWidth=64;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             constants.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             if(FAILED(device->CreateBuffer(&constants,nullptr,&gpu.constants)))return false;
-            if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView)||
-                !structured(device,16,kTableSize,gpu.cellBuffer,gpu.cellView)||
-                !structured(device,4,kMaxListed,gpu.listBuffer,gpu.listView)||
+            if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView,false)||
+                !structured(device,sizeof(Cell),kTableSize,gpu.cellBuffer,gpu.cellView,false)||
+                !structured(device,sizeof(Node),kNodes,gpu.nodeBuffer,gpu.nodeView,false)||
                 !structured(device,sizeof(PoolRecord),kMaxPools,gpu.poolBuffer,gpu.poolView)||
                 !structured(device,8,static_cast<UINT>(kMaxPools*kMaxPoolGrid*kMaxPoolGrid),gpu.poolCellBuffer,gpu.poolCellView))return false;
             if(!createArt(device)){spdlog::error("World paint: the stain art could not be made into a texture");return false;}
@@ -378,8 +453,35 @@ Out main(VOut v) {
             if(FAILED(device->CreateDepthStencilState(&depth,&gpu.noDepth)))return false;
             D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=FALSE;
             if(FAILED(device->CreateRasterizerState(&raster,&gpu.raster)))return false;
-            gpu.ready=true;
+            gpu.ready=true;renderNeedsGrid.store(true,std::memory_order_release);
             return true;
+        }
+        // The grid's changes in the order they were made, consecutive elements in one copy.
+        template<class T> void put(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const std::vector<std::uint32_t>& at,const std::vector<T>& data) {
+            for(std::size_t i=0;i<at.size();) {
+                std::size_t j=i+1;
+                while(j<at.size()&&at[j]==at[j-1]+1)++j;
+                const D3D11_BOX box{static_cast<UINT>(at[i]*sizeof(T)),0,0,static_cast<UINT>((at[j-1]+1)*sizeof(T)),1,1};
+                const auto* source=reinterpret_cast<const std::byte*>(&data[i]);
+                c->UpdateSubresource(buffer,0,&box,gpu.shiftSource?source-box.left:source,0,0);
+                i=j;
+            }
+        }
+        Changes taken;   // render thread: what it took from handed, kept for its capacity
+        void applyChanges(ID3D11DeviceContext* c) {
+            {std::scoped_lock lock(handLock);std::swap(taken,handed);}
+            if(!taken.fresh)return;
+            if(taken.full) {
+                c->UpdateSubresource(gpu.stainBuffer,0,nullptr,taken.allRecords.data(),0,0);
+                c->UpdateSubresource(gpu.nodeBuffer,0,nullptr,taken.allNodes.data(),0,0);
+                c->UpdateSubresource(gpu.cellBuffer,0,nullptr,taken.allCells.data(),0,0);
+                std::copy_n(taken.anchor,3,gpu.anchor);
+            }
+            put(c,gpu.stainBuffer,taken.recordAt,taken.records);
+            put(c,gpu.nodeBuffer,taken.nodeAt,taken.nodes);
+            put(c,gpu.cellBuffer,taken.cellAt,taken.cells);
+            gpu.floor=taken.floor;gpu.stainCount=taken.shown;
+            taken.reset();
         }
         template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
             D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -435,33 +537,55 @@ Out main(VOut v) {
                 a=std::sqrt(along.x*along.x+along.y*along.y+along.z*along.z);
             }
             along={along.x/a,along.y/a,along.z/a};
-            Kept k{point,up,along,width*0.5f,length*0.5f,layer,clockNow(),space};
-            if(kept.size()<kMaxStains)kept.push_back(k);
-            else {kept[keptNext]=k;keptNext=(keptNext+1)%kMaxStains;}
-            dirty=true;++laid;
+            const Kept k{point,up,along,width*0.5f,length*0.5f,layer,clockNow(),space,nextSequence++};
+            std::uint32_t index{};
+            if(kept.size()<kMaxStains){index=static_cast<std::uint32_t>(kept.size());kept.push_back(k);}
+            else {
+                index=static_cast<std::uint32_t>(keptNext);
+                if(kept[index].space==cubes.space&&cubes.shown)--cubes.shown;
+                kept[index]=k;keptNext=(keptNext+1)%kMaxStains;
+            }
+            ++laid;
+            if(!gridDue&&space==cubes.space) {
+                outgoing.recordAt.push_back(index);outgoing.records.push_back(recordOf(k));
+                file(index,false);
+                ++cubes.shown;
+            }
         }catch(...){++dropped;}
     }
 
     void publish() noexcept {
         try {
             if(!staged.empty()) {
-                for(const auto& k:staged) {
+                for(auto k:staged) {
+                    k.sequence=nextSequence++;
                     if(kept.size()<kMaxStains)kept.push_back(k);
                     else {kept[keptNext]=k;keptNext=(keptNext+1)%kMaxStains;}
                 }
-                staged.clear();dirty=true;
+                staged.clear();gridDue=true;
             }
             const std::uint32_t space=spaceOfPlayer();
-            const auto current=published.load(std::memory_order_relaxed);
-            const float now=clockNow();
-            if(space!=publishedSpace||(dirty&&now-lastBuild>=kRebuildSeconds)) {
-                auto& next=snapshots[current^1u];
-                build(next,space);
-                next.clock=now;
-                published.store(current^1u,std::memory_order_release);
-                dirty=false;publishedSpace=space;lastBuild=now;
-            }else snapshots[current].clock=now;
-            if(poolsDirty||space!=publishedSpace) {
+            const bool newSpace=space!=cubes.space;
+            if(renderNeedsGrid.exchange(false,std::memory_order_acq_rel)||newSpace)gridDue=true;
+            if(gridDue){rebuild(space);gridDue=false;}
+            outgoing.fresh=true;outgoing.floor=floorOf();outgoing.shown=cubes.shown;
+            outgoing.anchor[0]=cubes.anchor.x;outgoing.anchor[1]=cubes.anchor.y;outgoing.anchor[2]=cubes.anchor.z;
+            {
+                std::scoped_lock lock(handLock);
+                if(outgoing.full||!handed.fresh)std::swap(handed,outgoing);
+                else if(handed.nodeAt.size()+outgoing.nodeAt.size()>kNodes)gridDue=true; // the render thread fell far behind: send it whole
+                else {
+                    const auto append=[](auto& to,const auto& from){to.insert(to.end(),from.begin(),from.end());};
+                    append(handed.recordAt,outgoing.recordAt);append(handed.records,outgoing.records);
+                    append(handed.nodeAt,outgoing.nodeAt);append(handed.nodes,outgoing.nodes);
+                    append(handed.cellAt,outgoing.cellAt);append(handed.cells,outgoing.cells);
+                    handed.floor=outgoing.floor;handed.shown=outgoing.shown;
+                }
+            }
+            outgoing.reset();
+            anyStains.store(cubes.shown>0,std::memory_order_release);
+            publishedClock.store(clockNow(),std::memory_order_release);
+            if(poolsDirty||newSpace) {
                 const auto pc=poolsPublished.load(std::memory_order_relaxed);
                 buildPools(poolSnapshots[pc^1u],space);
                 poolsPublished.store(pc^1u,std::memory_order_release);
@@ -510,7 +634,7 @@ Out main(VOut v) {
     void revert() noexcept {staged.clear();}
 
     void clearSession() noexcept {
-        kept.clear();keptNext=0;dirty=true;
+        kept.clear();keptNext=0;gridDue=true;
         for(auto& state:poolStates)state=PoolState{};
         poolsDirty=true;
     }
@@ -531,8 +655,7 @@ Out main(VOut v) {
     }
 
     bool pending() noexcept {
-        const auto& s=snapshots[published.load(std::memory_order_acquire)];
-        return !s.records.empty()||!poolSnapshots[poolsPublished.load(std::memory_order_acquire)].records.empty();
+        return anyStains.load(std::memory_order_acquire)||!poolSnapshots[poolsPublished.load(std::memory_order_acquire)].records.empty();
     }
 
     void render(const Frame& frame) noexcept {
@@ -540,28 +663,30 @@ Out main(VOut v) {
             [&]() {
                 ++frames;
                 auto* c=frame.context;
-                const auto& s=snapshots[published.load(std::memory_order_acquire)];
                 const auto& pools=poolSnapshots[poolsPublished.load(std::memory_order_acquire)];
-                if((s.records.empty()&&pools.records.empty())||!frame.depth||!frame.width||!frame.height)return;
+                if(!frame.depth||!frame.width||!frame.height)return;
                 if(!gpu.tried&&!create(frame.device))spdlog::error("World paint: creating its shaders and buffers failed; world blood is off");
                 if(!gpu.ready)return;
-                if(gpu.uploaded!=s.version) {
-                    const auto stains=std::min(s.records.size(),kMaxStains);
-                    if(!upload(c,gpu.stainBuffer,s.records.data(),stains*sizeof(Record))||
-                        !upload(c,gpu.cellBuffer,s.cells.data(),s.cells.size()*16)||
-                        !upload(c,gpu.listBuffer,s.listed.data(),std::min(s.listed.size(),kMaxListed)*4)){++failures;return;}
-                    gpu.uploaded=s.version;gpu.stainCount=static_cast<std::uint32_t>(stains);
+                if(!gpu.contextKnown) {
+                    D3D11_FEATURE_DATA_THREADING threading{};
+                    const bool deferred=c->GetType()==D3D11_DEVICE_CONTEXT_DEFERRED;
+                    const bool commandLists=SUCCEEDED(frame.device->CheckFeatureSupport(D3D11_FEATURE_THREADING,&threading,sizeof(threading)))&&threading.DriverCommandLists;
+                    gpu.shiftSource=deferred&&!commandLists;gpu.contextKnown=true;
+                    spdlog::info("World paint: drawing on {} context (driver command lists {}){}",deferred?"a deferred":"the immediate",
+                        commandLists?"yes":"no",gpu.shiftSource?"; boxed updates shift their source":"");
                 }
+                applyChanges(c);
+                if(!gpu.stainCount&&pools.records.empty())return;
                 if(gpu.poolsUploaded!=pools.version) {
                     if(!upload(c,gpu.poolBuffer,pools.records.data(),pools.records.size()*sizeof(PoolRecord))||
                         !upload(c,gpu.poolCellBuffer,pools.cells.data(),pools.cells.size()*8)){++failures;return;}
                     gpu.poolsUploaded=pools.version;gpu.poolCount=static_cast<std::uint32_t>(pools.records.size());
                 }
                 const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];} constants{
-                    {s.anchor[0],s.anchor[1],s.anchor[2],kCube},
+                    {gpu.anchor[0],gpu.anchor[1],gpu.anchor[2],kCube},
                     {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
-                    {s.clock,kWetSeconds,kDrySeconds,0.0f},
-                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,0}};
+                    {publishedClock.load(std::memory_order_acquire),kWetSeconds,kDrySeconds,0.0f},
+                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor}};
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
                 D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
                 c->RSSetViewports(1,&viewport);
@@ -570,7 +695,7 @@ Out main(VOut v) {
                 c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
                 c->VSSetConstantBuffers(11,1,&gpu.constants);c->PSSetConstantBuffers(11,1,&gpu.constants);
-                ID3D11ShaderResourceView* views[7]{frame.depth,gpu.stainView,gpu.cellView,gpu.listView,gpu.artView,gpu.poolView,gpu.poolCellView};
+                ID3D11ShaderResourceView* views[7]{frame.depth,gpu.stainView,gpu.cellView,gpu.nodeView,gpu.artView,gpu.poolView,gpu.poolCellView};
                 c->PSSetShaderResources(0,7,views);c->PSSetSamplers(0,1,&gpu.sampler);
                 c->DrawInstanced(6,frame.stereo?2u:1u,0,0);
                 ID3D11ShaderResourceView* none[7]{};
