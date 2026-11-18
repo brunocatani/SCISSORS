@@ -755,8 +755,8 @@ namespace scissors::blood {
         struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};};
         struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};
             std::uint32_t scene{0xFFFFFFFFu},triangle{};};
-        std::array<Drop,192> drops{};std::size_t dropCount{};
-        std::array<Stain,256> stains{};std::size_t stainCount{};
+        std::array<Drop,512> drops{};std::size_t dropCount{};
+        std::array<Stain,768> stains{};std::size_t stainCount{};
         Random spatter{};
         std::uint64_t spawned{},casts{},castRefusals{},landed{},placed{},refusedStains{},lost{};
         double lastReport{};
@@ -768,11 +768,33 @@ namespace scissors::blood {
             const float angle=degrees*0.0174533f*std::sqrt(spatter.next()),turn=6.2831853f*spatter.next();
             Vec out{};unit(add(mul(axis,std::cos(angle)),add(mul(u,std::sin(angle)*std::cos(turn)),mul(v,std::sin(angle)*std::sin(turn)))),out);return out;
         }
+        // Chance per wound bone (wound_bones::kBones order) that the wound opens an artery.
+        constexpr std::array<float,wound_bones::kBones.size()> kArteryChance{
+            0.5f,0.6f,0.4f,0.45f,0.45f,0.35f,   // head, neck, chest, spine2, spine1, pelvis
+            0.35f,0.2f,0.2f,0.35f,0.2f,0.2f,    // arms: upper arm, forearm, hand
+            0.45f,0.2f,0.2f,0.45f,0.2f,0.2f};   // legs: thigh, calf, foot
+        // How much blood a hit throws (TTWVR's spray amount): the vessels
+        // under the struck bone, its artery weights over the torso's 0.35,
+        // times the earlier blows' fullness; for a shot, also the round's
+        // energy, sqrt(energy / 500 ft-lb) (a 10mm about 1.2, a .308 2.5),
+        // or the hit's damage without a known round.
+        constexpr float kVesselBase=0.35f,kEnergyBase=500.0f,kDamageBase=30.0f;
+        float energyOf(const Hit& hit) {
+            const Bore bore=boreOf(hit);
+            return bore.known?std::clamp(std::sqrt(bore.energy/kEnergyBase),0.6f,4.0f):std::clamp(std::sqrt(hit.damage/kDamageBase),0.6f,3.0f);
+        }
+        // A shot throws one big splat along its line onto whatever stands
+        // behind him, as large as the game's own wall splat (20-40 units):
+        // a fast cluster drop whose size grows with the round's energy.
+        constexpr float kBackSplatSpeed=11.0f,kBackSplatMin=0.45f,kBackSplatMax=1.6f;
         void spawn(const Hit& hit,double now) {
             auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
             if(!actor)return;
             const auto m=motion(hit);const Vec& n=hit.outward;
-            const float fuller=1.0f+kBlowSpatter*static_cast<float>(hit.prior);
+            float vessels=1.0f;
+            if(wound_bones::Bones bones{};wound_bones::of(*actor,bones))
+                vessels=kArteryChance[wound_bones::nearest(bones,{hit.point.x,hit.point.y,hit.point.z})]/kVesselBase;
+            const float fuller=(1.0f+kBlowSpatter*static_cast<float>(hit.prior))*vessels;
             const auto emit=[&](int count,const Vec& axis,float minimum,float maximum,float spread,const Vec& offset,float small,float large) {
                 Vec direction{};if(!unit(axis,direction))return;
                 count=static_cast<int>(std::lround(static_cast<float>(count)*fuller));
@@ -785,31 +807,44 @@ namespace scissors::blood {
             };
             const float swing=std::min(m.speed,9.0f);
             const std::size_t first=dropCount;
-            const bool heavy=(hit.plan.spray==Spray::Blunt&&m.closing>=3.0f)||(hit.plan.spray==Spray::Punch&&m.closing>=4.0f)||hit.plan.spray==Spray::Shot;
+            const bool heavy=(hit.plan.spray==Spray::Blunt&&m.closing>=3.0f)||(hit.plan.spray==Spray::Punch&&m.closing>=4.0f);
             switch(hit.plan.spray) {
             case Spray::Cut:
                 // Cast-off along the cut, then a short outward release.
-                emit(std::min(18,static_cast<int>(8+m.across*2)),add(m.tangent,mul(n,0.35f)),0.5f*m.across,1.1f*m.across+0.5f,22.0f,
+                emit(std::min(30,static_cast<int>(12+m.across*3)),add(m.tangent,mul(n,0.35f)),0.5f*m.across,1.1f*m.across+0.5f,22.0f,
                     add(mul(n,3.0f),mul(m.tangent,4.0f)),1.2f,3.5f);
-                emit(3,n,0.5f,1.5f,40.0f,mul(n,3.0f),1.0f,2.5f);
+                emit(5,n,0.5f,1.5f,40.0f,mul(n,3.0f),1.0f,2.5f);
                 break;
             case Spray::Stab:
-                emit(4,n,0.4f,1.6f,40.0f,mul(n,3.0f),1.2f,3.0f);
+                emit(8,n,0.4f,1.6f,40.0f,mul(n,3.0f),1.2f,3.0f);
                 break;
             case Spray::Blunt:
                 // Carried with the blow, plus radial back spatter from the impact.
-                emit(std::min(18,static_cast<int>(6+m.closing*3)),add(m.direction,mul(n,0.25f)),0.5f*swing,1.2f*swing+0.5f,25.0f,
+                emit(std::min(28,static_cast<int>(9+m.closing*4)),add(m.direction,mul(n,0.25f)),0.5f*swing,1.2f*swing+0.5f,25.0f,
                     add(mul(n,3.0f),mul(m.tangent,5.0f)),1.0f,4.0f);
-                emit(std::min(6,static_cast<int>(3+m.closing)),n,0.8f,2.5f,50.0f,mul(n,3.0f),0.8f,2.0f);
+                emit(std::min(10,static_cast<int>(4+m.closing*1.5f)),n,0.8f,2.5f,50.0f,mul(n,3.0f),0.8f,2.0f);
                 break;
             case Spray::Punch:
-                emit(std::min(6,static_cast<int>(2+m.closing)),add(m.direction,mul(n,0.4f)),0.4f*swing,0.9f*swing+0.3f,30.0f,mul(n,3.0f),1.0f,2.5f);
+                emit(std::min(9,static_cast<int>(3+m.closing*1.5f)),add(m.direction,mul(n,0.4f)),0.4f*swing,0.9f*swing+0.3f,30.0f,mul(n,3.0f),1.0f,2.5f);
                 break;
-            case Spray::Shot:
-                // Exit spatter forward of the wound, fine back spatter toward the shooter.
-                emit(8,m.direction,3.0f,7.0f,14.0f,mul(m.direction,16.0f),0.8f,2.5f);
-                emit(4,n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.6f);
+            case Spray::Shot: {
+                // Out of the exit along the shot (a round that stays in throws
+                // less forward and more back), back toward the shooter, a fine
+                // mist, and the big splat behind him.
+                const float energy=energyOf(hit);
+                const Vec exitOffset=hit.exits?add(sub(hit.exit,hit.point),mul(m.direction,2.0f)):mul(m.direction,16.0f);
+                const float forward=hit.exits?1.0f:0.5f,back=hit.exits?1.0f:1.6f;
+                const float speed=std::min(energy,2.0f);
+                emit(std::clamp(static_cast<int>(std::lround(14.0f*energy*forward)),5,60),m.direction,2.5f*speed,6.0f*speed,16.0f,exitOffset,0.8f,3.0f);
+                emit(std::clamp(static_cast<int>(std::lround(10.0f*energy)),4,40),m.direction,1.0f,3.5f,30.0f,exitOffset,0.3f,0.7f);
+                emit(std::clamp(static_cast<int>(std::lround(5.0f*energy*back)),3,24),n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.8f);
+                if(dropCount<drops.size()) {
+                    drops[dropCount++]={add(hit.point,exitOffset),mul(cone(m.direction,4.0f),kBackSplatSpeed*kGamePerMeter),0.0f,now,
+                        std::clamp(0.35f*energy*forward*std::sqrt(vessels),kBackSplatMin,kBackSplatMax),hit.target,true};
+                    ++spawned;
+                }else ++lost;
                 break;
+            }
             default:break; // burns cauterize
             }
             if(heavy&&first<dropCount){drops[first].cluster=true;drops[first].size=std::min(1.0f,m.closing/6.0f+0.3f);}
@@ -1097,7 +1132,8 @@ namespace scissors::blood {
         // The stain is painted by the world pass (world_paint), as TTWVR paints
         // its world blood map, in the family's art chosen as before.
         void placeStains(double now) {
-            std::uint32_t budget=6;
+            // Enough for a shotgun blast's hundreds of drops to stain as they land.
+            std::uint32_t budget=64;
             for(std::size_t i=0;i<stainCount&&budget>0;) {
                 const Stain s=stains[i];
                 if(s.due>now){++i;continue;}
@@ -1106,14 +1142,18 @@ namespace scissors::blood {
                 if(!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
                 const float sine=std::clamp(std::abs(dot(incoming,normal)),0.05f,1.0f);
                 Family family{};float width{},length{};
+                // Drops stain up to half again the art's forensic sizes, and a
+                // cluster past 1 grows beyond its family's range (the big splat
+                // behind a shot).
                 if(s.cluster) {
                     family=Family::DirectionalCluster;
-                    const auto& cluster=info(family);length=lerp(cluster.visibleHeight,s.size);width=lerp(cluster.visibleWidth,s.size);
+                    const auto& cluster=info(family);const float grow=std::max(1.0f,s.size),t=std::min(1.0f,s.size);
+                    length=lerp(cluster.visibleHeight,t)*grow;width=lerp(cluster.visibleWidth,t)*grow;
                 }else {
                     family=sine>=0.8f?Family::RoundDrop:sine>=0.3f?Family::TailedDrop:Family::GrazingStreak;
                     const auto& drop=info(family);
-                    width=std::clamp(s.size*0.6f,drop.visibleWidth[0],drop.visibleWidth[1]);
-                    length=family==Family::RoundDrop?width:std::clamp(width/sine,drop.visibleHeight[0],drop.visibleHeight[1]);
+                    width=std::clamp(s.size*0.9f,drop.visibleWidth[0],drop.visibleWidth[1]*1.5f);
+                    length=family==Family::RoundDrop?width:std::clamp(width/sine,drop.visibleHeight[0],drop.visibleHeight[1]*1.5f);
                 }
                 const auto choice=single(family,spatter);
                 world_paint::stain(s.point,normal,incoming,width*choice.canvasWidth,length*choice.canvasHeight,choice.variant);
@@ -1335,11 +1375,6 @@ namespace scissors::blood {
         constexpr std::size_t kMaxJets=16;
         constexpr float kSiteLift=0.3f;          // drops leave just above the skin
         constexpr double kLongestSiteStep=0.1;   // a hitch never pours a second of blood at once
-        // Chance per wound bone (wound_bones::kBones order) that the wound opens an artery.
-        constexpr std::array<float,wound_bones::kBones.size()> kArteryChance{
-            0.5f,0.6f,0.4f,0.45f,0.45f,0.35f,   // head, neck, chest, spine2, spine1, pelvis
-            0.35f,0.2f,0.2f,0.35f,0.2f,0.2f,    // arms: upper arm, forearm, hand
-            0.45f,0.2f,0.2f,0.45f,0.2f,0.2f};   // legs: thigh, calf, foot
         std::uint64_t sitesStarted{},jetsStarted{},sitesLost{};
         // Soaked skin around a wound (surface_paint), game units.
         constexpr float kSoakRadius=3.0f,kSoakPerSize=2.5f,kStumpSoakRadius=8.0f;
