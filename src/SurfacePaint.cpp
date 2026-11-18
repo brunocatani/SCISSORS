@@ -294,8 +294,9 @@ Out main(In i) {
 }
 )";
         // The inside of a cut shape (body_cuts): its triangles drawn again, the
-        // faces turned away from the eye only (SV_IsFrontFace, the engine's
-        // winding), pulled a hair toward the camera, so what shows through a
+        // faces turned away from the eye only (the game's meshes wind
+        // counter-clockwise, so under this pass's clockwise front those are
+        // the ones SV_IsFrontFace calls front), pulled a hair toward the camera, so what shows through a
         // crater's gap is flesh: the skin is drawn two-sided, so the engine has
         // already drawn the far wall's inner face there, as skin. It is written
         // as the engine's skinned G-buffer shader writes a surface, every
@@ -313,7 +314,7 @@ static const float kInteriorTile = 3.0;
 struct Interior { float4 albedo : SV_Target0; float2 normal : SV_Target1; float4 material : SV_Target2; float4 secondary : SV_Target3; float4 emissive : SV_Target4; float2 motion : SV_Target5; };
 float3 interiorLinear(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
 Interior main(In i, bool front : SV_IsFrontFace) {
-    if (front) discard;
+    if (!front) discard;
     float3 p = i.bind;
     float3 meat = float3(0.21, 0.007, 0.006);
     if (count.z & 1u) {

@@ -81,6 +81,10 @@ namespace scissors::gore_insides {
             stripPhysics(copy.get(),0);
             copy->name=name;
             copy->local.scale=m.scale;
+            // The models are authored in his model frame (Z up the spine, Y
+            // forward) at the bone, not in the bone's own frame: keep their
+            // root rotation under his root's orientation, as seen from the bone.
+            copy->local.rotate=bone->world.rotate.Transpose()*root->world.rotate*copy->local.rotate;
             bone->AttachChild(copy.get(),true);
             spdlog::info("Gore insides: {} placed in {:08X} at {}",m.path,actor.GetFormID(),m.bone);
         }catch(...){spdlog::error("Gore insides: placing the gore failed");}

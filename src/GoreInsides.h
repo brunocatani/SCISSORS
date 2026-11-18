@@ -6,8 +6,9 @@ namespace RE { class Actor; }
 // models the game throws when a part explodes (HumanBodyPartData 00017AD4:
 // the torso's Gore\GoreHumanTorso.nif, organs, ribcage with meat and a lung,
 // at its gore bone COM; the neck's Gore\GoreHumanHead01.nif, the skull's
-// bloody pieces, at Head) are rigid and authored in that bone's frame, so a
-// copy attached to the bone sits where his insides are: hidden while his skin
+// bloody pieces, at Head) are rigid and authored in his model frame (Z up,
+// Y forward) at that bone, so a copy attached to the bone and turned to his
+// root's orientation sits where his insides are: hidden while his skin
 // is whole, seen through any crater cut out of it (body_cuts). Each copy is
 // the model database's (141D0DEE0, archives and cache) cloned (141C13FF0, the
 // clone process the CommonFramework uses), its physics stripped (NiAVObject
