@@ -276,6 +276,7 @@ namespace scissors::decals {
         // skinning shader reads), decoded from the CPU copy (block 5).
         struct SkinnedMesh {
             void* mesh{};void* rendererData{};std::uint16_t vertices{};bool usable{};std::uint32_t triangles{};
+            mutable float longestEdge{-1.0f};   // posed, found on the first search of this pose
             std::vector<RE::NiPoint3> world,bind,normals;std::vector<std::uint16_t> indices;
         };
         constexpr std::uint64_t kFullPrecision=1ull<<54;
@@ -388,7 +389,7 @@ namespace scissors::decals {
             }
             if(cache.used==cache.entries.size())cache.entries.emplace_back();
             auto& entry=cache.entries[cache.used++];
-            entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;
+            entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;entry.longestEdge=-1.0f;
             if(!onCpu(at<void*>(rendererData,0x8))||!onCpu(at<void*>(rendererData,0x10)))return nullptr;
             void* customBuffer=vcall<void*>(mesh,0x200);
             void* subIndex=vcall<void*>(mesh,0x68);
@@ -1051,11 +1052,37 @@ namespace scissors::decals {
             if(!std::isfinite(bound[3])||dot(offset,offset)>(bound[3]+reach)*(bound[3]+reach))return;
             const auto* mesh=skinnedMesh(object);
             if(!mesh||mesh->bind.size()!=mesh->world.size())return;
+            const auto& world=mesh->world;
+            const std::size_t vertexCount=world.size();
+            const auto* indices=mesh->indices.data();
+            if(mesh->longestEdge<0.0f) {
+                float longest=0.0f;
+                for(std::size_t t=0;t<mesh->triangles;++t) {
+                    const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                    if(i0>=vertexCount||i1>=vertexCount||i2>=vertexCount)continue;
+                    const auto e0=difference(world[i1],world[i0]),e1=difference(world[i2],world[i1]),e2=difference(world[i0],world[i2]);
+                    longest=std::max({longest,dot(e0,e0),dot(e1,e1),dot(e2,e2)});
+                }
+                mesh->longestEdge=std::sqrt(longest);
+            }
+            // A point of a triangle within reach has every corner within reach
+            // plus the triangle's longest edge, so only triangles with a corner
+            // that near are searched: the same answer for a fraction of the work.
+            thread_local std::vector<std::uint8_t> inReach;
+            inReach.resize(vertexCount);
+            const float limit=reach+mesh->longestEdge,limit2=limit*limit;
+            bool anyNear=false;
+            for(std::size_t i=0;i<vertexCount;++i) {
+                const auto d=difference(world[i],point);
+                inReach[i]=dot(d,d)<=limit2;anyNear|=inReach[i]!=0;
+            }
+            if(!anyNear)return;
             float best=reach*reach;std::size_t bestTriangle=SIZE_MAX;RE::NiPoint3 weights{};
             for(std::size_t t=0;t<mesh->triangles;++t) {
-                const auto i0=mesh->indices[t*3],i1=mesh->indices[t*3+1],i2=mesh->indices[t*3+2];
-                if(i0>=mesh->world.size()||i1>=mesh->world.size()||i2>=mesh->world.size())continue;
-                const auto &a=mesh->world[i0],&b=mesh->world[i1],&c=mesh->world[i2];
+                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                if(i0>=vertexCount||i1>=vertexCount||i2>=vertexCount)continue;
+                if(!(inReach[i0]|inReach[i1]|inReach[i2]))continue;
+                const auto &a=world[i0],&b=world[i1],&c=world[i2];
                 // The triangle's box first: no point of it is nearer than its box,
                 // so a box past the best so far is skipped with the same answer.
                 const auto gap=[](float p,float u,float v,float w){
