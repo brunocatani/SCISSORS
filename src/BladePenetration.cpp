@@ -31,16 +31,8 @@ namespace scissors {
         havok::physics::Vector4 havokPoint(const RE::NiPoint3& game,float scale){return {game.x*scale,game.y*scale,game.z*scale,0};}
         RE::NiPoint3 scaled(const RE::NiPoint3& v,float s){return {v.x*s,v.y*s,v.z*s};}
         RE::NiPoint3 sum(const RE::NiPoint3& a,const RE::NiPoint3& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
-        bool handAuthority(){return Configuration::instance().tuning(config::Number::BladeStabMode)>=0.5f;}
-        // Under hand authority a blade enters up to 80 degrees off his skin's normal.
-        constexpr float kHandEntryNormalCosine=0.17f;
-        // The guide's pose on the hand's line: the line's rotation, at the
-        // point of the line level with the contact.
-        RE::NiTransform lineAt(const RE::NiMatrix3& rotate,const RE::NiPoint3& tip,const RE::NiPoint3& axis,const RE::NiPoint3& contact) {
-            RE::NiTransform pose{};pose.rotate=rotate;pose.scale=1.0f;
-            pose.translate=sum(tip,scaled(axis,blade::dot(blade::difference(contact,tip),axis)));
-            return pose;
-        }
+        // BladeStabMode 1: the blade's line holds the wound (blade authority).
+        bool bladeAuthority(){return Configuration::instance().tuning(config::Number::BladeStabMode)>=0.5f;}
     }
     bool BladePenetration::resolve(Services& api,const ni::WeaponFrame& frame,blade::Blade& result) {
         result={};
@@ -129,10 +121,12 @@ namespace scissors {
         _contacts.busy.clear(std::memory_order_release);
     }
     void BladePenetration::release(Services& api,const char* reason) {
-        if(_slider.valid()) {
-            // Off the constraint owner thread the framework queues the removal.
-            havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
-            if(!guard.active()||!api.havok.constraints.retire(guard,_slider))_slider={};
+        if(engaged()) {
+            if(_slider.valid()) {
+                // Off the constraint owner thread the framework queues the removal.
+                havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
+                if(!guard.active()||!api.havok.constraints.retire(guard,_slider))_slider={};
+            }
             spdlog::info("BLADE released: slot={} target={} depth={:.1f}gu skin={} reason={}",_slot,_contact.target.body,_reached-_skinGap,_stage>=Stage::Skin,reason);
             if(telemetry::active()) {
                 telemetry::Payload p{};p.event=telemetry::Event::BladeRelease;p.index=static_cast<std::uint8_t>(_slot);
@@ -142,7 +136,7 @@ namespace scissors {
             }
         }
         _depth=_reached=_friction=_skinGap=0;_exitDepth=kNaN;_skinLocal={};
-        _stage=Stage::Free;_pushing=_lodgeMarked=_hand=false;_offLine=0;_push={};
+        _stage=Stage::Free;_pushing=_lodgeMarked=_bladeLine=false;_offLine=0;_push={};
         if(_pair){api.native->clearWeaponContactExclusion(api.owner,_slot);_pair=false;}
         _contact={};_contacts.clear();_catch={};_physicsFailed.store(StepFailure::None,std::memory_order_release);
     }
@@ -198,7 +192,7 @@ namespace scissors {
         const auto tip=math::localPointToWorld(physical,_blade.tipLocal);
         // A resumed blade is held on its line through him, whatever the mode.
         if(!attach(api,weaponBody,targetBody,targetBody.raw,tip,axis,-extent-_lodge.reached,depth+_lodge.skinGap-_lodge.reached))return false;
-        _hand=false;
+        _bladeLine=false;
         _sliderShift=_lodge.reached;_pair=true;
         _entry=_lodge.entry;_lastTarget=targetBody.world;_reached=_lodge.reached;_friction=0;
         _skinGap=_lodge.skinGap;_exitDepth=_lodge.exitDepth;_skinLocal=_lodge.skinLocal;_entrySpeed=_lodge.entrySpeed;_part=_lodge.part;
@@ -211,7 +205,7 @@ namespace scissors {
     void BladePenetration::retire(Services& api) {
         // Let go while in him: ROCK keeps the loose blade lodged (the mark we
         // sent this frame); remember it for when the hand takes it again.
-        if(_slider.valid()&&_lodgeMarked&&_contact.valid) {
+        if(engaged()&&_lodgeMarked&&_contact.valid) {
             _lodge={true,_form,milliseconds(),_contact,_entry,math::composeTransforms(math::invertTransform(_lastTarget),_lastPhysical),
                 _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_stage};
         }
@@ -224,7 +218,7 @@ namespace scissors {
         const auto abandon=[&](const char* reason){spdlog::warn("BLADE abandoned: slot={} {}",_slot,reason);release(api,reason);};
         _frameIndex=frame.frame.sample.frameIndex;_form=frame.form;
         const auto requested=fromApi(frame.requestedWeapon);
-        const bool active=_slider.valid();
+        const bool active=engaged();
         // A slider lost outside release() leaves no stage behind.
         if(!active&&_stage>=Stage::Gap)_stage=Stage::Free;
         if(!api.settings.penetration||!api.settings.collision||!api.havok.ready()) {
@@ -269,7 +263,7 @@ namespace scissors {
         const bool timed=std::isfinite(delta)&&delta>0.000001f&&delta<=0.1f;
         // The slider's travel runs from the tip's first contact: through the
         // gap to the skin, then in until the hand's clearance.
-        if(active&&depth!=_depth) {
+        if(_slider.valid()&&depth!=_depth) {
             havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
             if(!guard.active()||!api.havok.constraints.setPrismaticLimits(guard,_slider,(-extent-_sliderShift)*toHavok,
                 (depth+_skinGap-_sliderShift)*toHavok)){abandon("slider-limits-unavailable");return;}
@@ -286,12 +280,8 @@ namespace scissors {
             if(!target(api,targetBody)){abandon("target-lost");return;}
         } else if(!active) {
             Contact candidate{};const auto now=milliseconds();
-            // The pose that judges the stab: the blade as it is, or as it
-            // was caught; under hand authority, where it is with the hand's
-            // rotation, so a blade the shape turned aside goes in as aimed.
-            const bool hand=handAuthority();
+            // The pose that judges the stab: the blade as it is, or as it was caught.
             RE::NiTransform gauge=physical;
-            if(hand)gauge.rotate=requested.rotate;
             float caughtSpeed=-1.0f;
             if(_stage==Stage::Caught) {
                 _contact=_catch.contact;
@@ -374,9 +364,8 @@ namespace scissors {
             RE::NiPoint3 skinInto{};
             if(!blade::normalized(scaled(crossing.entryNormal,-1.0f),skinInto)){notTaken("skin-normal");return;}
             entry=blade::evaluateEntry(_blade,gauge,requested,point,skinInto,candidate.impact,perMeter);
-            const float normalCosine=hand?kHandEntryNormalCosine:blade::kEntryNormalCosine;
-            const bool pressed=entry.catchable&&entry.normalCosine>=normalCosine;
-            if(!hand&&pressed) {
+            const bool pressed=entry.catchable&&entry.normalCosine>=blade::kEntryNormalCosine;
+            if(pressed) {
                 // A slow tip on his skin: it catches there while the push builds.
                 _catch={candidate,math::composeTransforms(math::invertTransform(targetPose),physical),now};_stage=Stage::Caught;
                 spdlog::info("BLADE caught: slot={} target={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu",
@@ -385,23 +374,17 @@ namespace scissors {
                 output.result=ni::DriveResult::Controlled;output.requestedWeapon=toApi(hold);output.presentation=toApi(physical);
                 return;
             }
-            // Under hand authority a slow press enters at once, at the wider angle.
-            const bool accepted=hand?(entry.moving||pressed)&&entry.normalCosine>=normalCosine:entry.accepted;
-            if(!accepted){notTaken("skin-angle");return;}
-            // The slider runs from the tip at first contact: out by the
-            // withdrawal extent, in through the gap and up to the grip; its
-            // axial friction is the resistance once inside the skin.
-            if(hand) {
-                _handOffset=math::composeTransforms(math::invertTransform(requested),physical);
-                const auto implied=math::composeTransforms(requested,_handOffset);
-                RE::NiPoint3 lineAxis{};
-                if(!blade::axisWorld(_blade,implied,lineAxis)){_contact={};return;}
-                const auto lineTip=math::localPointToWorld(implied,_blade.tipLocal);
-                RE::NiTransform onLine{};onLine.rotate=implied.rotate;onLine.translate=lineTip;onLine.scale=1.0f;
-                if(!attach(api,weaponBody,targetBody,havok::toHavok(onLine,toHavok),lineTip,lineAxis,-extent,depth+gap))return;
-                _hand=true;_contactLocal=math::worldPointToLocal(targetPose,lineTip);
-                _lineRotate=implied.rotate;_lineTip=lineTip;_lineAxis=lineAxis;
+            if(!entry.accepted){notTaken("skin-angle");return;}
+            // Blade authority pins a body the engine simulates (hknp flags: 2
+            // dynamic, 4 keyframed). A keyframed limb follows its animation
+            // whatever pushes it, so the blade is held on his line instead.
+            if(bladeAuthority()&&(targetBody.flags&6)==2) {
+                if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){notTaken("pair-unavailable");return;}
+                _bladeLine=true;
             }
+            // Otherwise the slider runs from the tip at first contact: out by
+            // the withdrawal extent, in through the gap and up to the grip;
+            // its axial friction is the resistance once inside the skin.
             else if(!attach(api,weaponBody,targetBody,targetBody.raw,tip,axis,-extent,depth+gap))return;
             _sliderShift=0;
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
@@ -414,7 +397,7 @@ namespace scissors {
             _part=blade::part(bone);
             _physicsFailed.store(StepFailure::None,std::memory_order_release);api.native->activateWeapon(api.owner,_slot);
             spdlog::info("BLADE entered: slot={} line={} weapon={} target={} layer={} bone={} by={} speed={:.2f}m/s travel={:.2f} normal={:.2f} press={:.1f}gu skinGap={:.1f}gu through={:.1f}gu maximumDepth={:.1f}gu",
-                _slot,_hand?"hand":"body",_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,
+                _slot,_bladeLine?"blade":"body",_weapon,_contact.target.body,_contact.layer,bone,entry.impact?"impact":"pressure",entry.speedMeters,entry.travelCosine,entry.normalCosine,
                 entry.pressure*entry.pressureCosine,gap,std::isfinite(_exitDepth)?_exitDepth:-1.0f,depth);
             if(telemetry::active()) {
                 telemetry::Payload p{};p.event=telemetry::Event::BladeEnter;p.index=static_cast<std::uint8_t>(_slot);
@@ -429,24 +412,25 @@ namespace scissors {
         const float limit=depth+_skinGap;
         auto command=blade::guide(_blade,_entry,targetPose,requested,limit);
         auto actual=blade::guide(_blade,_entry,targetPose,physical,limit);
-        // Under hand authority the line is the hand's: the weapon the hand
-        // implies, its depth from the contact's level on it, and the drive
-        // asked for exactly that, short of the grip going in.
+        // Under blade authority the hand's pose is the command, short of the
+        // grip going in, and depth is the tip's past the wound along the
+        // blade (plus the gap the slider would have measured from the first
+        // contact). woundOff: the wound off the blade's line.
         RE::NiPoint3 woundOff{};
-        if(_hand) {
-            const auto implied=math::composeTransforms(requested,_handOffset);
-            RE::NiPoint3 lineAxis{};
-            if(!blade::axisWorld(_blade,implied,lineAxis)){abandon("invalid-guide");return;}
-            const auto lineTip=math::localPointToWorld(implied,_blade.tipLocal);
-            const auto origin=lineAt(implied.rotate,lineTip,lineAxis,math::localPointToWorld(targetPose,_contactLocal)).translate;
-            _lineRotate=implied.rotate;_lineTip=lineTip;_lineAxis=lineAxis;
-            command={implied,blade::dot(blade::difference(lineTip,origin),lineAxis),true};
-            const float excess=command.requestedDepth-limit;
-            if(excess>0.0f)command.weaponWorld.translate=sum(command.weaponWorld.translate,scaled(lineAxis,-excess));
-            actual={physical,blade::dot(blade::difference(math::localPointToWorld(physical,_blade.tipLocal),origin),lineAxis),true};
+        if(_bladeLine) {
             const auto wound=math::localPointToWorld(targetPose,_skinLocal);
-            const auto fromLine=blade::difference(wound,origin);
-            woundOff=blade::difference(fromLine,scaled(lineAxis,blade::dot(fromLine,lineAxis)));
+            const auto depthOf=[&](const RE::NiTransform& weapon,RE::NiPoint3& lineAxis,RE::NiPoint3& lineTip) {
+                if(!blade::axisWorld(_blade,weapon,lineAxis))return kNaN;
+                lineTip=math::localPointToWorld(weapon,_blade.tipLocal);
+                return blade::dot(blade::difference(lineTip,wound),lineAxis)+_skinGap;
+            };
+            RE::NiPoint3 requestedAxis{},requestedTip{},physicalAxis{},physicalTip{};
+            command={requested,depthOf(requested,requestedAxis,requestedTip),true};
+            const float excess=command.requestedDepth-limit;
+            if(excess>0.0f)command.weaponWorld.translate=sum(command.weaponWorld.translate,scaled(requestedAxis,-excess));
+            actual={physical,depthOf(physical,physicalAxis,physicalTip),true};
+            const auto fromTip=blade::difference(wound,physicalTip);
+            woundOff=blade::difference(fromTip,scaled(physicalAxis,blade::dot(fromTip,physicalAxis)));
             command.valid=physics_math::isFiniteTransform(command.weaponWorld)&&std::isfinite(command.requestedDepth)&&std::isfinite(actual.requestedDepth);
         }
         if(!command.valid||!actual.valid){abandon("invalid-guide");return;}
@@ -462,7 +446,7 @@ namespace scissors {
         // in or out, as the slider's axial friction for the next step. Only
         // flesh resists: through the shape's gap and once the tip is back
         // out of the skin, the blade slides free.
-        if(timed) {
+        if(timed&&_slider.valid()) {
             const float rate=(reached-_reached)/delta/perMeter;
             const float friction=std::isfinite(rate)&&inSkin>0?(rate>=0?_resistance.in:_resistance.out)*std::abs(rate):0.0f;
             if(std::abs(friction-_friction)>1.0f||(friction==0.0f&&_friction!=0.0f)) {
@@ -478,15 +462,15 @@ namespace scissors {
         // hand's and the creature's pins).
         RE::NiPoint3 lateral{};float lateralDistance=0;
         const float tearDistance=blade::tearOutDistance(inSkin);
-        if(axial&&_hand) {
-            // He moved off the blade: the wound's distance from the hand's
-            // line, by the same distance and time as the hand off his line.
+        if(axial&&_bladeLine) {
+            // The pin could not hold him: the wound off the blade's line past
+            // the tear-out distance for kPinTearSeconds.
             lateral=scaled(woundOff,-1.0f);
             lateralDistance=std::sqrt(blade::dot(lateral,lateral));
             const bool off=std::isfinite(lateralDistance)&&lateralDistance>tearDistance;
             _offLine=off?_offLine+(timed?delta:0.0f):0.0f;
-            if(_offLine>=blade::tearOutSeconds(inSkin)) {
-                spdlog::info("BLADE pulled off: slot={} target={} wound={:.1f}gu off the hand's line of {:.1f}gu for={:.0f}ms depth={:.1f}gu",
+            if(_offLine>=blade::kPinTearSeconds) {
+                spdlog::info("BLADE pulled off: slot={} target={} wound={:.1f}gu off the blade's line of {:.1f}gu for={:.0f}ms depth={:.1f}gu",
                     _slot,_contact.target.body,lateralDistance,tearDistance,_offLine*1000.0f,inSkin);
                 release(api,"pulled-off");return;
             }
@@ -508,8 +492,11 @@ namespace scissors {
         }
         _pushing=false;
         if(axial&&inSkin>0&&(targetBody.flags&6)==2&&std::isfinite(lateralDistance)&&lateralDistance>0.05f) {
-            const float force=(std::min)(blade::kPushMaxNewtons,lateralDistance/perMeter*blade::kPushNewtonsPerMeter);
-            _push=scaled(lateral,force/lateralDistance);_pushing=true;
+            // Under blade authority the physics step pins him (pin).
+            if(!_bladeLine) {
+                const float force=(std::min)(blade::kPushMaxNewtons,lateralDistance/perMeter*blade::kPushNewtonsPerMeter);
+                _push=scaled(lateral,force/lateralDistance);_pushing=true;
+            }
             // His limb gives way to the blade as it does to a hand holding it.
             if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR)
                 active_ragdoll::giveWay(reference,_contact.target.body,(std::min)(1.0f,lateralDistance/tearDistance));
@@ -540,7 +527,7 @@ namespace scissors {
         if(_lodgeMarked){output.lodged=1;output.lodgeTarget=_contact.target;}
     }
     bool BladePenetration::step(Services& api,const ni::Frame& frame) {
-        if(!_slider.valid())return true;
+        if(!engaged())return true;
         havok::BodySample body{};
         if(_physicsFailed.load(std::memory_order_acquire)!=StepFailure::None)return false;
         const auto fail=[&](StepFailure failure){_physicsFailed.store(failure,std::memory_order_release);return false;};
@@ -550,8 +537,14 @@ namespace scissors {
         if(!frame.timingValid||frame.timingFallback||!std::isfinite(frame.substepSeconds)||frame.substepSeconds<=0.000001f||frame.substepSeconds>0.25f)return fail(StepFailure::Timing);
         if(physics_math::translationDeltaGameUnits(_lastTarget,body.world)>physics_math::kDivergenceTeleportDistanceGameUnits)return fail(StepFailure::Teleport);
         if(physics_math::rotationDeltaDegrees(_lastTarget,body.world)>90)return fail(StepFailure::Rotation);
-        const auto guidePose=_hand?havok::toHavok(lineAt(_lineRotate,_lineTip,_lineAxis,math::localPointToWorld(body.world,_contactLocal)),api.havok.gameToHavok()):body.raw;
-        if(!_anchor.drive(api.havok,guidePose,frame.substepSeconds))return fail(StepFailure::Anchor);
+        if(_bladeLine) {
+            _lastTarget=body.world;
+            // A limb that went keyframed (his ragdoll left the world) follows
+            // its bone: nothing to pin, and the tear-out judges the rest.
+            if((body.flags&6)==2)(void)pin(api,body,frame.substepSeconds);
+            return true;
+        }
+        if(!_anchor.drive(api.havok,body.raw,frame.substepSeconds))return fail(StepFailure::Anchor);
         _lastTarget=body.world;
         // hknp body flags: 2 dynamic, 4 keyframed. A keyframed shape follows its bone.
         if(_pushing&&(body.flags&6)==2&&!push(api,body,frame.substepSeconds))_pushing=false;
@@ -567,5 +560,42 @@ namespace scissors {
         const float toHavok=api.havok.gameToHavok();
         return havok::physics::Api{api.havok.module(),api.havok.world()}.applyImpulseAt(guard,havok::physics::BodyId{_contact.target.body},
             {impulse.x,impulse.y,impulse.z,0.0f},havokPoint(at,toHavok));
+    }
+    bool BladePenetration::pin(Services& api,const havok::BodySample& body,float seconds) {
+        havok::BodySample weaponBody{};
+        if(!api.read(_weapon,weaponBody)||!weaponBody.motionValid||!body.motionValid)return false;
+        const auto physical=blade::weaponFromBody(weaponBody.world,_center,_scale);
+        RE::NiPoint3 axis{};
+        if(!blade::axisWorld(_blade,physical,axis))return false;
+        const auto tip=math::localPointToWorld(physical,_blade.tipLocal);
+        const auto wound=math::localPointToWorld(body.world,_skinLocal);
+        const auto fromTip=blade::difference(wound,tip);
+        const float along=blade::dot(fromTip,axis);
+        const auto onLine=sum(tip,scaled(axis,along));       // the blade's point level with the wound
+        const float inSkin=-along;                             // the tip's depth past the wound
+        const float perMeter=api.havok.havokToGame();
+        if(!(perMeter>0.0f)||!(seconds>0.0f))return false;
+        // In metres and metres per second: the line's lead on the wound, and
+        // the blade's motion at the wound against his.
+        const auto lead=scaled(blade::difference(onLine,wound),1.0f/perMeter);
+        const auto a=weaponBody.pointVelocity(onLine),b=body.pointVelocity(wound);
+        const auto relative=scaled(RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z},1.0f/perMeter);
+        const float axial=blade::dot(relative,axis);
+        const auto sideways=blade::difference(relative,scaled(axis,axial));
+        // Newtons on him: onto the line, and along the blade by its friction
+        // once inside the skin (in or out, as the slider's would be).
+        auto force=sum(scaled(lead,blade::kPinNewtonsPerMeter),scaled(sideways,blade::kPinNewtonSecondsPerMeter));
+        if(inSkin>0.0f)force=sum(force,scaled(axis,(axial>=0.0f?_resistance.in:_resistance.out)*axial));
+        const float cap=blade::pinNewtons(inSkin),size=std::sqrt(blade::dot(force,force));
+        if(!std::isfinite(size))return false;
+        if(size>cap)force=scaled(force,cap/size);
+        const auto impulse=scaled(force,seconds);
+        havok::physics::WorldWriteGuard guard(api.havok.module(),api.havok.world());
+        if(!guard.active())return false;
+        const float toHavok=api.havok.gameToHavok();
+        havok::physics::Api physics{api.havok.module(),api.havok.world()};
+        // As hard back on the blade, where it holds him.
+        return physics.applyImpulseAt(guard,havok::physics::BodyId{_contact.target.body},{impulse.x,impulse.y,impulse.z,0.0f},havokPoint(wound,toHavok))&&
+            physics.applyImpulseAt(guard,havok::physics::BodyId{_weapon},{-impulse.x,-impulse.y,-impulse.z,0.0f},havokPoint(onLine,toHavok));
     }
 }

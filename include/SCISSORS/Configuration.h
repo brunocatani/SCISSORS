@@ -149,7 +149,7 @@ namespace scissors::configuration {
         NumberMetadata{Number::MuscleForce, Group::Developer, "RagdollMuscleForce", 300.0f, 25.0f, 3000.0f, 25.0f,
             "With ActiveRagdollForceLimit: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger). Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live."},
         NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
-            "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (hand authority): on your hand's line; he moves under the blade, not the blade with him, the blade goes in along your hand at up to 80 degrees off his skin, and a slow press enters at once. Both slide in against the same resistance, lodge, and come out when drawn back or, in 1, when the wound ends up off your blade long enough. Applies to the next stab."},
+            "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
     };
 
     struct Snapshot {

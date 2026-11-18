@@ -13,8 +13,10 @@ namespace scissors {
     // and skin, enters at the skin, then moves inside against axial friction
     // that grows with speed, deals deep damage once past the part's deep
     // depth and skewer damage once the tip leaves the skin on the far side.
-    // The hand pushes a stabbed dynamic limb with a limited force, and a hand
-    // pulled too far off the blade's line tears it out instead of following.
+    // BladeStabMode 0 holds the blade on his line: the hand pushes a stabbed
+    // dynamic limb with a limited force, and a hand pulled too far off the
+    // blade's line tears it out instead of following. Mode 1 holds his
+    // wound on the blade's line instead (blade authority).
     class BladePenetration {
     public:
         // A pierce damage event: the struck body, the point on his skin, the
@@ -79,17 +81,13 @@ namespace scissors {
             Skewered  // the tip has left the skin on the far side
         };
         Stage _stage{Stage::Free};
-        // Hand authority (BladeStabMode 1): the slider's line is the hand's,
-        // not the struck body's. The guide takes the weapon pose the hand
-        // implies (the requested pose with the offset it had from the
-        // physical one at entry, _handOffset) and slides along that line to
-        // stay level with the first contact on his body (_contactLocal), so
-        // he moves under the blade. Written by update, read by step (one
-        // guard serializes them): _lineRotate, _lineTip, _lineAxis.
-        bool _hand{};
-        RE::NiTransform _handOffset{};
-        RE::NiPoint3 _contactLocal{},_lineTip{},_lineAxis{};
-        RE::NiMatrix3 _lineRotate{};
+        // Blade authority (BladeStabMode 1, a simulated limb): no slider. The
+        // hand holds the blade like any weapon and each physics step pins the
+        // wound (_skinLocal) to the blade's line with BladePolicy's capped
+        // spring, damper and friction, pushing the blade back as hard (pin).
+        // Set at entry by update, read by step (one guard serializes them).
+        bool _bladeLine{};
+        bool engaged() const {return _slider.valid()||_bladeLine;}
         // ROCK holds this slot's weapon contact exclusion for the target.
         bool _pair{};
         // The skin along the blade's line at entry: where it lies past the
@@ -138,8 +136,7 @@ namespace scissors {
         // retires, ROCK has lodged it.
         bool _lodgeMarked{};
         std::uint64_t _equippedAt{};
-        // anchorPose: where the guide starts, the struck body's pose, or the
-        // hand's line under hand authority.
+        // anchorPose: where the guide starts, the struck body's pose.
         bool attach(Services&,const havok::BodySample& weapon,const havok::BodySample& target,const havok::physics::Transform& anchorPose,
             const RE::NiPoint3& pivot,const RE::NiPoint3& axis,float minimumGame,float maximumGame);
         bool resume(Services&,const ni::WeaponFrame&,const RE::NiTransform& physical,const havok::BodySample& weapon,float depth);
@@ -156,6 +153,9 @@ namespace scissors {
         bool target(Services&,havok::BodySample&);
         bool matches(const havok::BodySample&) const;
         bool push(Services&,const havok::BodySample&,float seconds);
+        // Blade authority's pin for one physics step (seconds): on the body
+        // at the wound and back on the weapon on the blade's line.
+        bool pin(Services&,const havok::BodySample&,float seconds);
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}

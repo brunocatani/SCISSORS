@@ -21,7 +21,7 @@ DebugDrawNpcColliderLabels = false
 ## Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires NpcDynamicCollisions. Applies live.
 PhysicalMelee = true
 
-## How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (hand authority): on your hand's line; he moves under the blade, not the blade with him, the blade goes in along your hand at up to 80 degrees off his skin, and a slow press enters at once. Both slide in against the same resistance, lodge, and come out when drawn back or, in 1, when the wound ends up off your blade long enough. Applies to the next stab.
+## How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab.
 ## Range: 0 to 1.
 BladeStabMode = 0.0
 

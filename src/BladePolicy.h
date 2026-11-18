@@ -297,6 +297,26 @@ namespace scissors::blade
         return (std::min)(kTearOutMaximumSeconds, kTearOutSeconds + kTearOutSecondsPerDepth * depth);
     }
 
+    // Blade authority (BladeStabMode 1): the hand holds the blade like any
+    // weapon, and the wound is pinned to the blade's line as Blade &
+    // Sorcery's force-limited joint drives pin a stabbed part: a spring and
+    // damper onto the line and friction along it, together capped by a force
+    // that grows with depth, each matched by an equal push back on the blade.
+    // A light limb is carried on the blade, a body drags behind it, and a
+    // pull the cap cannot hold leaves the wound off the line past the
+    // tear-out distance: kPinTearSeconds of that tears the blade out.
+    inline constexpr float kPinNewtonsPerMeter = 4000.0f;
+    inline constexpr float kPinNewtonSecondsPerMeter = 120.0f;
+    inline constexpr float kPinNewtons = 250.0f;        // at the skin
+    inline constexpr float kPinNewtonsPerDepth = 40.0f; // more per game unit of depth
+    inline constexpr float kPinMaxNewtons = 1200.0f;
+    inline constexpr float kPinTearSeconds = 0.1f;
+    inline float pinNewtons(float depthGame)
+    {
+        const float depth = std::isfinite(depthGame) ? (std::max)(0.0f, depthGame) : 0.0f;
+        return (std::min)(kPinMaxNewtons, kPinNewtons + kPinNewtonsPerDepth * depth);
+    }
+
     // A stab's first touch is its impact; the contacts that follow within
     // this time are the blade stopped or bouncing off him, and never replace
     // a touch of the same body that closed faster. Also how long a contact
