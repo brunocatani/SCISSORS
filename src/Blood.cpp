@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "VanillaGore.h"
 #include "ActorHits.h"
 #include "BloodArtCatalogue.h"
 #include "BloodPools.h"
@@ -1483,6 +1484,44 @@ namespace scissors::blood {
         }
         // Wounds that open the skin bleed: shots, stabs and cuts on the skin
         // (burns cauterize, blows bruise), and a bullet's exit as well.
+        // Partial destruction: a round heavy enough (kCraterEnergy ft-lb and
+        // up) tears a crater where it leaves him, or where it stays in, and a
+        // shotgun blast within kBlastRange one at its entry per shell, its
+        // pellets' own holes round it. Sized by the round's energy, or by the
+        // blast's range. A crater is a wide, deep, ragged hole lined with the
+        // game's flesh, the skin round it soaked, and the game's own gore
+        // burst out of it (vanilla_gore::burst). Nothing of the body is
+        // removed; the engine's dismemberment no longer takes the part.
+        constexpr float kCraterEnergy=1800.0f,kBlastRange=105.0f;
+        constexpr double kShellSeconds=0.08;     // a shell's pellets land within this
+        constexpr float kShellSpread=8.0f;       // and within this of each other
+        struct Crater {std::uint32_t target{};double at{};Vec point{};};
+        std::array<Crater,8> recentCraters{};std::size_t nextCrater{};
+        std::uint64_t craters{};
+        void crater(const Hit& hit,double now) {
+            auto* actor=woundable(hit.target);
+            if(!actor||!hit.skin)return;
+            float radius{},depth{};Vec point{},outward{};
+            if(hit.cause==Cause::Shotgun) {
+                if(!(hit.range>0.0f&&hit.range<kBlastRange))return;
+                for(const auto& c:recentCraters)if(c.target==hit.target&&now-c.at<kShellSeconds&&length(sub(c.point,hit.point))<kShellSpread)return;
+                const float t=hit.range/kBlastRange;
+                radius=3.5f-1.7f*t;depth=4.5f-1.5f*t;point=hit.point;outward=hit.outward;
+            }else {
+                const Bore bore=boreOf(hit);
+                if(!bore.known||bore.energy<kCraterEnergy)return;
+                const float e=std::sqrt(bore.energy/kEnergyBase);
+                radius=std::clamp(0.9f*(e-1.0f),1.2f,4.0f);depth=std::clamp(1.2f*e,2.5f,6.0f);
+                point=hit.exits?hit.exit:hit.point;outward=hit.exits?hit.exitOutward:hit.outward;
+                if(!hit.exits){radius*=0.7f;depth*=0.8f;}
+            }
+            recentCraters[nextCrater++%recentCraters.size()]={hit.target,now,hit.point};
+            const RE::NiPoint3 at{point.x,point.y,point.z};
+            surface_paint::hole(*actor,at,{-outward.x,-outward.y,-outward.z},{},radius,radius*spatter.range(0.75f,1.0f),depth,0.9f);
+            surface_paint::soak(*actor,at,radius*2.5f,1.0f);
+            vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
+            ++craters;
+        }
         void startSites(const Hit& hit,double now) {
             if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit);
             const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
@@ -1491,6 +1530,7 @@ namespace scissors::blood {
             startSite(hit,hit.point,hit.outward,now,opening);
             if(hit.plan.spray==Spray::Cut&&!carvedLater(hit))if(auto* actor=woundable(hit.target))carveAt(*actor,hit);
             if(hit.exits)startSite(hit,hit.exit,hit.exitOutward,now,hit.plan.spray==Spray::Shot?Opening::Exit:Opening::None);
+            if(hit.plan.spray==Spray::Shot)crater(hit,now);
         }
         void emitDrop(const Vec& origin,const Vec& velocity,double now,std::uint32_t victim) {
             if(dropCount==drops.size()){++lost;return;}
@@ -1681,14 +1721,14 @@ namespace scissors::blood {
             const bool quiet=!h&&!spawned&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} streamPieces={} streamCasts={} splashes={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
                     "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,streamPieces,streamPredictions,splashes,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=streamPieces=streamPredictions=splashes=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
         }
     }
     bool install() {
