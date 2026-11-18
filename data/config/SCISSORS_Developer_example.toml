@@ -106,6 +106,9 @@ FaceWoundSeam = 8.0
 ## With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live.
 HideVanillaBloodSpray = true
 
+## With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters.
+CraterMeshCuts = false
+
 ## === 06. Bullets ===
 [Bullets]
 ## A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live.

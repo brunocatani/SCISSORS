@@ -75,6 +75,7 @@ in `data/config`). Consumers address a setting by id, never by table.
 | 20 | `CaliberForce` | Developer | `CaliberBulletForce` | on |
 | 21 | `ForceLimit` | Developer | `ActiveRagdollForceLimit` | on |
 | 22 | `HideVanillaBloodSpray` | Developer | `HideVanillaBloodSpray` | on |
+| 23 | `CraterMeshCuts` | Developer | `CraterMeshCuts` | off |
 
 ## Numbers
 

@@ -1356,7 +1356,7 @@ namespace scissors::blood {
         struct Plane {Vec point{},normal{};};
         struct Site {
             std::uint32_t victim{};std::size_t bone{};Vec local{},normal{};double start{};
-            float size{},phase{},gushCarry{},jetCarry{};bool jet{},stump{};
+            float size{},phase{},gushCarry{};bool jet{},stump{};
             std::uint32_t stream{},seq{};Vec aim{};float breakup{},streamCarry{};bool aimed{},predict{};
             double lastPiece{}; // a site outlives its jet until its last stream piece has landed
             std::array<Plane,3> planes{};std::uint32_t planeCount{};
@@ -1368,19 +1368,22 @@ namespace scissors::blood {
         // jet's nozzle holds one direction for a beat and pushes a stream of
         // pieces along it while the heart pushes: each piece flies its own
         // arc, joined to the one before it (a tube) until the stream breaks
-        // into drops 0.10-0.18 s out. The jet's own drops (8.46 a second)
-        // still fly, land and stain; the stream's pieces are drawn only and
-        // end on the surfaces the beat's arcs reach (cast once per beat at
-        // its slowest, middle and peak speed against the burst's scene).
+        // into drops 0.10-0.18 s out. Where it breaks up, every third piece
+        // goes on as a drop (castArcs), so the jet's stains lie where its
+        // stream is seen to land (about TTWVR's 8.46 drops a second at full
+        // beat); the other pieces are drawn only and end on the surfaces the
+        // beat's arcs reach (cast once per beat at its slowest, middle and
+        // peak speed against the burst's scene).
         struct StreamPiece {Vec origin,velocity;double spawn{};float size{},breakup{};std::uint32_t victim{},stream{},seq{};bool alive{};};
         constexpr std::size_t kMaxStreamPieces=512;
         std::array<StreamPiece,kMaxStreamPieces> pieces{};std::size_t nextPiece{};
         std::uint32_t nextStream{1};
         constexpr float kStreamPiecesPerSecond=60.0f,kStreamFlowing=0.05f,kStreamJitter=1.5f,kStreamLinkMax=4.0f;
         constexpr float kBreakupMin=0.10f,kBreakupMax=0.18f,kStreamSeconds=1.2f,kStreamChord=0.04f;
+        constexpr std::uint32_t kStreamDropEvery=3;
         std::uint64_t streamPieces{},streamPredictions{};
         constexpr float kGushSeconds=1.1f,kGushDecaySeconds=0.45f,kGushDropsPerSecond=15.0f,kGushCone=25.0f;
-        constexpr float kJetFullSeconds=5.0f,kJetEndSeconds=10.0f,kHeartbeatHz=1.25f,kJetDropsPerSecond=8.46f,kJetCone=14.0f;
+        constexpr float kJetFullSeconds=5.0f,kJetEndSeconds=10.0f,kHeartbeatHz=1.25f,kJetCone=14.0f;
         constexpr std::size_t kMaxJets=16;
         constexpr float kSiteLift=0.3f;          // drops leave just above the skin
         constexpr double kLongestSiteStep=0.1;   // a hitch never pours a second of blood at once
@@ -1496,15 +1499,15 @@ namespace scissors::blood {
         // up) tears a crater where it leaves him, or where it stays in, and a
         // shotgun blast within kBlastRange one at its entry per shell, its
         // pellets' own holes round it. Sized by the round's energy, or by the
-        // blast's range. A crater takes the skin and armour out of his mesh
-        // (body_cuts::cut: a .308 about 4 units across the exit, a .50 7), so
-        // a side headshot takes part of the head and a centre one opens a
-        // hole through which his inside shows; a torn rim lined with the
-        // game's flesh is painted just past the cut, the skin round it is
-        // soaked, and the game's own gore burst plays out of it
-        // (vanilla_gore::burst). The engine's dismemberment no longer takes
+        // blast's range: a painted hole lined with the game's flesh, the skin
+        // round it soaked, and the game's own gore burst playing out of it
+        // (vanilla_gore::burst). With CraterMeshCuts the crater also takes the
+        // skin and armour out of his mesh (body_cuts::cut: a .308 about 4
+        // units across the exit, a .50 7) and the game's gore shows through
+        // the gap (gore_insides). The engine's dismemberment no longer takes
         // the whole part.
         constexpr float kCraterEnergy=1800.0f,kBlastRange=105.0f;
+        bool craterCuts{};
         constexpr double kShellSeconds=0.08;     // a shell's pellets land within this
         constexpr float kShellSpread=8.0f;       // and within this of each other
         constexpr float kRimReach=1.25f;         // the torn rim painted past the cut
@@ -1535,8 +1538,7 @@ namespace scissors::blood {
             // The rim is painted before the cut, while the skin at its centre is still there to key it to.
             surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
-            body_cuts::cut(*actor,at,into,cut);
-            gore_insides::open(*actor,at,into,cut);
+            if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
             vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
             ++craters;
         }
@@ -1605,12 +1607,6 @@ namespace scissors::blood {
                             nextPiece=(nextPiece+1)%kMaxStreamPieces;++streamPieces;s.lastPiece=now;
                         }
                     }else s.streamCarry=0.0f;
-                    s.jetCarry+=kJetDropsPerSecond*s.size*fade*beat*dt;
-                    const float speed=std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter;
-                    for(;s.jetCarry>=1.0f;s.jetCarry-=1.0f) {
-                        Vec direction=cone(normal,kJetCone);direction.z+=spatter.range(-0.1f,0.25f);
-                        if(unit(direction,direction))emitDrop(origin,mul(direction,speed),now,s.victim);
-                    }
                 }
                 ++i;
             }
@@ -1663,9 +1659,13 @@ namespace scissors::blood {
                 if(!p.alive)continue;
                 const float t=static_cast<float>(now-p.spawn);
                 if(t>kStreamSeconds){p.alive=false;continue;}
+                const Vec here=pieceAt(p,t);
+                if(t>=p.breakup&&p.seq%kStreamDropEvery==0&&dropCount<drops.size()) {
+                    drops[dropCount++]={here,Vec{p.velocity.x,p.velocity.y,p.velocity.z-kGravity*t},0.0f,now,p.size,p.victim};
+                    ++spawned;p.alive=false;continue;
+                }
                 const Site* s=siteOfStream(p.stream);
                 if(!s)continue;
-                const Vec here=pieceAt(p,t);
                 for(std::uint32_t k=0;k<s->planeCount;++k) {
                     const Plane& plane=s->planes[k];
                     if(dot(sub(p.origin,plane.point),plane.normal)>0.0f&&dot(sub(here,plane.point),plane.normal)<0.0f){p.alive=false;break;}
@@ -1795,6 +1795,7 @@ namespace scissors::blood {
         enabled.store(value&&installed,std::memory_order_release);
         decals::keepAll(value&&installed);
     }
+    void enableCraterCuts(bool value) noexcept {craterCuts=value;}
     void bindArt() noexcept {
         try {
             auto* data=RE::TESDataHandler::GetSingleton();

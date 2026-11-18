@@ -106,6 +106,7 @@ namespace scissors {
             death_falls::trace(_services.settings.telemetry);
             native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
             blood::enable(_services.settings.blood);
+            blood::enableCraterCuts(_services.settings.craterMeshCuts);
             bullet_force::enable(_services.settings.caliberForce);
             vanilla_spray::enable(_services.settings.blood&&_services.settings.hideVanillaSpray);
             vanilla_gore::enable(_services.settings.blood);

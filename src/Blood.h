@@ -23,6 +23,8 @@ namespace scissors::blood {
     // Game data ready: binds the wound texture sets of SCISSORS.esp.
     void bindArt() noexcept;
     void enable(bool value) noexcept;
+    // CraterMeshCuts: new craters also cut his mesh (body_cuts) and show the gore inside (gore_insides). Game thread.
+    void enableCraterCuts(bool value) noexcept;
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept;
     // A closed swing across an actor (PhysicalMelee): its first and last
     // contact and the latest contact normal (out of him), world space now,

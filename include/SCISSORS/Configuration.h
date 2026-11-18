@@ -34,6 +34,7 @@ namespace scissors::configuration {
         CaliberForce = 20,
         ForceLimit = 21,
         HideVanillaBloodSpray = 22,
+        CraterMeshCuts = 23,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -117,6 +118,8 @@ namespace scissors::configuration {
             "With ActiveRagdoll: an NPC's muscles have a limit (RagdollMuscleForce), so a limb gives way in proportion to what pushes or hits it: a little to a light touch, a lot to a heavy blow, and it comes back at the speed its muscles allow. Off pulls every limb back to its animation at once, whatever moved it. Applies live."},
         Metadata{Setting::HideVanillaBloodSpray, Group::Developer, "HideVanillaBloodSpray", true,
             "With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live."},
+        Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
+            "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
