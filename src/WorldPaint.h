@@ -21,15 +21,17 @@ struct ID3D11ShaderResourceView;
 // analytically, each kept to its own surface (distance from its plane and
 // facing), composited front to back (keep *= 1 - alpha, stopping below
 // 0.002); a pixel with no blood is clipped and never rewritten. TTWVR finds a
-// pixel's stains through sparse texture pages; here the cube's stains are
-// listed in a hash table, built on the game thread when stains change.
+// pixel's stains through sparse texture pages; here each cube's stains are a
+// list in a hash table, newest first, which the game thread extends stain by
+// stain and the render thread updates in place (only what changed).
 //
 // The stains' art is the blood art's world stain families as one texture
 // array (tools/build_world_stains.py), layer = the catalogue variant.
 //
 // Thread model: stain, publish and clearSession run on the game thread;
-// render runs on the render submission thread inside surface_paint's hook,
-// while the game thread waits, and reads only what publish handed over.
+// render runs on the render submission thread inside surface_paint's hook
+// and reads only what publish handed over, taken under a lock held for the
+// hand-over alone.
 namespace scissors::world_paint {
     // Load time: reads the stain art. False leaves world paint off.
     bool install() noexcept;
