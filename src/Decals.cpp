@@ -1,4 +1,5 @@
 #include "Decals.h"
+#include "BodyCuts.h"
 #include "HookSites.h"
 #include "Configuration.h"
 #include <F4SE/F4SE.h>
@@ -1030,6 +1031,8 @@ namespace scissors::decals {
     IndexSource indexSource(RE::NiAVObject* shape) noexcept {
         if(!faces||!shape)return {};
         try {
+            // A cut FaceGen shape draws the list its crater left.
+            {void* holder{};std::uint32_t count{};if(body_cuts::indexFor(shape,holder,count))return {holder,count};}
             void* rendererData=at<void*>(shape,kRendererData);
             if(!rendererData)return {};
             void* custom=vcall<void*>(shape,0x200);void* subIndex=vcall<void*>(shape,0x68);

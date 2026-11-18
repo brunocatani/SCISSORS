@@ -1,4 +1,5 @@
 #include "SurfacePaint.h"
+#include "BodyCuts.h"
 #include "Configuration.h"
 #include "Decals.h"
 #include "WorldPaint.h"
@@ -292,6 +293,37 @@ Out main(In i) {
     return o;
 }
 )";
+        // The inside of a cut shape (body_cuts): its triangles drawn again, both
+        // faces, behind a depth bias, so only what shows through a crater's gap
+        // passes the scene depth: the far wall of the head or body, seen from
+        // inside. It is written as the G-buffer pass would write a surface:
+        // depth, the game's meat (two planes of the bind position), shadowed,
+        // a matte gloss, and a normal facing the eye with a meaty wobble
+        // (target 1, view space, spheremap: n.xy / sqrt(8 - 8 n.z) + 0.5).
+        constexpr char kInteriorShader[]=R"(
+Texture2D meatTexture : register(t0);
+SamplerState fleshSampler : register(s0);
+static const float kInteriorTile = 3.0;
+struct Interior { float4 albedo : SV_Target0; float2 normal : SV_Target1; float4 material : SV_Target2; float4 specular : SV_Target3; };
+float3 interiorLinear(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
+Interior main(In i) {
+    float3 p = i.bind;
+    float3 meat = float3(0.21, 0.007, 0.006);
+    if (count.z & 1u) {
+        float3 a = interiorLinear(meatTexture.SampleLevel(fleshSampler, p.xy / kInteriorTile, 0).rgb);
+        float3 b = interiorLinear(meatTexture.SampleLevel(fleshSampler, p.yz / kInteriorTile + 0.37, 0).rgb);
+        meat = lerp(a, b, 0.5);
+    }
+    Interior o;
+    o.albedo = float4(meat * (0.3 + 0.3 * noise(p * 0.8)), 1.0);
+    float2 tilt = (float2(noise(p * 1.7), noise(p * 1.7 + 11.3)) - 0.5) * 0.6;
+    float3 n = normalize(float3(tilt, -1.0));
+    o.normal = n.xy / sqrt(8.0 - 8.0 * n.z) + 0.5;
+    o.material = float4(0.0, 0.0, 0.25, 1.0);
+    o.specular = float4(0.0, 0.03, 0.0, 1.0);
+    return o;
+}
+)";
 
         // ---- Game-thread paint store ----
         // A shape keeps its last kMaxMarks marks; a new one past that replaces
@@ -325,7 +357,7 @@ Out main(In i) {
         std::array<Painted,kMaxShapes> painted{};
         // One frame's draw list, written by publish, read by the hook.
         struct DrawShape {
-            RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};
+            RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
             std::array<Capsule,kMaxMarks> marks{};std::uint32_t count{};
             std::array<Hole,kMaxHoles> holes{};std::uint32_t holeCount{};
         };
@@ -339,17 +371,24 @@ Out main(In i) {
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
-        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};
+        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};
         struct Resources {
             bool tried{},ready{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
+            ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             ID3D11SamplerState* fleshSampler{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
             std::array<Layout,8> layouts{};
         } gpu;
-        std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{};
+        std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{},interiorsDrawn{};
+        // This frame's targets: the three the marks draw into, the G-buffer's
+        // normal target and the writable scene depth (record +0x08, beside the
+        // read-only view at +0x28) for the inside of cut shapes.
+        constexpr std::uint32_t kNormalStereo=0x64,kNormalMono=0x1D;
+        constexpr std::size_t kWritableDepth=0x08;
+        struct Pass {ID3D11RenderTargetView* targets[3]{};ID3D11RenderTargetView* normal{};ID3D11DepthStencilView* depth{};ID3D11DepthStencilView* readOnly{};} pass;
 
         // ---- The game's flesh textures ----
         // Fallout4.esm's human meat cap (MeatCapHumanBaseRed01, 000B3438:
@@ -403,10 +442,11 @@ Out main(In i) {
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
         bool create(ID3D11Device* device) {
             gpu.tried=true;
-            if(!vertexCode||!pixelCode||!holeCode)return false;
+            if(!vertexCode||!pixelCode||!holeCode||!interiorCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
-                FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs)))return false;
+                FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs))||
+                FAILED(device->CreatePixelShader(interiorCode->GetBufferPointer(),interiorCode->GetBufferSize(),nullptr,&gpu.interiorPs)))return false;
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=181*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
@@ -444,6 +484,20 @@ Out main(In i) {
             D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
             if(FAILED(device->CreateSamplerState(&sampler,&gpu.fleshSampler)))return false;
+            // The inside of a cut: written, not blended. Albedo's colour, the
+            // normal, the gloss and the specular strength only, as the holes do.
+            D3D11_BLEND_DESC inside{};inside.IndependentBlendEnable=TRUE;
+            inside.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            inside.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN;
+            inside.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
+            inside.RenderTarget[3].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
+            if(FAILED(device->CreateBlendState(&inside,&gpu.interiorBlend)))return false;
+            D3D11_DEPTH_STENCIL_DESC insideDepth{};insideDepth.DepthEnable=TRUE;insideDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;insideDepth.DepthFunc=D3D11_COMPARISON_LESS;
+            if(FAILED(device->CreateDepthStencilState(&insideDepth,&gpu.interiorDepth)))return false;
+            // Pushed away from the camera, so where the shape's own skin was drawn it fails the depth test.
+            D3D11_RASTERIZER_DESC insideRaster{};insideRaster.FillMode=D3D11_FILL_SOLID;insideRaster.CullMode=D3D11_CULL_NONE;insideRaster.DepthClipEnable=TRUE;
+            insideRaster.DepthBias=64;insideRaster.SlopeScaledDepthBias=1.0f;
+            if(FAILED(device->CreateRasterizerState(&insideRaster,&gpu.interiorRaster)))return false;
             gpu.ready=true;
             return true;
         }
@@ -565,6 +619,27 @@ Out main(In i) {
             ID3D11Buffer* streams[2]{vb,positions};const UINT strides[2]{stride,positionStride},offsets[2]{offset,positionOffset};
             c->IASetVertexBuffers(0,dynamic?2u:1u,streams,strides,offsets);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
+            // A cut shape's inside first, unlifted: a face's lift toward the
+            // camera would carry its skin past the scene depth.
+            if(d.cut&&pass.normal&&pass.depth) {
+                const float lift=rows[180*4];
+                rows[180*4]=0.0f;
+                if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
+                    ID3D11RenderTargetView* four[4]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2]};
+                    c->OMSetRenderTargets(4,four,pass.depth);
+                    c->OMSetBlendState(gpu.interiorBlend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.interiorDepth,0);c->RSSetState(gpu.interiorRaster);
+                    ID3D11ShaderResourceView* meat[1]{flesh.usable?flesh.meat:nullptr};
+                    c->PSSetShaderResources(0,1,meat);c->PSSetSamplers(0,1,&gpu.fleshSampler);
+                    c->PSSetShader(gpu.interiorPs,nullptr,0);
+                    c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
+                    ++interiorsDrawn;
+                    c->OMSetRenderTargets(3,pass.targets,pass.readOnly);
+                    c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
+                    c->PSSetShader(gpu.ps,nullptr,0);
+                }
+                rows[180*4]=lift;
+                if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
+            }
             // Marks multiply the skin first, then holes are cut through them.
             if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
             if(d.holeCount) {
@@ -651,6 +726,9 @@ Out main(In i) {
             ID3D11RenderTargetView* bound[4]{};
             c->OMGetRenderTargets(4,bound,nullptr);
             const bool gbuffer=bound[0]==targets[0]&&bound[2]==targets[1]&&bound[3]==targets[2];
+            // The normal target at slot 1, for the inside of cut shapes.
+            auto* normal=colourView(stereoView?kNormalStereo:kNormalMono);
+            pass.normal=normal&&bound[1]==normal?normal:nullptr;
             for(auto*& view:bound)release(view);
             if(!gbuffer){++unresolved;return;}
             const bool world=world_paint::pending();
@@ -659,6 +737,9 @@ Out main(In i) {
             if(!device){++unresolved;return;}
             if(!gpu.tried&&!create(device))spdlog::error("Surface paint: creating its shaders and states failed; bodies are not painted");
             auto* depth=readOnlyDepth(stereoView);
+            void* depthTarget=depthRecord(stereoView);
+            pass.depth=depthTarget?at<ID3D11DepthStencilView*>(depthTarget,kWritableDepth):nullptr;pass.readOnly=depth;
+            pass.targets[0]=targets[0];pass.targets[1]=targets[1];pass.targets[2]=targets[2];
             ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
             c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);
             const bool cameraBound=camera[0]&&stereoFlag[0];
@@ -699,8 +780,8 @@ Out main(In i) {
             if(now-lastReport<5000)return;
             lastReport=now;
             if(!painting&&!unresolved&&!faults)return;
-            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} shapesStale={} unresolved={} faults={}",calls,painting,shapesDrawn,shapesStale,unresolved,faults);
-            calls=painting=shapesDrawn=shapesStale=unresolved=0;
+            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} shapesStale={} unresolved={} faults={}",calls,painting,shapesDrawn,interiorsDrawn,shapesStale,unresolved,faults);
+            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=0;
         }
         bool guardedPaint() {
             __try {paint();return true;}
@@ -744,7 +825,8 @@ Out main(In i) {
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
                 !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
-                !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode))return false;
+                !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)||
+                !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode))return false;
             dynamicShapes=bytesAt(kDynamicBind+0x1A,kStampBytes.data(),kStampBytes.size())&&bytesAt(kDynamicBind+0x84,kBufferBytes.data(),kBufferBytes.size())&&
                 bytesAt(kDynamicBind+0xC8,kOffsetBytes.data(),kOffsetBytes.size())&&bytesAt(kDynamicBind+0xEB,kBindBufferBytes.data(),kBindBufferBytes.size());
             if(!dynamicShapes)spdlog::error("Surface paint: the dynamic shape stream did not verify; heads are not painted");
@@ -920,7 +1002,7 @@ Out main(In i) {
                 const auto source=decals::indexSource(p.shape.get());
                 if(!source.holder||!source.count)continue;
                 auto& d=next.shapes[next.count++];
-                d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;
+                d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.count=static_cast<std::uint32_t>(p.count);
                 std::copy_n(p.marks.begin(),p.count,d.marks.begin());
                 d.holeCount=static_cast<std::uint32_t>(p.holeCount);

@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "BodyCuts.h"
 #include "VanillaGore.h"
 #include "ActorHits.h"
 #include "BloodArtCatalogue.h"
@@ -1494,37 +1495,46 @@ namespace scissors::blood {
         // up) tears a crater where it leaves him, or where it stays in, and a
         // shotgun blast within kBlastRange one at its entry per shell, its
         // pellets' own holes round it. Sized by the round's energy, or by the
-        // blast's range. A crater is a wide, deep, ragged hole lined with the
-        // game's flesh, the skin round it soaked, and the game's own gore
-        // burst out of it (vanilla_gore::burst). Nothing of the body is
-        // removed; the engine's dismemberment no longer takes the part.
+        // blast's range. A crater takes the skin and armour out of his mesh
+        // (body_cuts::cut: a .308 about 4 units across the exit, a .50 7), so
+        // a side headshot takes part of the head and a centre one opens a
+        // hole through which his inside shows; a torn rim lined with the
+        // game's flesh is painted just past the cut, the skin round it is
+        // soaked, and the game's own gore burst plays out of it
+        // (vanilla_gore::burst). The engine's dismemberment no longer takes
+        // the whole part.
         constexpr float kCraterEnergy=1800.0f,kBlastRange=105.0f;
         constexpr double kShellSeconds=0.08;     // a shell's pellets land within this
         constexpr float kShellSpread=8.0f;       // and within this of each other
+        constexpr float kRimReach=1.25f;         // the torn rim painted past the cut
         struct Crater {std::uint32_t target{};double at{};Vec point{};};
         std::array<Crater,8> recentCraters{};std::size_t nextCrater{};
         std::uint64_t craters{};
         void crater(const Hit& hit,double now) {
             auto* actor=woundable(hit.target);
             if(!actor||!hit.skin)return;
-            float radius{},depth{};Vec point{},outward{};
+            // cut: the radius taken out of the mesh; the painted rim reaches kRimReach past it.
+            float cut{},depth{};Vec point{},outward{};
             if(hit.cause==Cause::Shotgun) {
                 if(!(hit.range>0.0f&&hit.range<kBlastRange))return;
                 for(const auto& c:recentCraters)if(c.target==hit.target&&now-c.at<kShellSeconds&&length(sub(c.point,hit.point))<kShellSpread)return;
                 const float t=hit.range/kBlastRange;
-                radius=3.5f-1.7f*t;depth=4.5f-1.5f*t;point=hit.point;outward=hit.outward;
+                cut=5.0f-2.0f*t;depth=4.5f-1.5f*t;point=hit.point;outward=hit.outward;
             }else {
                 const Bore bore=boreOf(hit);
                 if(!bore.known||bore.energy<kCraterEnergy)return;
                 const float e=std::sqrt(bore.energy/kEnergyBase);
-                radius=std::clamp(0.9f*(e-1.0f),1.2f,4.0f);depth=std::clamp(1.2f*e,2.5f,6.0f);
+                cut=std::clamp(1.6f*e,2.5f,7.0f);depth=std::clamp(1.2f*e,2.5f,6.0f);
                 point=hit.exits?hit.exit:hit.point;outward=hit.exits?hit.exitOutward:hit.outward;
-                if(!hit.exits){radius*=0.7f;depth*=0.8f;}
+                if(!hit.exits){cut*=0.7f;depth*=0.8f;}
             }
             recentCraters[nextCrater++%recentCraters.size()]={hit.target,now,hit.point};
-            const RE::NiPoint3 at{point.x,point.y,point.z};
-            surface_paint::hole(*actor,at,{-outward.x,-outward.y,-outward.z},{},radius,radius*spatter.range(0.75f,1.0f),depth,0.9f);
-            surface_paint::soak(*actor,at,radius*2.5f,1.0f);
+            const RE::NiPoint3 at{point.x,point.y,point.z},into{-outward.x,-outward.y,-outward.z};
+            const float rim=cut*kRimReach;
+            // The rim is painted before the cut, while the skin at its centre is still there to key it to.
+            surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f);
+            surface_paint::soak(*actor,at,rim*2.2f,1.0f);
+            body_cuts::cut(*actor,at,into,cut);
             vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
             ++craters;
         }
@@ -1754,6 +1764,7 @@ namespace scissors::blood {
         for(auto& p:pieces)p.alive=false;
         for(auto& s:scenes)s.id=0;
         surface_paint::clearSession();
+        body_cuts::clearSession();
         body_runs::clear();
         world_paint::clearSession();
         for(auto& r:wallRuns)r.alive=false;
@@ -1842,7 +1853,8 @@ namespace scissors::blood {
                 const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
                 for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;surface_paint::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
+            else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
+            body_cuts::update();
             surface_paint::publish();
             world_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));

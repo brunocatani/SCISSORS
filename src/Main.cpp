@@ -2,6 +2,7 @@
 #include "BulletForce.h"
 #include "VanillaSpray.h"
 #include "VanillaGore.h"
+#include "BodyCuts.h"
 #include "NpcCollision.h"
 #include "BladePenetration.h"
 #include "CorpseInteraction.h"
@@ -316,6 +317,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::bullet_force::install();
         (void)scissors::vanilla_spray::install();
         (void)scissors::vanilla_gore::install();
+        (void)scissors::body_cuts::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=scissors::actor_hits::install();
