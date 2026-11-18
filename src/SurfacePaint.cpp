@@ -269,8 +269,9 @@ Out main(In i) {
             // mottled edge.
             float t = saturate((open - 1.0) / collar + (noise(i.bind * 6.0 + k * 3.1) - 0.5) * 0.3);
             float rim = (1.0 - smoothstep(0.35, 1.0, t)) * 0.95;
-            float3 shade = lerp(float3(0.016, 0.002, 0.0015), float3(0.075, 0.018, 0.012), smoothstep(0.0, 0.7, t));
-            if (rim > alpha) { alpha = rim; colour = shade; wet = max(wet, fresh * rim); }
+            float3 shade = lerp(float3(0.010, 0.0015, 0.001), float3(0.050, 0.012, 0.009), smoothstep(0.0, 0.7, t));
+            // A dull sheen: the abraded skin is drying, and a wet gloss lit it orange.
+            if (rim > alpha) { alpha = rim; colour = shade; wet = max(wet, fresh * rim * 0.35); }
             continue;
         }
         float along = dot(v, axis);

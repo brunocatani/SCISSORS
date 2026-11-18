@@ -1194,7 +1194,7 @@ namespace scissors::blood {
         }
         // The bruised, abraded collar round an opening, in its radii: a bullet's
         // entry wears a wide one, an exit and a blade's slit narrow ones.
-        constexpr float kEntryCollar=0.7f,kExitCollar=0.3f,kSlitCollar=0.2f;
+        constexpr float kEntryCollar=1.0f,kExitCollar=0.3f,kSlitCollar=0.2f;
         constexpr std::size_t kMaxGroovePoints=13;
         constexpr float kGrooveStep=2.0f,kGrooveGap=2.5f,kGrooveOverlap=0.25f,kGrooveEnd=0.35f;
         std::uint64_t groovesCut{},grooveLinks{};
@@ -1409,6 +1409,7 @@ namespace scissors::blood {
         constexpr float kRadiusPerInch=0.889f,kBulletHole=0.22f,kBulletHolePerSize=0.03f,kBulletDepth=2.5f,kExitDepth=2.0f;
         constexpr float kExitGrowthBase=1.5f,kExitGrowthPerEnergy=1.0f/1500.0f,kExitGrowthMax=6.0f,kExitGrowthUnknown=1.8f;
         constexpr float kEntryRagged=0.25f,kExitRagged=0.6f,kExitRaggedEnergy=3000.0f;
+        constexpr float kHoleShown=1.6f;
         // A stab's slit is the blade's section where it went in: as long as the
         // blade is wide at the depth the tip reached, the point widening to full
         // width over a run as long as the blade is wide, and as wide as the
@@ -1434,7 +1435,9 @@ namespace scissors::blood {
                 return;
             }
             const Bore bore=boreOf(hit);
-            const float entry=bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size;
+            // A round's own width is a few millimetres, too small to read as a hole
+            // at arm's length in the headset: the opening is shown kHoleShown times wider.
+            const float entry=(bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size)*kHoleShown;
             if(opening==Opening::Entry) {
                 surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,kEntryCollar);
                 return;
