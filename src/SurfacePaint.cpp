@@ -4,9 +4,13 @@
 #include "WorldPaint.h"
 #include "HookSites.h"
 #include <RE/Bethesda/Actor.h>
+#include <RE/Bethesda/BGSTextureSet.h>
+#include <RE/Bethesda/TESDataHandler.h>
+#include <RE/NetImmerse/NiTexture.h>
 #include <RE/NetImmerse/NiAVObject.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <array>
@@ -201,15 +205,29 @@ Out main(In i) {
         // (1 - 0.7 depth / max). Around the opening the torn rim darkens. The
         // colour, gloss and specular replace the skin's (alpha blend): the
         // cavity is matte, the fresh rim keeps a little sheen.
+        // The walls take the game's own flesh where it loaded (count.z bit 0):
+        // the meat cap's texture below the fat, the collar's (the fat and
+        // torn edge of a stump) in the fat layer, wrapped round the cavity
+        // (u by angle round its axis, v by depth, kFleshTile units a tile).
+        // Bit 1: the textures' views are not sRGB, so they are linearised.
         constexpr char kHoleShader[]=R"(
+Texture2D meatTexture : register(t0);
+Texture2D collarTexture : register(t1);
+SamplerState fleshSampler : register(s0);
+static const float kFleshTile = 3.0;
+float3 linearOf(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
 float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
     float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
     return sqrt(x * x + y * y) / (1.0 - 0.45 * saturate(dot(q, axis) / depth));
 }
-float3 wallAt(float h, float depth, float3 p) {
+float3 wallAt(float h, float depth, float3 p, float2 uv) {
     float grain = noise(p * 4.0);
     // Linear colours: the albedo target stores sRGB and converts on write.
     float3 skin = float3(0.34, 0.11, 0.073), fat = float3(0.40, 0.22, 0.09), muscle = float3(0.21, 0.007, 0.006), dark = float3(0.010, 0.001, 0.001);
+    if (count.z & 1u) {
+        fat = linearOf(collarTexture.SampleLevel(fleshSampler, uv, 0).rgb);
+        muscle = linearOf(meatTexture.SampleLevel(fleshSampler, uv, 0).rgb);
+    }
     float3 c = lerp(skin, fat, smoothstep(0.05, 0.12, h + grain * 0.04));
     c = lerp(c, muscle, smoothstep(0.18, 0.3, h + grain * 0.06));
     c = lerp(c, dark, smoothstep(1.1, 1.68, h));
@@ -241,22 +259,25 @@ Out main(In i) {
         }
         float along = dot(v, axis);
         float h = 0.0;
+        float3 wall = q0;
         if (along > 0.05) {
             float3 stepRay = v * (depth / 14.0 / along);
-            float3 q = q0; float previous = open; h = depth;
+            float3 q = q0; float previous = open; h = depth; wall = q0 + v * (depth / along);
             [loop] for (int s = 1; s <= 14; ++s) {
                 q += stepRay;
                 float e = across(q, axis, major, minor, rMajor, rMinor, depth);
                 if (e >= 1.0) {
                     float f = saturate((1.0 - previous) / max(e - previous, 1e-4));
-                    h = dot(q - stepRay * (1.0 - f), axis);
+                    wall = q - stepRay * (1.0 - f);
+                    h = dot(wall, axis);
                     break;
                 }
                 previous = e;
             }
         }
+        float2 uv = float2(atan2(dot(wall, minor), dot(wall, major)) * 0.5 * (rMajor + rMinor), h) / kFleshTile + k * 0.37;
         alpha = 1.0;
-        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind), float3(0.073, 0.002, 0.002), 0.25 * fresh);
+        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), float3(0.073, 0.002, 0.002), 0.25 * fresh);
         inside = 1.0;
         wet = max(wet, fresh);
     }
@@ -324,10 +345,30 @@ Out main(In i) {
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
+            ID3D11SamplerState* fleshSampler{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
             std::array<Layout,8> layouts{};
         } gpu;
         std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{};
+
+        // ---- The game's flesh textures ----
+        // Fallout4.esm's human meat cap (MeatCapHumanBaseRed01, 000B3438:
+        // Gore\MeatcapGore01) and collar (MeatCollarHumanBaseRed, 000B30B2:
+        // Gore\MeatCollar01) texture sets. BGSTextureSet's BSTextureSet part
+        // (+0x68, vtable 142CC85E8 in its constructor 1404ABDE0) loads a slot's
+        // texture through vfunc 0x2D (1404ACA50: "Data\Textures\" + the slot's
+        // file, through the texture loader 1427F5520). An NiTexture keeps its
+        // renderer texture at +0x38 (its destructor 141C24180 releases it there
+        // through the renderer), whose first field is the shader view.
+        constexpr std::uint32_t kMeatSet=0x0B3438,kCollarSet=0x0B30B2;
+        constexpr std::size_t kGetTextureSlot=0x2D,kRendererTexture=0x38;
+        constexpr std::uintptr_t kGetTexture=0x4ACA50;
+        RE::NiPointer<RE::NiTexture> meatTexture,collarTexture;
+        std::atomic<RE::NiTexture*> meatShown{},collarShown{};
+        // Render thread: the views last checked, and what the check found.
+        struct FleshViews {ID3D11ShaderResourceView* meat{};ID3D11ShaderResourceView* collar{};bool checked{},usable{},linearise{};};
+        FleshViews flesh{};
+        HMODULE d3d11{};MODULEINFO d3d11Image{};
 
         template<class T> T& at(const void* object,std::size_t offset){return *reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(object)+offset);}
         std::uintptr_t rel32(std::uintptr_t site,std::size_t operand,std::size_t length) {
@@ -400,6 +441,9 @@ Out main(In i) {
             D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=TRUE;
             raster.DepthBias=-64;raster.SlopeScaledDepthBias=-1.0f;
             if(FAILED(device->CreateRasterizerState(&raster,&gpu.raster)))return false;
+            D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
+            if(FAILED(device->CreateSamplerState(&sampler,&gpu.fleshSampler)))return false;
             gpu.ready=true;
             return true;
         }
@@ -500,7 +544,7 @@ Out main(In i) {
             if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
             // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
             struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];float hole[kMaxHoles*4][4];} cb{};
-            cb.count[0]=d.count;cb.count[1]=d.holeCount;
+            cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);
             for(std::uint32_t i=0;i<d.holeCount;++i) {
                 const auto& h=d.holes[i];
                 cb.hole[i*4][0]=h.cx;cb.hole[i*4][1]=h.cy;cb.hole[i*4][2]=h.cz;cb.hole[i*4][3]=h.rAcross;
@@ -524,6 +568,8 @@ Out main(In i) {
             // Marks multiply the skin first, then holes are cut through them.
             if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
             if(d.holeCount) {
+                ID3D11ShaderResourceView* views[2]{flesh.usable?flesh.meat:nullptr,flesh.usable?flesh.collar:nullptr};
+                c->PSSetShaderResources(0,2,views);c->PSSetSamplers(0,1,&gpu.fleshSampler);
                 c->PSSetShader(gpu.holePs,nullptr,0);c->OMSetBlendState(gpu.holeBlend,nullptr,0xFFFFFFFF);
                 c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
                 c->PSSetShader(gpu.ps,nullptr,0);c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
@@ -531,6 +577,44 @@ Out main(In i) {
             ++shapesDrawn;
         }
 
+        // A texture's shader view, once the engine has made it (it streams in).
+        ID3D11ShaderResourceView* viewOf(RE::NiTexture* texture) {
+            if(!texture)return nullptr;
+            const auto* renderer=*reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(texture)+kRendererTexture);
+            return renderer?*reinterpret_cast<ID3D11ShaderResourceView* const*>(renderer):nullptr;
+        }
+        // A view is used only if its vtable lies in d3d11.dll and it views a
+        // 2D texture; whether it reads as sRGB decides the linearising.
+        bool plausibleView(ID3D11ShaderResourceView* view,bool& srgb) {
+            const auto table=*reinterpret_cast<const std::uintptr_t*>(view);
+            const auto start=reinterpret_cast<std::uintptr_t>(d3d11Image.lpBaseOfDll);
+            if(!start||table<start||table>=start+d3d11Image.SizeOfImage)return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC desc{};view->GetDesc(&desc);
+            if(desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D)return false;
+            srgb=desc.Format==DXGI_FORMAT_BC1_UNORM_SRGB||desc.Format==DXGI_FORMAT_BC2_UNORM_SRGB||desc.Format==DXGI_FORMAT_BC3_UNORM_SRGB||
+                desc.Format==DXGI_FORMAT_BC7_UNORM_SRGB||desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB||desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            return true;
+        }
+        bool guardedViews(ID3D11ShaderResourceView*& meat,ID3D11ShaderResourceView*& collar) {
+            __try {meat=viewOf(meatShown.load(std::memory_order_acquire));collar=viewOf(collarShown.load(std::memory_order_acquire));return true;}
+            __except(EXCEPTION_EXECUTE_HANDLER){meat=collar=nullptr;return false;}
+        }
+        bool guardedCheck(ID3D11ShaderResourceView* meat,ID3D11ShaderResourceView* collar,bool& meatSrgb,bool& collarSrgb) {
+            __try {return plausibleView(meat,meatSrgb)&&plausibleView(collar,collarSrgb);}
+            __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        }
+        void refreshFlesh() {
+            ID3D11ShaderResourceView* meat{};ID3D11ShaderResourceView* collar{};
+            (void)guardedViews(meat,collar);
+            if(meat==flesh.meat&&collar==flesh.collar&&flesh.checked)return;
+            flesh={meat,collar,true,false,false};
+            if(!meat||!collar)return;
+            bool meatSrgb{},collarSrgb{};
+            flesh.usable=guardedCheck(meat,collar,meatSrgb,collarSrgb);
+            flesh.linearise=!meatSrgb;
+            if(flesh.usable)spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
+            else spdlog::warn("Surface paint: the flesh textures' views did not check out; cavities keep flat colours");
+        }
         void paint() {
             ++calls;
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
@@ -585,6 +669,7 @@ Out main(In i) {
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
+                refreshFlesh();
                 for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances,frame.clock);
             }else ++unresolved;
             device->Release();
@@ -650,6 +735,32 @@ Out main(In i) {
             spdlog::info("Surface paint: G-buffer end hook installed");
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
+    }
+
+    void loadFlesh() noexcept {
+        try {
+            if(!gbufferEnd||meatTexture)return;
+            d3d11=GetModuleHandleW(L"d3d11.dll");
+            if(!d3d11||!GetModuleInformation(GetCurrentProcess(),d3d11,&d3d11Image,sizeof(d3d11Image))){spdlog::warn("Surface paint: d3d11.dll not found; cavities keep flat colours");return;}
+            auto* data=RE::TESDataHandler::GetSingleton();
+            auto* meatSet=data?data->LookupForm<RE::BGSTextureSet>(kMeatSet,"Fallout4.esm"):nullptr;
+            auto* collarSet=data?data->LookupForm<RE::BGSTextureSet>(kCollarSet,"Fallout4.esm"):nullptr;
+            if(!meatSet||!collarSet){spdlog::warn("Surface paint: the meat cap texture sets are missing; cavities keep flat colours");return;}
+            using GetTexture=void(*)(RE::BSTextureSet*,std::uint32_t,RE::NiPointer<RE::NiTexture>*,bool);
+            const auto load=[&](RE::BGSTextureSet* form,RE::NiPointer<RE::NiTexture>& out)->bool {
+                auto* set=static_cast<RE::BSTextureSet*>(form);
+                const auto slot=(*reinterpret_cast<std::uintptr_t* const*>(set))[kGetTextureSlot];
+                if(slot!=base+kGetTexture)return false;
+                reinterpret_cast<GetTexture>(slot)(set,static_cast<std::uint32_t>(RE::BSShaderProperty::TextureTypeEnum::kBase),&out,true);
+                return static_cast<bool>(out);
+            };
+            if(!load(meatSet,meatTexture)||!load(collarSet,collarTexture)) {
+                meatTexture.reset();collarTexture.reset();
+                spdlog::warn("Surface paint: the texture set's loader did not verify or loaded nothing; cavities keep flat colours");return;
+            }
+            meatShown.store(meatTexture.get(),std::memory_order_release);collarShown.store(collarTexture.get(),std::memory_order_release);
+            spdlog::info("Surface paint: the game's meat cap and collar textures requested for wound cavities");
+        }catch(...){spdlog::error("Surface paint: loading the flesh textures failed; cavities keep flat colours");}
     }
 
     namespace {

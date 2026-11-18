@@ -27,6 +27,10 @@ namespace scissors::surface_paint {
     // Load time. Verifies every engine site the pass reads or replaces and
     // installs the hook; false leaves surface paint off.
     bool install() noexcept;
+    // kGameDataReady, main thread. Loads the game's own flesh textures (the
+    // human meat cap and collar texture sets of Fallout4.esm) that line wound
+    // cavities; without them the cavities keep flat colours.
+    void loadFlesh() noexcept;
     // Game thread. Blood soaks into the skin around point (world), radius in
     // game units, strength 0..1, on every body shape of the actor it reaches.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;

@@ -275,7 +275,7 @@ namespace scissors {
         if(!value)return;
         switch(value->type) {
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;
