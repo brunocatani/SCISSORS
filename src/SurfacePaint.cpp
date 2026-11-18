@@ -63,6 +63,21 @@ namespace scissors::surface_paint {
         // Vertex desc: nibble 0 stream size / 4, nibble 7 skin data offset / 4; flags from bit 44.
         constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44;
         constexpr std::uint32_t kMaxBones=60;
+        // A dynamic shape (FaceGen heads, mouths: BSDynamicTriShape, type byte
+        // +0x198 = 4) keeps no position in its static records. The engine binds
+        // it as two streams (141DA7420): the static records at slot 0 and its
+        // per-frame positions (half4) at slot 1, the buffer at +0x1E0 with its
+        // byte offset at +0x1E8 and stride (desc >> 2) & 0x3C, copied from the
+        // CPU block when the frame stamp at +0x1B4 is behind the frame counter.
+        constexpr std::size_t kShapeType=0x198,kDynamicBuffer=0x1E0,kDynamicOffset=0x1E8,kDynamicFrame=0x1B4;
+        constexpr std::uint8_t kDynamicType=4;
+        constexpr std::uintptr_t kDynamicBind=0x1DA7420;
+        // The stamp test, the buffer for Unmap and for the bind, and the offset.
+        constexpr std::array<std::uint8_t,6> kStampBytes{0x39,0x81,0xB4,0x01,0x00,0x00};
+        constexpr std::array<std::uint8_t,7> kBufferBytes{0x48,0x8B,0x96,0xE0,0x01,0x00,0x00};
+        constexpr std::array<std::uint8_t,7> kBindBufferBytes{0x48,0x8B,0x86,0xE0,0x01,0x00,0x00};
+        constexpr std::array<std::uint8_t,6> kOffsetBytes{0x8B,0x86,0xE8,0x01,0x00,0x00};
+        bool dynamicShapes{};
 
         // ---- Shaders ----
         // The vertex shader repeats the engine's skinned lighting VS
@@ -264,6 +279,9 @@ Out main(In i) {
         // 48: a long slash's groove takes up to 12 of them, beside the shots.
         constexpr std::size_t kMaxHoles=48;
         constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
+        // Every shape whose skin lies within this of the nearest one's takes the
+        // hole too: at the neck the head's seam overlaps the body's.
+        constexpr float kHoleSeam=1.5f;
         // ragged: how far the opening's edge wanders, in radii (torn exits more).
         struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged;};
         struct Painted {
@@ -377,12 +395,14 @@ Out main(In i) {
             return true;
         }
         // The input layout for a vertex desc: position, skin weights and indices.
-        ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc) {
-            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(desc&kFullPrecision);
+        // A dynamic shape's position is slot 1's half4 (its desc reuses the
+        // full precision bit for "position in the dynamic stream").
+        ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc,bool dynamic) {
+            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(dynamic?1ull<<8:(desc&kFullPrecision));
             for(const auto& l:gpu.layouts)if(l.layout&&l.key==key)return l.layout;
             const UINT skin=static_cast<UINT>((desc>>28)&0xF)*4;
             const D3D11_INPUT_ELEMENT_DESC elements[3]{
-                {"POSITION",0,(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"POSITION",0,!dynamic&&(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,dynamic?1u:0u,0,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"BLENDWEIGHT",0,DXGI_FORMAT_R16G16B16A16_FLOAT,0,skin,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,skin+8,D3D11_INPUT_PER_VERTEX_DATA,0}};
             for(auto& l:gpu.layouts)if(!l.layout) {
@@ -400,7 +420,7 @@ Out main(In i) {
             ID3D11BlendState* blend{};FLOAT factor[4]{};UINT mask{};
             ID3D11DepthStencilState* depth{};UINT stencilRef{};ID3D11RasterizerState* raster{};
             ID3D11InputLayout* layout{};D3D11_PRIMITIVE_TOPOLOGY topology{};
-            ID3D11Buffer* vb{};UINT stride{},offset{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
+            ID3D11Buffer* vb[2]{};UINT stride[2]{},offset[2]{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11GeometryShader* gs{};ID3D11HullShader* hs{};ID3D11DomainShader* ds{};
             ID3D11Buffer* vsCb[2]{};ID3D11Buffer* psCb{};
             ID3D11ShaderResourceView* psViews[7]{};ID3D11SamplerState* psSampler{};
@@ -408,7 +428,7 @@ Out main(In i) {
             explicit SavedState(ID3D11DeviceContext* context):c(context) {
                 c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
                 c->OMGetBlendState(&blend,factor,&mask);c->OMGetDepthStencilState(&depth,&stencilRef);c->RSGetState(&raster);
-                c->IAGetInputLayout(&layout);c->IAGetPrimitiveTopology(&topology);c->IAGetVertexBuffers(0,1,&vb,&stride,&offset);
+                c->IAGetInputLayout(&layout);c->IAGetPrimitiveTopology(&topology);c->IAGetVertexBuffers(0,2,vb,stride,offset);
                 c->IAGetIndexBuffer(&ib,&ibFormat,&ibOffset);
                 c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);
                 c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
@@ -418,7 +438,7 @@ Out main(In i) {
             ~SavedState() {
                 c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
                 c->OMSetBlendState(blend,factor,mask);c->OMSetDepthStencilState(depth,stencilRef);c->RSSetState(raster);
-                c->IASetInputLayout(layout);c->IASetPrimitiveTopology(topology);c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                c->IASetInputLayout(layout);c->IASetPrimitiveTopology(topology);c->IASetVertexBuffers(0,2,vb,stride,offset);
                 c->IASetIndexBuffer(ib,ibFormat,ibOffset);
                 c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->GSSetShader(gs,nullptr,0);c->HSSetShader(hs,nullptr,0);c->DSSetShader(ds,nullptr,0);
                 c->VSSetConstantBuffers(10,2,vsCb);c->PSSetConstantBuffers(11,1,&psCb);
@@ -426,7 +446,7 @@ Out main(In i) {
                 for(auto*& v:psViews)release(v);
                 release(psSampler);
                 for(auto*& v:rtv)release(v);
-                release(dsv);release(blend);release(depth);release(raster);release(layout);release(vb);release(ib);
+                release(dsv);release(blend);release(depth);release(raster);release(layout);release(vb[0]);release(vb[1]);release(ib);
                 release(vs);release(ps);release(gs);release(hs);release(ds);release(vsCb[0]);release(vsCb[1]);release(psCb);
             }
             SavedState(const SavedState&)=delete;SavedState& operator=(const SavedState&)=delete;
@@ -446,13 +466,21 @@ Out main(In i) {
             const void* palette=at<void*>(skin,kSkinPalette);
             if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
             const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
-            if(!(desc&kSkinned)||!(desc&kHasPosition)){++shapesStale;return;}
+            const bool dynamic=!(desc&kHasPosition)&&at<std::uint8_t>(d.shape,kShapeType)==kDynamicType;
+            if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;return;}
+            ID3D11Buffer* positions{};UINT positionStride{},positionOffset{};
+            if(dynamic) {
+                // Its positions are this frame's once the engine has drawn it this frame.
+                positions=at<ID3D11Buffer*>(d.shape,kDynamicBuffer);
+                positionStride=static_cast<UINT>(desc>>2)&0x3C;positionOffset=at<std::uint32_t>(d.shape,kDynamicOffset);
+                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
+            }
             // The triangles the engine draws: a dismembered shape's index
             // source leaves the hidden parts out, so no mark is drawn where a
             // severed limb was.
             void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=d.indexHolder;
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
-            auto* layout=layoutFor(device,desc);
+            auto* layout=layoutFor(device,desc,dynamic);
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
             if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
             // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
@@ -475,7 +503,8 @@ Out main(In i) {
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
             c->IASetInputLayout(layout);
-            c->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            ID3D11Buffer* streams[2]{vb,positions};const UINT strides[2]{stride,positionStride},offsets[2]{offset,positionOffset};
+            c->IASetVertexBuffers(0,dynamic?2u:1u,streams,strides,offsets);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
             // Marks multiply the skin first, then holes are cut through them.
             if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
@@ -596,6 +625,9 @@ Out main(In i) {
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
                 !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
                 !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode))return false;
+            dynamicShapes=bytesAt(kDynamicBind+0x1A,kStampBytes.data(),kStampBytes.size())&&bytesAt(kDynamicBind+0x84,kBufferBytes.data(),kBufferBytes.size())&&
+                bytesAt(kDynamicBind+0xC8,kOffsetBytes.data(),kOffsetBytes.size())&&bytesAt(kDynamicBind+0xEB,kBindBufferBytes.data(),kBindBufferBytes.size());
+            if(!dynamicShapes)spdlog::error("Surface paint: the dynamic shape stream did not verify; heads are not painted");
             gbufferEnd=reinterpret_cast<DoCall>(callee);
             selector=reinterpret_cast<Selector>(base+kSelector);
             const auto hook=reinterpret_cast<std::uintptr_t>(&gbufferEndHook);
@@ -655,22 +687,27 @@ Out main(In i) {
             const std::size_t count=decals::bindPoints(root,point,kHoleReach,found.data(),found.size());
             const decals::BindPoint* nearest=nullptr;
             for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
-            decals::PosedShape posed{};
-            if(!nearest||!decals::posedShape(nearest->shape,posed))return;
-            P axis{},major{};
-            if(!toBind(posed,nearest->triangle,into,axis))return;
-            if(!toBind(posed,nearest->triangle,across,major))major=P{};
-            const float along=dot3(major,axis);
-            major={major.x-axis.x*along,major.y-axis.y*along,major.z-axis.z*along};
-            if(!unit3(major)) {
-                major=cross3(axis,std::fabs(axis.z)<0.9f?P{0.0f,0.0f,1.0f}:P{1.0f,0.0f,0.0f});
-                if(!unit3(major))return;
+            if(!nearest)return;
+            for(std::size_t i=0;i<count;++i) {
+                const auto& one=found[i];
+                if(one.distance>nearest->distance+kHoleSeam)continue;
+                decals::PosedShape posed{};
+                if(!decals::posedShape(one.shape,posed))continue;
+                P axis{},major{};
+                if(!toBind(posed,one.triangle,into,axis))continue;
+                if(!toBind(posed,one.triangle,across,major))major=P{};
+                const float along=dot3(major,axis);
+                major={major.x-axis.x*along,major.y-axis.y*along,major.z-axis.z*along};
+                if(!unit3(major)) {
+                    major=cross3(axis,std::fabs(axis.z)<0.9f?P{0.0f,0.0f,1.0f}:P{1.0f,0.0f,0.0f});
+                    if(!unit3(major))continue;
+                }
+                Painted* slot=slotFor(actor,one.shape);
+                const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
+                ++slot->holeNext;
+                const auto& c=one.bind;
+                slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged};
             }
-            Painted* slot=slotFor(actor,nearest->shape);
-            const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
-            ++slot->holeNext;
-            const auto& c=nearest->bind;
-            slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged};
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 

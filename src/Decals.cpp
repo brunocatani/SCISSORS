@@ -289,11 +289,10 @@ namespace scissors::decals {
         }
         // Stored positions at vertex offset 0: half4 (xyz, bitangent.x) or float4 at full precision.
         // Stored normals (when the desc has them) at nibble 4 * 4: unorm bytes, n = b / 255 * 2 - 1.
-        bool decodeBind(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind,std::vector<RE::NiPoint3>& normals) {
+        void decodeNormals(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& normals) {
             const std::size_t stride=static_cast<std::size_t>(desc&0xF)*4;
             normals.clear();
-            if(!vertices||!(desc&kHasPosition)||stride<8)return false;
-            if(desc&kHasNormal) {
+            if(vertices&&(desc&kHasNormal)) {
                 const std::size_t offset=static_cast<std::size_t>((desc>>16)&0xF)*4;
                 if(offset+3<stride) {
                     normals.resize(count);
@@ -303,6 +302,12 @@ namespace scissors::decals {
                     }
                 }
             }
+        }
+        bool decodeBind(const std::byte* vertices,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind,std::vector<RE::NiPoint3>& normals) {
+            const std::size_t stride=static_cast<std::size_t>(desc&0xF)*4;
+            normals.clear();
+            if(!vertices||!(desc&kHasPosition)||stride<8)return false;
+            decodeNormals(vertices,desc,count,normals);
             bind.resize(count);
             for(std::size_t i=0;i<count;++i) {
                 const std::byte* v=vertices+i*stride;
@@ -311,6 +316,25 @@ namespace scissors::decals {
                 if(!std::isfinite(bind[i].x)||!std::isfinite(bind[i].y)||!std::isfinite(bind[i].z))return false;
             }
             return true;
+        }
+        // A dynamic shape's stored positions: the half4 records of its locked
+        // dynamic block (the shader reads them as POSITION). FaceGen writes the
+        // current expression there, so a mark keyed to them moves a little
+        // with the face's expression.
+        bool decodeDynamic(void* mesh,const std::byte* records,std::uint64_t desc,std::uint16_t count,std::vector<RE::NiPoint3>& bind,std::vector<RE::NiPoint3>& normals) {
+            const std::size_t stride=static_cast<std::size_t>(at<std::uint64_t>(mesh,kDesc)>>2)&0x3C;
+            if(stride<8||!vcall<void*>(mesh,0x58))return false;
+            decodeNormals(records,desc,count,normals);
+            bind.resize(count);
+            bool finite=true;
+            const auto* positions=engine.lock(mesh);
+            if(positions)for(std::size_t i=0;i<count&&finite;++i) {
+                std::uint16_t h[3];std::memcpy(h,positions+i*stride,6);
+                bind[i]={halfToFloat(h[0]),halfToFloat(h[1]),halfToFloat(h[2])};
+                finite=std::isfinite(bind[i].x)&&std::isfinite(bind[i].y)&&std::isfinite(bind[i].z);
+            }
+            engine.unlock(mesh);
+            return positions&&finite;
         }
         struct SkinCache {std::uint32_t sessions{};std::size_t used{};std::vector<SkinnedMesh> entries;};
         SkinCache& skinCache() {thread_local SkinCache cache;return cache;}
@@ -355,7 +379,10 @@ namespace scissors::decals {
                 for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
                 entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
                 entry.triangles=triangles;entry.usable=true;
-                if(!decodeBind(reinterpret_cast<const std::byte*>(blocks[5]),engine.vertexDesc(mesh),vertices,entry.bind,entry.normals)){entry.bind.clear();entry.normals.clear();}
+                const auto desc=engine.vertexDesc(mesh);const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
+                const bool decoded=(desc&kHasPosition)?decodeBind(records,desc,vertices,entry.bind,entry.normals):
+                    decodeDynamic(mesh,records,desc,vertices,entry.bind,entry.normals);
+                if(!decoded){entry.bind.clear();entry.normals.clear();}
             }
             if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
             engine.releaseReadBack(engine.renderer,blocks);
@@ -961,8 +988,9 @@ namespace scissors::decals {
                 return;
             }
             if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha))return;
+            // FaceGen parts (dynamic, positions in their dynamic block) count too.
             const auto desc=engine.vertexDesc(object);
-            if(desc&kEyeData||!(desc&kHasPosition))return;
+            if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58)))return;
             const auto& bound=at<std::array<float,4>>(object,kWorldBound);
             const RE::NiPoint3 offset{bound[0]-point.x,bound[1]-point.y,bound[2]-point.z};
             if(!std::isfinite(bound[3])||dot(offset,offset)>(bound[3]+reach)*(bound[3]+reach))return;
