@@ -338,6 +338,35 @@ namespace scissors::decals {
             return positions&&finite;
         }
         struct SkinCache {std::uint32_t sessions{};std::size_t used{};std::vector<SkinnedMesh> entries;};
+        std::atomic<std::uint64_t> skinMeshes{},skinVertices{},skinReadBack{},skinSkin{},skinDecode{};
+        std::uint64_t ticksNow(){LARGE_INTEGER t{};QueryPerformanceCounter(&t);return static_cast<std::uint64_t>(t.QuadPart);}
+        // A static mesh's stored vertices, normals and drawn index list never
+        // change, while its pose does every frame: each thread keeps the
+        // decoded copies of the meshes it posed last (kStoredMeshes, least
+        // recently used goes), keyed by mesh, renderer data, vertex count and
+        // format and the index list it draws (a cut or dismembered shape's
+        // own buffer is a new key). FaceGen parts are never kept: their
+        // stored positions carry the face's expression.
+        constexpr std::size_t kStoredMeshes=48;
+        struct StoredMesh {
+            void* mesh{};void* rendererData{};void* indexSource{};std::uint16_t vertices{};std::uint32_t triangles{};std::uint64_t desc{},used{};
+            std::vector<RE::NiPoint3> bind,normals;std::vector<std::uint16_t> indices;
+        };
+        struct MeshStore {std::vector<StoredMesh> meshes;std::uint64_t clock{};};
+        MeshStore& meshStore() {thread_local MeshStore store;return store;}
+        StoredMesh* storedMesh(void* mesh,void* rendererData,void* indexSource,std::uint16_t vertices,std::uint32_t triangles,std::uint64_t desc) {
+            auto& store=meshStore();
+            for(auto& m:store.meshes)
+                if(m.mesh==mesh&&m.rendererData==rendererData&&m.indexSource==indexSource&&m.vertices==vertices&&m.triangles==triangles&&m.desc==desc){
+                    m.used=++store.clock;return &m;
+                }
+            return nullptr;
+        }
+        StoredMesh& storeMesh() {
+            auto& store=meshStore();
+            if(store.meshes.size()<kStoredMeshes)return store.meshes.emplace_back();
+            return *std::min_element(store.meshes.begin(),store.meshes.end(),[](const StoredMesh& a,const StoredMesh& b){return a.used<b.used;});
+        }
         SkinCache& skinCache() {thread_local SkinCache cache;return cache;}
         // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
         // (+0x8) and not pending (+0x4C).
@@ -365,25 +394,43 @@ namespace scissors::decals {
             void* subIndex=vcall<void*>(mesh,0x68);
             const bool custom=customBuffer&&subIndex;
             if(custom&&!onCpu(customBuffer))return nullptr;
+            const auto t0=ticksNow();
             auto* blocks=engine.readBack(engine.renderer,rendererData,true);
             if(!blocks)return nullptr;
             auto* customBlocks=custom?engine.readBackIndices(engine.renderer,customBuffer,true):nullptr;
+            const auto t1=ticksNow();
+            skinReadBack+=t1-t0;++skinMeshes;skinVertices+=vertices;
             const auto* indexBlocks=custom?customBlocks:blocks;
             const std::uint32_t triangles=custom?at<std::uint32_t>(subIndex,0x1C0)/3:at<std::uint32_t>(mesh,kTriangles);
             const auto* indices=indexBlocks&&indexBlocks[0]==0?reinterpret_cast<const std::uint16_t*>(indexBlocks[6]):nullptr;
             if(indices&&blocks[0]==0&&blocks[5]&&triangles) {
+                const auto desc=engine.vertexDesc(mesh);
+                void* indexSource=custom?customBuffer:rendererData;
+                const StoredMesh* known=(desc&kHasPosition)?storedMesh(mesh,rendererData,indexSource,vertices,triangles,desc):nullptr;
                 thread_local std::vector<float> positions;
                 positions.resize(static_cast<std::size_t>(vertices)*4);
                 engine.skinOnCpu(mesh,positions.data(),nullptr,*engine.frame,blocks);
+                const auto t2=ticksNow();skinSkin+=t2-t1;
                 const auto& origin=at<RE::NiPoint3>(mesh,kWorld+0x30);
                 entry.world.resize(vertices);
                 for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
-                entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
                 entry.triangles=triangles;entry.usable=true;
-                const auto desc=engine.vertexDesc(mesh);const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
-                const bool decoded=(desc&kHasPosition)?decodeBind(records,desc,vertices,entry.bind,entry.normals):
-                    decodeDynamic(mesh,records,desc,vertices,entry.bind,entry.normals);
-                if(!decoded){entry.bind.clear();entry.normals.clear();}
+                if(known) {
+                    entry.indices=known->indices;entry.bind=known->bind;entry.normals=known->normals;
+                }
+                else {
+                    entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
+                    const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
+                    const bool decoded=(desc&kHasPosition)?decodeBind(records,desc,vertices,entry.bind,entry.normals):
+                        decodeDynamic(mesh,records,desc,vertices,entry.bind,entry.normals);
+                    if(!decoded){entry.bind.clear();entry.normals.clear();}
+                    else if(desc&kHasPosition) {
+                        auto& slot=storeMesh();
+                        slot.mesh=mesh;slot.rendererData=rendererData;slot.indexSource=indexSource;slot.vertices=vertices;slot.triangles=triangles;
+                        slot.desc=desc;slot.used=++meshStore().clock;slot.bind=entry.bind;slot.normals=entry.normals;slot.indices=entry.indices;
+                    }
+                }
+                skinDecode+=ticksNow()-t2;
             }
             if(customBlocks)engine.releaseReadBack(engine.renderer,customBlocks);
             engine.releaseReadBack(engine.renderer,blocks);
@@ -952,6 +999,9 @@ namespace scissors::decals {
         std::scoped_lock lock(keptLock);
         for(const auto& entry:faceCopies)if(entry.copy&&entry.head)followHead(entry.copy.get(),entry.head.get());
     }
+    SkinTimes takeSkinTimes() noexcept {
+        return {skinMeshes.exchange(0),skinVertices.exchange(0),skinReadBack.exchange(0),skinSkin.exchange(0),skinDecode.exchange(0)};
+    }
     SkinSession::SkinSession() noexcept {++skinCache().sessions;}
     SkinSession::~SkinSession() {auto& cache=skinCache();if(!--cache.sessions)cache.used=0;}
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept {
@@ -1006,6 +1056,14 @@ namespace scissors::decals {
                 const auto i0=mesh->indices[t*3],i1=mesh->indices[t*3+1],i2=mesh->indices[t*3+2];
                 if(i0>=mesh->world.size()||i1>=mesh->world.size()||i2>=mesh->world.size())continue;
                 const auto &a=mesh->world[i0],&b=mesh->world[i1],&c=mesh->world[i2];
+                // The triangle's box first: no point of it is nearer than its box,
+                // so a box past the best so far is skipped with the same answer.
+                const auto gap=[](float p,float u,float v,float w){
+                    const float low=std::min({u,v,w}),high=std::max({u,v,w});
+                    return p<low?low-p:(p>high?p-high:0.0f);
+                };
+                const float gx=gap(point.x,a.x,b.x,c.x),gy=gap(point.y,a.y,b.y,c.y),gz=gap(point.z,a.z,b.z,c.z);
+                if(gx*gx+gy*gy+gz*gz>=best)continue;
                 const auto w=closestWeights(point,a,b,c);
                 const RE::NiPoint3 q{a.x*w.x+b.x*w.y+c.x*w.z,a.y*w.x+b.y*w.y+c.y*w.z,a.z*w.x+b.z*w.y+c.z*w.z};
                 const auto d=difference(q,point);const float distance=dot(d,d);

@@ -94,6 +94,10 @@ namespace scissors::decals {
     // each skinned mesh once and reuse it. Open one around a single hit's or
     // placement's synchronous work only, never across frames: the actor's
     // pose and meshes must not change while it is open. Sessions nest.
+    // Time spent posing meshes on the CPU since the last call, by step
+    // (read-back, skinning, decoding the stored vertices), in QPC ticks, any thread.
+    struct SkinTimes {std::uint64_t meshes{},vertices{},readBack{},skin{},decode{};};
+    SkinTimes takeSkinTimes() noexcept;
     class SkinSession {
     public:
         SkinSession() noexcept;
