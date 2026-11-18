@@ -481,7 +481,7 @@ namespace scissors::blood {
             // back along the projection: with the padded body art (at least 24
             // units, tools/build_blood_art.py) it reaches 18 units in front of
             // the contact and 6 behind it.
-            p.position=onSkin?point:sub(point,mul(into,kSkinLead));p.into=into;p.skin=skin;p.cell=cell;p.onSurface=onSkin;
+            p.position=onSkin?point:sub(point,mul(into,kSkinLead));p.into=into;p.skin=skin;p.cell=cell;
             // Blended: the art's graded alpha carries the soft blood around a
             // wound, which an alpha test cuts down to the dark core.
             p.alphaBlend=true;p.shininess=1.0f;p.parallaxScale=1.0f;

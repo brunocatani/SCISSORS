@@ -1,4 +1,5 @@
 #include "SurfacePaint.h"
+#include "Configuration.h"
 #include "Decals.h"
 #include "WorldPaint.h"
 #include "HookSites.h"
@@ -61,7 +62,14 @@ namespace scissors::surface_paint {
         // decals::indexSource.
         constexpr std::size_t kVertexHolder=0x08,kHolderOffset=0x48;
         // Vertex desc: nibble 0 stream size / 4, nibble 7 skin data offset / 4; flags from bit 44.
-        constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44;
+        constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44,kHasNormal=1ull<<47;
+        // Vanilla blood on a face is a static copy of the face standing
+        // FaceWoundLift off the skin (Decals.cpp), drawn in the G-buffer pass.
+        // A face's redraw stands that far off too, plus the copy's half
+        // precision (a head's stored positions reach ~128 units, where a half
+        // steps 0.0625), so its marks and holes stay in front of the copy at
+        // every distance.
+        constexpr float kFaceCopyMargin=0.05f;
         constexpr std::uint32_t kMaxBones=60;
         // A dynamic shape (FaceGen heads, mouths: BSDynamicTriShape, type byte
         // +0x198 = 4) keeps no position in its static records. The engine binds
@@ -90,8 +98,8 @@ namespace scissors::surface_paint {
         constexpr char kVertexShader[]=R"(
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
-cbuffer Bones : register(b10) { float4 bones[180]; };
-struct In { float4 position : POSITION; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; uint instance : SV_InstanceID; };
+cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; };
+struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; uint instance : SV_InstanceID; };
 struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
     Out o;
@@ -105,7 +113,8 @@ Out main(In v) {
         r1 += weight[i] * (bones[row[i] + 1] - float4(0, 0, 0, origin.y));
         r2 += weight[i] * (bones[row[i] + 2] - float4(0, 0, 0, origin.z));
     }
-    float4 p = float4(v.position.xyz, 1.0);
+    // shape.x: how far a face's redraw stands off its skin along the stored normal.
+    float4 p = float4(v.position.xyz + (v.normal.xyz * 2.0 - 1.0) * shape.x, 1.0);
     float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
     uint m = 12 + 4 * eye;
     float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
@@ -358,7 +367,7 @@ Out main(In i) {
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
                 FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs)))return false;
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-            buffer.ByteWidth=180*16;
+            buffer.ByteWidth=181*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
             buffer.ByteWidth=static_cast<UINT>((2+3*kMaxMarks+4*kMaxHoles)*16);
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
@@ -398,15 +407,18 @@ Out main(In i) {
         // A dynamic shape's position is slot 1's half4 (its desc reuses the
         // full precision bit for "position in the dynamic stream").
         ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc,bool dynamic) {
-            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(dynamic?1ull<<8:(desc&kFullPrecision));
+            // A shape without stored normals reads its first bytes as one; its lift is 0.
+            const UINT normal=(desc&kHasNormal)?static_cast<UINT>((desc>>16)&0xF)*4:0u;
+            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(dynamic?1ull<<8:(desc&kFullPrecision))|(static_cast<std::uint64_t>(normal)<<12);
             for(const auto& l:gpu.layouts)if(l.layout&&l.key==key)return l.layout;
             const UINT skin=static_cast<UINT>((desc>>28)&0xF)*4;
-            const D3D11_INPUT_ELEMENT_DESC elements[3]{
+            const D3D11_INPUT_ELEMENT_DESC elements[4]{
                 {"POSITION",0,!dynamic&&(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,dynamic?1u:0u,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"NORMAL",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,normal,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"BLENDWEIGHT",0,DXGI_FORMAT_R16G16B16A16_FLOAT,0,skin,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,skin+8,D3D11_INPUT_PER_VERTEX_DATA,0}};
             for(auto& l:gpu.layouts)if(!l.layout) {
-                if(FAILED(device->CreateInputLayout(elements,3,vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),&l.layout)))return nullptr;
+                if(FAILED(device->CreateInputLayout(elements,4,vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),&l.layout)))return nullptr;
                 l.key=key;return l.layout;
             }
             return nullptr;
@@ -482,7 +494,10 @@ Out main(In i) {
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
             auto* layout=layoutFor(device,desc,dynamic);
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
-            if(!upload(c,gpu.bones,palette,static_cast<std::size_t>(bones)*48))return;
+            std::array<float,181*4> rows{};
+            std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
+            rows[180*4]=dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
+            if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
             // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
             struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];float hole[kMaxHoles*4][4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;

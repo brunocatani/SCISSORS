@@ -28,15 +28,12 @@ namespace scissors::decals {
         std::uint8_t parallaxPasses{};
         // Skinned decal on this subtree when set; world decal otherwise.
         RE::NiAVObject* skin{};
-        // Skinned: `position` lies on the skin (a bullet's crossing), rather
-        // than off a collision contact.
-        bool onSurface{};
         std::uint32_t bodyParts{}; // skinned: bit (limb + 1) per hit limb
         RE::TESObjectCELL* cell{};
     };
     // Game thread, or the native hit thread inside the blood handler (the same
-    // context the vanilla placement uses). Returns false when refused. A
-    // skinned decal also covers the face parts it reaches (see keepAll).
+    // context the vanilla placement uses). Returns false when refused. These
+    // decals stay off faces: surface paint opens SCISSORS' wounds there.
     bool place(const Placement& placement) noexcept;
     // Game thread, every frame. Face copies waiting for the decal builder
     // follow the head bone, so their decals land where the hit was however
@@ -44,10 +41,10 @@ namespace scissors::decals {
     void followHeads() noexcept;
     // Game thread. While on, decals neither expire nor give way to newer ones
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
-    // overridden), and every skinned decal, vanilla blood included, also
-    // covers the face parts it reaches (FaceGen heads, which the engine's walk
-    // skips) through static copies of those parts. Off restores the values the
-    // INIs loaded and leaves faces to the engine.
+    // overridden), and every vanilla skinned decal also covers the face parts
+    // it reaches (FaceGen heads, which the engine's walk skips) through static
+    // copies of those parts. Off restores the values the INIs loaded and
+    // leaves faces to the engine.
     void keepAll(bool on) noexcept;
     // Where a line from `start` along `direction` meets an actor's skin as
     // currently posed, within `length`: distances to the first crossing (the
@@ -73,7 +70,7 @@ namespace scissors::decals {
     // Every opaque, statically skinned shape of the subtree whose posed skin
     // passes within `reach` of `point`: the shape and the point carried into
     // its bind space (the stored vertex frame the skinning shader reads) through
-    // the nearest posed triangle. Face parts (dynamic positions) are skipped.
+    // the nearest posed triangle. Face parts are keyed to their dynamic positions.
     // Same threads as crossSkin; returns how many were written.
     // triangle and weights: the nearest posed triangle (index into the shape's
     // drawn index list / 3) and the point's barycentric weights on it.

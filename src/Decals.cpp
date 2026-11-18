@@ -705,7 +705,7 @@ namespace scissors::decals {
             if(!head)return;
             Cover cover{};cover.into=into;cover.side=side;cover.surface=position;
             cover.seam=Configuration::instance().tuning(config::Number::FaceWoundSeam);
-            if(!(placing&&placing->onSurface)) {
+            {
                 // The skin under the decal's centre: where its projection line
                 // first meets the actor's skin. A contact on a collision capsule
                 // lies up to ~16 units before the skin (Blood.cpp skinPlacement).
@@ -764,7 +764,11 @@ namespace scissors::decals {
         }
         std::uint64_t walkSkinned(void* root,void* args) {
             const Record* source{};std::memcpy(&source,args,sizeof(source));
-            const bool faced=faces&&root&&source&&coverFaces.load(std::memory_order_acquire);
+            // Only vanilla decals take face copies: SCISSORS' own wounds are
+            // opened on faces by surface paint, which a copy standing off the
+            // skin would hide close up (the copy wins the depth test within a
+            // few metres, where the paint pass's bias no longer covers its lift).
+            const bool faced=faces&&root&&source&&!placing&&coverFaces.load(std::memory_order_acquire);
             Record record{};std::array<std::byte,kWalkArgs> saved{};
             // The walk rewrites the record's +0x68 and can drop the caller's
             // reference to the root (the actor's scene still holds it).
@@ -777,7 +781,7 @@ namespace scissors::decals {
             // triangle edges. While blood is on they take the upright frame
             // along their projection that SCISSORS' marks use, keeping the
             // engine's random spin, so they land as splats on body and face.
-            if(faced&&!placing) {
+            if(faced) {
                 RE::NiPoint3 projection{},up{},across{};
                 std::memcpy(&projection,reinterpret_cast<const std::byte*>(source)+0x40,sizeof(projection));
                 (void)uprightFrame(const_cast<std::byte*>(reinterpret_cast<const std::byte*>(source)),projection,up,across);
