@@ -627,6 +627,17 @@ Interior main(In i) {
                 if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
                     ID3D11RenderTargetView* four[4]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2]};
                     c->OMSetRenderTargets(4,four,pass.depth);
+                    static bool traced{};
+                    if(!traced) {
+                        traced=true;
+                        ID3D11RenderTargetView* boundNow[4]{};ID3D11DepthStencilView* depthNow{};c->OMGetRenderTargets(4,boundNow,&depthNow);
+                        const auto size=[](ID3D11View* v){D3D11_TEXTURE2D_DESC d{};ID3D11Resource* r{};if(v)v->GetResource(&r);if(r){static_cast<ID3D11Texture2D*>(r)->GetDesc(&d);r->Release();}return d;};
+                        const auto a=size(pass.targets[0]),dw=size(pass.depth),dr=size(pass.readOnly);
+                        spdlog::info("INTERIOR_TRACE bound={} normalBound={} albedo {}x{} depth {}x{} fmt={} readOnly {}x{} fmt={}",depthNow==pass.depth,boundNow[1]==pass.normal,
+                            a.Width,a.Height,dw.Width,dw.Height,static_cast<int>(dw.Format),dr.Width,dr.Height,static_cast<int>(dr.Format));
+                        for(auto*& v:boundNow)release(v);
+                        release(depthNow);
+                    }
                     c->OMSetBlendState(gpu.interiorBlend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.interiorDepth,0);c->RSSetState(gpu.interiorRaster);
                     ID3D11ShaderResourceView* meat[1]{flesh.usable?flesh.meat:nullptr};
                     c->PSSetShaderResources(0,1,meat);c->PSSetSamplers(0,1,&gpu.fleshSampler);
@@ -687,7 +698,16 @@ Interior main(In i) {
             bool meatSrgb{},collarSrgb{};
             flesh.usable=guardedCheck(meat,collar,meatSrgb,collarSrgb);
             flesh.linearise=!meatSrgb;
-            if(flesh.usable)spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
+            if(flesh.usable) {
+                spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
+                for(auto* view:{meat,collar}) {
+                    ID3D11Resource* resource{};view->GetResource(&resource);
+                    D3D11_TEXTURE2D_DESC desc{};if(resource){static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);resource->Release();}
+                    spdlog::info("FLESH_VIEW view={} {}x{} format={} mips={} array={}",static_cast<const void*>(view),desc.Width,desc.Height,static_cast<int>(desc.Format),desc.MipLevels,desc.ArraySize);
+                }
+                for(auto* texture:{meatShown.load(),collarShown.load()})
+                    if(texture)spdlog::info("FLESH_VIEW texture {} name={}",static_cast<const void*>(texture),texture->name.c_str()?texture->name.c_str():"");
+            }
             else spdlog::warn("Surface paint: the flesh textures' views did not check out; cavities keep flat colours");
         }
         void paint() {

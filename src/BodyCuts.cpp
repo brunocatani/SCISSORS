@@ -139,9 +139,13 @@ namespace scissors::body_cuts {
             for(std::size_t f=0;f<count;++f) {
                 auto* shape=found[f].shape;
                 const Kind kind=kindOf(shape);
-                if(kind==Kind::None)continue;
                 decals::PosedShape posed{};
-                if(!decals::posedShape(shape,posed)||posed.indices.empty())continue;
+                const bool posedOk=decals::posedShape(shape,posed);
+                spdlog::info("BODY_CUT_TRACE shape={} name={} vtable={:X} type={} kind={} posed={} indices={} triangles={} distance={:.2f}",static_cast<const void*>(shape),
+                    shape->name.c_str()?shape->name.c_str():"",*reinterpret_cast<const std::uintptr_t*>(shape)-base,at<std::uint8_t>(shape,0x198),static_cast<int>(kind),
+                    posedOk,posed.indices.size(),at<std::uint32_t>(shape,kTriangles),found[f].distance);
+                if(kind==Kind::None)continue;
+                if(!posedOk||posed.indices.empty())continue;
                 const std::size_t slot=slotFor(shape);
                 auto& c=cuts[slot];
                 // The list it draws now: the last cut's, unless the engine has
@@ -163,6 +167,7 @@ namespace scissors::body_cuts {
                     if(lateral/(rim*rim)+along*along/(deep*deep)>=1.0f)continue;
                     list[t+1]=i0;list[t+2]=i0;++removed;
                 }
+                spdlog::info("BODY_CUT_TRACE shape={} removed={} of {}",static_cast<const void*>(shape),removed,list.size()/3);
                 if(!removed)continue;
                 void* holder=createIndices(reinterpret_cast<void*>(base+kRenderer),static_cast<std::uint32_t>(list.size()),list.data());
                 if(!holder)continue;
