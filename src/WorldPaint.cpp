@@ -369,11 +369,6 @@ Out main(VOut v) {
             ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* nodeBuffer{};
             ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* nodeView{};
             float anchor[3]{};std::uint32_t floor{};
-            // A deferred context whose driver has no command lists applies a
-            // boxed UpdateSubresource's offset to the source too (the
-            // runtime's emulation, documented under UpdateSubresource), so
-            // the source is handed in that much earlier. Read once.
-            bool contextKnown{},shiftSource{};
             ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
             ID3D11Buffer* poolBuffer{};ID3D11Buffer* poolCellBuffer{};ID3D11ShaderResourceView* poolView{};ID3D11ShaderResourceView* poolCellView{};
             std::uint64_t poolsUploaded{};std::uint32_t poolCount{};
@@ -462,8 +457,7 @@ Out main(VOut v) {
                 std::size_t j=i+1;
                 while(j<at.size()&&at[j]==at[j-1]+1)++j;
                 const D3D11_BOX box{static_cast<UINT>(at[i]*sizeof(T)),0,0,static_cast<UINT>((at[j-1]+1)*sizeof(T)),1,1};
-                const auto* source=reinterpret_cast<const std::byte*>(&data[i]);
-                c->UpdateSubresource(buffer,0,&box,gpu.shiftSource?source-box.left:source,0,0);
+                c->UpdateSubresource(buffer,0,&box,&data[i],0,0);
                 i=j;
             }
         }
@@ -667,14 +661,6 @@ Out main(VOut v) {
                 if(!frame.depth||!frame.width||!frame.height)return;
                 if(!gpu.tried&&!create(frame.device))spdlog::error("World paint: creating its shaders and buffers failed; world blood is off");
                 if(!gpu.ready)return;
-                if(!gpu.contextKnown) {
-                    D3D11_FEATURE_DATA_THREADING threading{};
-                    const bool deferred=c->GetType()==D3D11_DEVICE_CONTEXT_DEFERRED;
-                    const bool commandLists=SUCCEEDED(frame.device->CheckFeatureSupport(D3D11_FEATURE_THREADING,&threading,sizeof(threading)))&&threading.DriverCommandLists;
-                    gpu.shiftSource=deferred&&!commandLists;gpu.contextKnown=true;
-                    spdlog::info("World paint: drawing on {} context (driver command lists {}){}",deferred?"a deferred":"the immediate",
-                        commandLists?"yes":"no",gpu.shiftSource?"; boxed updates shift their source":"");
-                }
                 applyChanges(c);
                 if(!gpu.stainCount&&pools.records.empty())return;
                 if(gpu.poolsUploaded!=pools.version) {
