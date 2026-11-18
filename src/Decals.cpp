@@ -437,6 +437,25 @@ namespace scissors::decals {
             engine.releaseReadBack(engine.renderer,blocks);
             return entry.usable?&entry:nullptr;
         }
+        // The pose's longest triangle edge, found once per pose: the searches
+        // below skip every triangle with no corner that close to what they seek.
+        float longestEdgeOf(const SkinnedMesh& mesh) {
+            if(mesh.longestEdge>=0.0f)return mesh.longestEdge;
+            const auto& world=mesh.world;
+            const std::size_t count=world.size();
+            const auto* indices=mesh.indices.data();
+            float longest=0.0f;
+            for(std::size_t t=0;t<mesh.triangles;++t) {
+                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                if(i0>=count||i1>=count||i2>=count)continue;
+                const RE::NiPoint3 e0{world[i1].x-world[i0].x,world[i1].y-world[i0].y,world[i1].z-world[i0].z};
+                const RE::NiPoint3 e1{world[i2].x-world[i1].x,world[i2].y-world[i1].y,world[i2].z-world[i1].z};
+                const RE::NiPoint3 e2{world[i0].x-world[i2].x,world[i0].y-world[i2].y,world[i0].z-world[i2].z};
+                longest=std::max({longest,e0.x*e0.x+e0.y*e0.y+e0.z*e0.z,e1.x*e1.x+e1.y*e1.y+e1.z*e1.z,e2.x*e2.x+e2.y*e2.y+e2.z*e2.z});
+            }
+            mesh.longestEdge=std::sqrt(longest);
+            return mesh.longestEdge;
+        }
         // A mesh this thread's open session has already posed, or null.
         const SkinnedMesh* posedInSession(void* mesh,std::uint16_t vertices) {
             auto& cache=skinCache();
@@ -628,9 +647,22 @@ namespace scissors::decals {
                 const auto* indices=skinned->indices.data();
                 const auto point=[&](std::uint16_t i)->const RE::NiPoint3&{return skinned->world[i];};
                 const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
+                // A triangle the segment crosses has every corner within its
+                // longest edge of the segment: only triangles with such a corner
+                // are tested, for the same crossings.
+                thread_local std::vector<std::uint8_t> byLine;
+                byLine.resize(vertices);
+                const float edge=longestEdgeOf(*skinned),edge2=edge*edge;
+                for(std::uint32_t i=0;i<vertices;++i) {
+                    const auto rel=minus(point(static_cast<std::uint16_t>(i)),start);
+                    const float along=std::clamp(dot(rel,direction),0.0f,length);
+                    const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
+                    byLine[i]=dot(aside,aside)<=edge2;
+                }
                 for(std::uint32_t t=0;t<triangles;++t) {
                     const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
                     if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
+                    if(!(byLine[i0]|byLine[i1]|byLine[i2]))continue;
                     const auto p0=point(i0),e1=minus(point(i1),p0),e2=minus(point(i2),p0);
                     // Moller-Trumbore, both faces.
                     const auto pv=cross(direction,e2);const float det=dot(e1,pv);
@@ -1055,22 +1087,12 @@ namespace scissors::decals {
             const auto& world=mesh->world;
             const std::size_t vertexCount=world.size();
             const auto* indices=mesh->indices.data();
-            if(mesh->longestEdge<0.0f) {
-                float longest=0.0f;
-                for(std::size_t t=0;t<mesh->triangles;++t) {
-                    const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                    if(i0>=vertexCount||i1>=vertexCount||i2>=vertexCount)continue;
-                    const auto e0=difference(world[i1],world[i0]),e1=difference(world[i2],world[i1]),e2=difference(world[i0],world[i2]);
-                    longest=std::max({longest,dot(e0,e0),dot(e1,e1),dot(e2,e2)});
-                }
-                mesh->longestEdge=std::sqrt(longest);
-            }
             // A point of a triangle within reach has every corner within reach
             // plus the triangle's longest edge, so only triangles with a corner
             // that near are searched: the same answer for a fraction of the work.
             thread_local std::vector<std::uint8_t> inReach;
             inReach.resize(vertexCount);
-            const float limit=reach+mesh->longestEdge,limit2=limit*limit;
+            const float limit=reach+longestEdgeOf(*mesh),limit2=limit*limit;
             bool anyNear=false;
             for(std::size_t i=0;i<vertexCount;++i) {
                 const auto d=difference(world[i],point);
