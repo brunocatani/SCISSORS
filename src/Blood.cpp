@@ -716,7 +716,13 @@ namespace scissors::blood {
                 const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
                 if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;hit.bladeWidth=strike->bladeWidth;hit.bladeThickness=strike->bladeThickness;}
                 const auto aggressor=data->aggressor.get();
-                if(aggressor)hit.range=length(sub(hit.point,aggressor->GetPosition()));
+                // Range across the ground: his position is his feet, a chest
+                // hit stands about 105 units above them, and the gun is held
+                // near that height, so a straight distance never reads close.
+                if(aggressor) {
+                    const auto from=aggressor->GetPosition();
+                    hit.range=std::hypot(hit.point.x-from.x,hit.point.y-from.y);
+                }
                 if(!strike&&length(hit.velocity)<1.0f) {
                     // NPC melee publishes no velocity: the blow travels from the
                     // attacker, as hard as a swing goes.
