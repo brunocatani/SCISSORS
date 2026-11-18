@@ -939,7 +939,7 @@ namespace scissors::blood {
                         stains[stainCount++]={point,normal,impact,d.spawn+landing,d.size,d.victim,d.cluster,landedScene,triangle};
                         ++landed;
                     }else ++lost;
-                    splash(point,normal,impact,d.size,d.victim,now);
+                    splash(point,normal,impact,d.size,d.victim,d.spawn+landing);
                     d=drops[--dropCount];continue;
                 }
                 d.t=t1;
@@ -1769,12 +1769,28 @@ namespace scissors::blood {
             castArcs(services,frame,budget);
             predictStreams(services,frame,now);
             stepStreams(now);
-            // The drops still in the air after this frame's landings, drawn where they are now, and the streams.
+            // Every drop in the air, drawn where it is now, and the streams.
+            // castArcs runs ahead of the flight (a chord a frame), so a drop
+            // is drawn at its real age, never past its tested arc, and one
+            // whose landing is already found is drawn from its stain, backward
+            // along its arc from where and how it lands, until it lands. A
+            // splash droplet waits for its drop to land.
             {
-                static std::array<blood_pools::AirborneDrop,drops.size()+kMaxStreamPieces> airborne{};std::size_t flying{};
+                static std::array<blood_pools::AirborneDrop,drops.size()+stains.size()+kMaxStreamPieces> airborne{};std::size_t flying{};
                 for(std::size_t i=0;i<dropCount&&flying<airborne.size();++i) {
                     const Drop& d=drops[i];
-                    airborne[flying++]={at(d,d.t),velocityAt(d,d.t),d.size,d.victim};
+                    const float age=static_cast<float>(now-d.spawn);
+                    if(age<0.0f)continue;
+                    const float t=std::min(age,d.t);
+                    airborne[flying++]={at(d,t),velocityAt(d,t),d.size,d.victim};
+                }
+                for(std::size_t i=0;i<stainCount&&flying<airborne.size();++i) {
+                    const Stain& s=stains[i];
+                    const float before=static_cast<float>(s.due-now);
+                    if(!(before>0.0f)||before>kMaximumFlightSeconds)continue;
+                    const Vec position{s.point.x-s.velocity.x*before,s.point.y-s.velocity.y*before,s.point.z-s.velocity.z*before-0.5f*kGravity*before*before};
+                    const Vec velocity{s.velocity.x,s.velocity.y,s.velocity.z+kGravity*before};
+                    airborne[flying++]={position,velocity,s.size,s.victim};
                 }
                 flying+=streamDrops(now,airborne.data()+flying,airborne.size()-flying);
                 blood_pools::drawDrops(std::span<const blood_pools::AirborneDrop>(airborne.data(),flying));

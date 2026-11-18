@@ -73,6 +73,8 @@ in `data/config`). Consumers address a setting by id, never by table.
 | 18 | `ArmsPassStatics` | Developer | `ActiveRagdollArmsPassStatics` | on |
 | 19 | `FootIk` | Developer | `ActiveRagdollFootIk` | on |
 | 20 | `CaliberForce` | Developer | `CaliberBulletForce` | on |
+| 21 | `ForceLimit` | Developer | `ActiveRagdollForceLimit` | on |
+| 22 | `HideVanillaBloodSpray` | Developer | `HideVanillaBloodSpray` | on |
 
 ## Numbers
 

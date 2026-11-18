@@ -33,6 +33,7 @@ namespace scissors::configuration {
         FootIk = 19,
         CaliberForce = 20,
         ForceLimit = 21,
+        HideVanillaBloodSpray = 22,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -114,6 +115,8 @@ namespace scissors::configuration {
             "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
         Metadata{Setting::ForceLimit, Group::Developer, "ActiveRagdollForceLimit", true,
             "With ActiveRagdoll: an NPC's muscles have a limit (RagdollMuscleForce), so a limb gives way in proportion to what pushes or hits it: a little to a light touch, a lot to a heavy blow, and it comes back at the speed its muscles allow. Off pulls every limb back to its animation at once, whatever moved it. Applies live."},
+        Metadata{Setting::HideVanillaBloodSpray, Group::Developer, "HideVanillaBloodSpray", true,
+            "With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
