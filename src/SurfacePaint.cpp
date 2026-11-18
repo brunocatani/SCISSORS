@@ -678,29 +678,9 @@ Interior main(In i) {
             __try {return plausibleView(meat,meatSrgb)&&plausibleView(collar,collarSrgb);}
             __except(EXCEPTION_EXECUTE_HANDLER){return false;}
         }
-        // Trace while a flesh view is missing: which link of texture ->
-        // renderer texture -> view is empty, every 10 s.
-        bool guardedLinks(RE::NiTexture* texture,const void*& renderer,const void*& view) {
-            __try {
-                renderer=texture?*reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(texture)+kRendererTexture):nullptr;
-                view=renderer?*reinterpret_cast<void* const*>(renderer):nullptr;return true;
-            }__except(EXCEPTION_EXECUTE_HANDLER){renderer=view=nullptr;return false;}
-        }
-        std::uint64_t lastFleshTrace{};
-        void traceFlesh() {
-            const auto now=GetTickCount64();
-            if(now-lastFleshTrace<10000)return;
-            lastFleshTrace=now;
-            auto* meat=meatShown.load(std::memory_order_acquire);auto* collar=collarShown.load(std::memory_order_acquire);
-            const void* meatRenderer{};const void* meatView{};const void* collarRenderer{};const void* collarView{};
-            const bool read=guardedLinks(meat,meatRenderer,meatView)&&guardedLinks(collar,collarRenderer,collarView);
-            spdlog::info("FLESH_TRACE read={} meat={} renderer={} view={} collar={} renderer={} view={}",read,
-                static_cast<const void*>(meat),meatRenderer,meatView,static_cast<const void*>(collar),collarRenderer,collarView);
-        }
         void refreshFlesh() {
             ID3D11ShaderResourceView* meat{};ID3D11ShaderResourceView* collar{};
             (void)guardedViews(meat,collar);
-            if(!meat||!collar)traceFlesh();
             if(meat==flesh.meat&&collar==flesh.collar&&flesh.checked)return;
             flesh={meat,collar,true,false,false};
             if(!meat||!collar)return;
