@@ -393,6 +393,23 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<Layout,8> layouts{};
         } gpu;
         std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{},interiorsDrawn{};
+        // The pass's GPU time, world and bodies apart (timestamp queries read
+        // back a few frames later without waiting; a slot still in flight is
+        // skipped that frame).
+        struct GpuTimer {ID3D11Query* disjoint{};ID3D11Query* at[3]{};bool issued{};};
+        std::array<GpuTimer,4> timers{};std::size_t nextTimer{};
+        double worldGpu{},worldGpuPeak{},bodiesGpu{},bodiesGpuPeak{};std::uint64_t gpuSamples{};
+        void readTimer(ID3D11DeviceContext* c,GpuTimer& t) {
+            if(!t.issued)return;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};UINT64 stamp[3]{};
+            if(c->GetData(t.disjoint,&clock,sizeof(clock),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)return;
+            for(int k=0;k<3;++k)if(c->GetData(t.at[k],&stamp[k],sizeof(UINT64),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)return;
+            t.issued=false;
+            if(clock.Disjoint||!clock.Frequency)return;
+            const double world=static_cast<double>(stamp[1]-stamp[0])*1000.0/static_cast<double>(clock.Frequency);
+            const double bodies=static_cast<double>(stamp[2]-stamp[1])*1000.0/static_cast<double>(clock.Frequency);
+            worldGpu+=world;bodiesGpu+=bodies;worldGpuPeak=std::max(worldGpuPeak,world);bodiesGpuPeak=std::max(bodiesGpuPeak,bodies);++gpuSamples;
+        }
         // This frame's targets: the three the marks draw into, the G-buffer's
         // normal target and the writable scene depth (record +0x08, beside the
         // read-only view at +0x28) for the inside of cut shapes.
@@ -506,6 +523,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             D3D11_RASTERIZER_DESC insideRaster{};insideRaster.FillMode=D3D11_FILL_SOLID;insideRaster.CullMode=D3D11_CULL_NONE;insideRaster.DepthClipEnable=TRUE;
             insideRaster.DepthBias=-64;insideRaster.SlopeScaledDepthBias=-1.0f;
             if(FAILED(device->CreateRasterizerState(&insideRaster,&gpu.interiorRaster)))return false;
+            D3D11_QUERY_DESC query{};
+            for(auto& t:timers) {
+                query.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+                if(FAILED(device->CreateQuery(&query,&t.disjoint)))return false;
+                query.Query=D3D11_QUERY_TIMESTAMP;
+                for(auto*& q:t.at)if(FAILED(device->CreateQuery(&query,&q)))return false;
+            }
             gpu.ready=true;
             return true;
         }
@@ -739,6 +763,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 SavedState saved(c);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
                 const UINT instances=renderer[1]&&renderer[2]?2u:1u;
+                GpuTimer& timer=timers[nextTimer];
+                readTimer(c,timer);
+                const bool timing=!timer.issued;
+                if(timing){c->Begin(timer.disjoint);c->End(timer.at[0]);}
                 if(world) {
                     // Blood on the world first, then the bodies' marks over it.
                     world_paint::Frame w{};
@@ -753,6 +781,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     world_paint::render(w);
                     c->RSSetViewports(saved.viewportCount,saved.viewports);
                 }
+                if(timing)c->End(timer.at[1]);
                 c->OMSetRenderTargets(3,targets,depth);
                 c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -762,6 +791,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 refreshFlesh();
                 for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances,frame.clock);
+                if(timing){c->End(timer.at[2]);c->End(timer.disjoint);timer.issued=true;}
+                nextTimer=(nextTimer+1)%timers.size();
             }else ++unresolved;
             device->Release();
         }
@@ -770,8 +801,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(now-lastReport<5000)return;
             lastReport=now;
             if(!painting&&!unresolved&&!faults)return;
-            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} shapesStale={} unresolved={} faults={}",calls,painting,shapesDrawn,interiorsDrawn,shapesStale,unresolved,faults);
-            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=0;
+            const double samples=gpuSamples?static_cast<double>(gpuSamples):1.0;
+            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
+                calls,painting,shapesDrawn,interiorsDrawn,shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
+            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
         }
         bool guardedPaint() {
             __try {paint();return true;}
