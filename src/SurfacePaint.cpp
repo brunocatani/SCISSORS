@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 #include <string>
 #include <spdlog/spdlog.h>
 
@@ -143,11 +144,14 @@ Out main(In v) {
         // engine's own wetness raises (a MAX blend, never lowering the skin's
         // own), and loses that as it dries, between kWetSeconds and
         // kDrySeconds after it was laid, darkening toward brown.
-        // count.x marks, count.y holes; clock: now, wet and dry seconds; each
-        // hole four rows: (centre, radius across), (axis into the body,
-        // depth), (across, radius to the side), (made).
+        // count.x marks, count.y holes; clock: now, wet and dry seconds. Each
+        // mark three rows of t5: (start, radius), (end, strength), (made,
+        // kind); each hole four rows of t6: (centre, radius across), (axis
+        // into the body, depth), (across, radius to the side), (made, ragged).
 constexpr char kPaintCommon[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 head[192]; float4 tail[192]; float4 made[192]; float4 hole[192]; };
+cbuffer Stains : register(b11) { uint4 count; float4 clock; };
+StructuredBuffer<float4> markRows : register(t5);
+StructuredBuffer<float4> hole : register(t6);
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
 struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -169,20 +173,21 @@ Out main(In i) {
     float cover = 0.0, wet = 0.0, bruise = 0.0, bruiseAge = 0.0;
     float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
     for (uint n = 0; n < count.x; ++n) {
-        float3 a = head[n].xyz, ab = tail[n].xyz - a;
+        float4 head = markRows[n * 3], tail = markRows[n * 3 + 1], made = markRows[n * 3 + 2];
+        float3 a = head.xyz, ab = tail.xyz - a;
         float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
-        float d = distance(i.bind, a + ab * t) / head[n].w;
-        if (made[n].y > 0.5) {
+        float d = distance(i.bind, a + ab * t) / head.w;
+        if (made.y > 0.5) {
             // A bruise: soft and mottled, it spreads and deepens over two minutes.
-            float age = clock.x - made[n].x;
+            float age = clock.x - made.x;
             float grow = 0.35 + 0.65 * saturate(age / 120.0);
-            float b = tail[n].w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(i.bind * 1.3));
+            float b = tail.w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(i.bind * 1.3));
             if (b > bruise) { bruise = b; bruiseAge = age; }
             continue;
         }
-        float c = tail[n].w * saturate((1.0 - d + rim) * 3.0);
+        float c = tail.w * saturate((1.0 - d + rim) * 3.0);
         cover = max(cover, c);
-        wet = max(wet, c * wetness(made[n].x));
+        wet = max(wet, c * wetness(made.x));
     }
     if (cover <= 0.01 && bruise <= 0.01) discard;
     Out o;
@@ -337,9 +342,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
 
         // ---- Game-thread paint store ----
         // A shape keeps its last kMaxMarks marks; a new one past that replaces
-        // the oldest. generation names each mark's write, so a run's handle to
+        // the oldest. The caps are wide enough that a fight does not reach
+        // them: the game's own decals are kept without limit (decals::keepAll). generation names each mark's write, so a run's handle to
         // a mark that was replaced (or a shape that was cleared) does nothing.
-        constexpr std::size_t kMaxShapes=16,kMaxMarks=192;
+        constexpr std::size_t kMaxShapes=32,kMaxMarks=1024;
         // made: seconds on the paint clock when the blood was laid (or last fed).
         // kind: 0 blood, 1 a bruise (develops with age, never wet).
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
@@ -348,8 +354,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
         // A hole in the shape's bind space: centre on the skin, unit axis into
         // the body, unit `across` perpendicular to it, the two radii and depth.
-        // 48: a long slash's groove takes up to 12 of them, beside the shots.
-        constexpr std::size_t kMaxHoles=48;
+        // A long slash's groove takes up to 12 of them, beside the shots.
+        constexpr std::size_t kMaxHoles=256;
         constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
         // Every shape whose skin lies within this of the nearest one's takes the
         // hole too: at the neck the head's seam overlaps the body's.
@@ -361,17 +367,23 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
             std::size_t count{},next{};std::uint64_t touched{};
             std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
+            std::uint64_t version{};   // names this paint's state: a new one on every change
         };
+        std::uint64_t versionClock{};
+        void changed(Painted& p){p.version=++versionClock;}
         std::uint64_t paintClock{};
         std::uint32_t markClock{};
         std::array<Painted,kMaxShapes> painted{};
-        // One frame's draw list, written by publish, read by the hook.
+        // One frame's draw list, written by publish, read by the hook. A slot's
+        // marks and holes are copied into a snapshot only when its version has
+        // changed since that snapshot last held it, and the render thread
+        // uploads them to the slot's own buffers only then.
         struct DrawShape {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
-            std::array<Capsule,kMaxMarks> marks{};std::uint32_t count{};
-            std::array<Hole,kMaxHoles> holes{};std::uint32_t holeCount{};
+            std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
         };
-        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};};
+        struct SlotData {std::uint64_t version{};std::vector<Capsule> marks;std::vector<Hole> holes;};
+        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};};
         std::array<Snapshot,2> snapshots{};
         std::atomic<std::uint32_t> published{0};
 
@@ -387,6 +399,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
+            struct SlotBuffers {ID3D11Buffer* marks{};ID3D11ShaderResourceView* markView{};ID3D11Buffer* holes{};ID3D11ShaderResourceView* holeView{};std::uint64_t version{};};
+            std::array<SlotBuffers,kMaxShapes> slots{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             ID3D11SamplerState* fleshSampler{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
@@ -479,8 +493,18 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=181*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
-            buffer.ByteWidth=static_cast<UINT>((2+3*kMaxMarks+4*kMaxHoles)*16);
+            buffer.ByteWidth=2*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
+            for(auto& slot:gpu.slots) {
+                const auto rows=[&](UINT count,ID3D11Buffer*& out,ID3D11ShaderResourceView*& view)->bool {
+                    D3D11_BUFFER_DESC b{};b.Usage=D3D11_USAGE_DYNAMIC;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+                    b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.StructureByteStride=16;b.ByteWidth=count*16;
+                    if(FAILED(device->CreateBuffer(&b,nullptr,&out)))return false;
+                    D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_UNKNOWN;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=count;
+                    return SUCCEEDED(device->CreateShaderResourceView(out,&v,&view));
+                };
+                if(!rows(static_cast<UINT>(3*kMaxMarks),slot.marks,slot.markView)||!rows(static_cast<UINT>(4*kMaxHoles),slot.holes,slot.holeView))return false;
+            }
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
             // Multiply: albedo * tint.
             target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_ZERO;target.DestBlend=D3D11_BLEND_SRC_COLOR;target.BlendOp=D3D11_BLEND_OP_ADD;
@@ -600,7 +624,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
         }
         // One painted shape, skinned this frame: its palette, buffers and stains.
-        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,UINT instances,float now) {
+        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now) {
             void* skin=at<void*>(d.shape,kSkin);
             void* data=at<void*>(d.shape,kGeometryRendererData);
             if(!skin||!data){++shapesStale;return;}
@@ -628,24 +652,33 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
             rows[180*4]=dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
             if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
-            // The mark buffer: count, then every capsule's head (start, radius), then its tail (end, strength).
-            struct {std::uint32_t count[4];float clock[4];float head[kMaxMarks][4];float tail[kMaxMarks][4];float made[kMaxMarks][4];float hole[kMaxHoles*4][4];} cb{};
+            // The slot's marks and holes, uploaded when they changed.
+            auto& slotGpu=gpu.slots[d.slot];
+            if(slotGpu.version!=d.version) {
+                const auto& paint=slotData[d.slot];
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if(FAILED(c->Map(slotGpu.marks,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+                auto* m=static_cast<float*>(mapped.pData);
+                for(const auto& k:paint.marks) {
+                    const float row[12]{k.ax,k.ay,k.az,k.radius,k.bx,k.by,k.bz,k.strength,k.made,k.kind,0.0f,0.0f};
+                    std::memcpy(m,row,sizeof(row));m+=12;
+                }
+                c->Unmap(slotGpu.marks,0);
+                if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+                auto* h=static_cast<float*>(mapped.pData);
+                for(const auto& k:paint.holes) {
+                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,0.0f,0.0f};
+                    std::memcpy(h,row,sizeof(row));h+=16;
+                }
+                c->Unmap(slotGpu.holes,0);
+                slotGpu.version=d.version;
+            }
+            struct {std::uint32_t count[4];float clock[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);
-            for(std::uint32_t i=0;i<d.holeCount;++i) {
-                const auto& h=d.holes[i];
-                cb.hole[i*4][0]=h.cx;cb.hole[i*4][1]=h.cy;cb.hole[i*4][2]=h.cz;cb.hole[i*4][3]=h.rAcross;
-                cb.hole[i*4+1][0]=h.ax;cb.hole[i*4+1][1]=h.ay;cb.hole[i*4+1][2]=h.az;cb.hole[i*4+1][3]=h.depth;
-                cb.hole[i*4+2][0]=h.mx;cb.hole[i*4+2][1]=h.my;cb.hole[i*4+2][2]=h.mz;cb.hole[i*4+2][3]=h.rSide;
-                cb.hole[i*4+3][0]=h.made;cb.hole[i*4+3][1]=h.ragged;
-            }
             cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
-            for(std::uint32_t i=0;i<d.count;++i) {
-                const auto& m=d.marks[i];
-                cb.head[i][0]=m.ax;cb.head[i][1]=m.ay;cb.head[i][2]=m.az;cb.head[i][3]=m.radius;
-                cb.tail[i][0]=m.bx;cb.tail[i][1]=m.by;cb.tail[i][2]=m.bz;cb.tail[i][3]=m.strength;
-                cb.made[i][0]=m.made;cb.made[i][1]=m.kind;
-            }
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
+            ID3D11ShaderResourceView* paintViews[2]{slotGpu.markView,slotGpu.holeView};
+            c->PSSetShaderResources(5,2,paintViews);
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
             c->IASetInputLayout(layout);
             ID3D11Buffer* streams[2]{vb,positions};const UINT strides[2]{stride,positionStride},offsets[2]{offset,positionOffset};
@@ -790,7 +823,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 refreshFlesh();
-                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],instances,frame.clock);
+                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock);
                 if(timing){c->End(timer.at[2]);c->End(timer.disjoint);timer.issued=true;}
                 nextTimer=(nextTimer+1)%timers.size();
             }else ++unresolved;
@@ -901,7 +934,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 *slot=Painted{};
             }
             if(!slot->shape){slot->shape.reset(shape);slot->actor=actor.GetFormID();}
-            slot->touched=++paintClock;
+            slot->touched=++paintClock;changed(*slot);
             return slot;
         }
         using P=RE::NiPoint3;
@@ -999,7 +1032,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         if(!handle.generation||handle.slot>=kMaxShapes||handle.index>=kMaxMarks)return;
         auto& p=painted[handle.slot];
         if(!p.shape||p.generation[handle.index]!=handle.generation)return;
-        auto& m=p.marks[handle.index];
+        auto& m=p.marks[handle.index];changed(p);
         m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);m.made=paintClockNow();
     }
 
@@ -1016,7 +1049,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     void publish() noexcept {
         try {
             // A shape left the scene (his 3D was rebuilt or unloaded): its paint goes.
-            for(auto& p:painted)if(p.shape&&!p.shape->parent)p=Painted{};
+            for(auto& p:painted)if(p.shape&&!p.shape->parent){p=Painted{};changed(p);}
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
             next.count=0;next.clock=paintClockNow();
@@ -1026,17 +1059,21 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(!source.holder||!source.count)continue;
                 auto& d=next.shapes[next.count++];
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
-                d.count=static_cast<std::uint32_t>(p.count);
-                std::copy_n(p.marks.begin(),p.count,d.marks.begin());
-                d.holeCount=static_cast<std::uint32_t>(p.holeCount);
-                std::copy_n(p.holes.begin(),p.holeCount,d.holes.begin());
+                d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
+                d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
+                auto& data=next.slots[d.slot];
+                if(data.version!=p.version) {
+                    data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
+                    data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
+                    data.version=p.version;
+                }
             }
             published.store(writing,std::memory_order_release);
         }catch(...){}
     }
 
     void clearSession() noexcept {
-        for(auto& p:painted)p=Painted{};
+        for(auto& p:painted){p=Painted{};changed(p);}
         snapshots[0].count=snapshots[1].count=0;
     }
 }

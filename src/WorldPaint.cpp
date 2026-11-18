@@ -19,9 +19,9 @@ namespace scissors::world_paint {
     namespace {
         // ---- Tuning (TTWVR doc 04 where it gives numbers) ----
         constexpr float kCube=35.5549f;              // TTWVR's world cube, 0.508 m
-        constexpr std::size_t kMaxStains=8192;       // the oldest gives way past this
-        constexpr std::size_t kTableSize=8192;       // hash slots (power of two)
-        constexpr std::size_t kMaxListed=32768;      // stain references across all cubes
+        constexpr std::size_t kMaxStains=32768;      // the oldest gives way past this (a hundred shotgun blasts)
+        constexpr std::size_t kTableSize=16384;      // hash slots (power of two)
+        constexpr std::size_t kMaxListed=131072;     // stain references across all cubes (20 bits of a cell's offset)
         constexpr std::uint32_t kProbes=16;
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
