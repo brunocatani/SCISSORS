@@ -1730,6 +1730,21 @@ namespace scissors::blood {
             for(std::size_t i=0;i<laidCount;++i)if(auto* actor=woundable(laid[i].first.target))placeAlong(*actor,laid[i].first,laid[i].second);
             for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)){placeNow(*actor,due[i],cutting);if(due[i].plan.spray==Spray::Cut)carveAt(*actor,due[i]);}
         }
+        // The update's sections, for the report: where a hit frame's time goes.
+        enum class Part {Hits,Paint,Swings,Arcs,Streams,Drawn,Sites,Runs,Count};
+        std::array<double,static_cast<std::size_t>(Part::Count)> partTotal{},partPeak{};
+        struct PartTimer {
+            Part part;LARGE_INTEGER start{};
+            explicit PartTimer(Part p):part(p){QueryPerformanceCounter(&start);}
+            ~PartTimer();
+        };
+        double ticksToMicroseconds(std::uint64_t ticks);
+        PartTimer::~PartTimer() {
+            LARGE_INTEGER end{};QueryPerformanceCounter(&end);
+            const double us=ticksToMicroseconds(static_cast<std::uint64_t>(end.QuadPart-start.QuadPart));
+            auto& total=partTotal[static_cast<std::size_t>(part)];auto& peak=partPeak[static_cast<std::size_t>(part)];
+            total+=us;peak=std::max(peak,us);
+        }
         double ticksToMicroseconds(std::uint64_t ticks) {
             static const double frequency=[]{LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return static_cast<double>(f.QuadPart);}();
             return static_cast<double>(ticks)*1.0e6/frequency;
@@ -1747,12 +1762,14 @@ namespace scissors::blood {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
                 spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
-                    "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f})",
+"vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
+                    "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f})us/frame",
                     h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
-                    ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak);
+                    ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
+                    partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7]);
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
         }
     }
     bool install() {
@@ -1846,6 +1863,11 @@ namespace scissors::blood {
             {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
             std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
             if(enabled.load(std::memory_order_acquire)) {
+                const PartTimer timing{Part::Hits};
+                // Every mesh is skinned once for this frame's hits, not once for each
+                // wound, hole, soak, run and bleeding site that reads it: the pose
+                // cannot change inside one update.
+                const decals::SkinSession posedOnce;
                 for(std::size_t i=0;i<count;++i) {
                     spawn(batch[i],now);
                     bleed(batch[i]);
@@ -1854,24 +1876,26 @@ namespace scissors::blood {
                 std::array<std::pair<std::uint32_t,std::uint32_t>,8> cut{};std::size_t cuts{};
                 {std::scoped_lock lock(stumpLock);cuts=severedCount;std::copy_n(severedLimbs.begin(),cuts,cut.begin());severedCount=0;}
                 for(std::size_t i=0;i<cuts;++i)startStump(cut[i].first,cut[i].second,now);
-                bleedSites(now);
+                {const PartTimer sitesTiming{Part::Sites};bleedSites(now);}
                 // Runs that fall off the skin where it faces down drip into the world.
                 std::array<body_runs::Fall,8> falls{};
                 const float runStep=static_cast<float>(std::clamp(now-lastRunStep,0.0,kLongestSiteStep));
                 lastRunStep=now;
-                const std::size_t fell=body_runs::update(runStep,falls.data(),falls.size());
+                std::size_t fell{};
+                {const PartTimer runsTiming{Part::Runs};fell=body_runs::update(runStep,falls.data(),falls.size());}
                 for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
             else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
-            body_cuts::update();
-            surface_paint::restore();
-            surface_paint::publish();
-            world_paint::publish();
-            placeSwings(enabled.load(std::memory_order_acquire));
-            decals::followHeads();
-            castArcs(services,frame,budget);
-            predictStreams(services,frame,now);
-            stepStreams(now);
+            {
+                const PartTimer timing{Part::Paint};
+                body_cuts::update();
+                surface_paint::restore();
+                surface_paint::publish();
+                world_paint::publish();
+            }
+            {const PartTimer timing{Part::Swings};placeSwings(enabled.load(std::memory_order_acquire));decals::followHeads();}
+            {const PartTimer timing{Part::Arcs};castArcs(services,frame,budget);}
+            {const PartTimer timing{Part::Streams};predictStreams(services,frame,now);stepStreams(now);}
             // Every drop in the air, drawn where it is now, and the streams.
             // castArcs runs ahead of the flight (a chord a frame), so a drop
             // is drawn at its real age, never past its tested arc, and one
@@ -1879,6 +1903,7 @@ namespace scissors::blood {
             // along its arc from where and how it lands, until it lands. A
             // splash droplet waits for its drop to land.
             {
+                const PartTimer timing{Part::Drawn};
                 static std::array<blood_pools::AirborneDrop,drops.size()+stains.size()+kMaxStreamPieces> airborne{};std::size_t flying{};
                 for(std::size_t i=0;i<dropCount&&flying<airborne.size();++i) {
                     const Drop& d=drops[i];
