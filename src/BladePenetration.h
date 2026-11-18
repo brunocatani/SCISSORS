@@ -79,6 +79,11 @@ namespace scissors {
             Skewered  // the tip has left the skin on the far side
         };
         Stage _stage{Stage::Free};
+        // A free blade (BladeStabMode 2, or 1 in a body that cannot give way):
+        // in him past the contact exclusion with no slider holding it, as
+        // TTWVR's weapons pass into its NPCs. Its depth is measured along the
+        // entry line; it ends when pulled back out or off that line.
+        bool _free{};
         // ROCK holds this slot's weapon contact exclusion for the target.
         bool _pair{};
         // The skin along the blade's line at entry: where it lies past the

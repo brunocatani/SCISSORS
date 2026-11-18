@@ -59,6 +59,7 @@ namespace scissors {
             setting(S::Supplements,"Visualization",kVisualization,"bDebugDrawNpcSupplementColliders"),
             setting(S::Labels,"Visualization",kVisualization,"bDebugDrawNpcColliderLabels"),
             setting(S::PhysicalMelee,"PhysicalMelee",kMelee,"bPhysicalMelee","false"),
+            number(N::BladeStabMode,"PhysicalMelee",kMelee,"fBladeStabMode"),
             setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll,"bActiveRagdoll","false"),
             setting(S::ArmsPassStatics,"ActiveRagdoll",kRagdoll,"bActiveRagdollArmsPassStatics"),
             setting(S::FootIk,"ActiveRagdoll",kRagdoll,"bActiveRagdollFootIk"),

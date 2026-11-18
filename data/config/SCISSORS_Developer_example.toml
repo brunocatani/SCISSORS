@@ -21,6 +21,10 @@ DebugDrawNpcColliderLabels = false
 ## Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires NpcDynamicCollisions. Applies live.
 PhysicalMelee = true
 
+## How a blade that goes into an NPC behaves. 0: it is held in him on its line, with resistance; it can lodge, and comes out when pulled off the line long enough. 1 (hybrid): held like 0 in limbs that can give way (an active ragdoll's), free like 2 in any other body. 2 (TTWVR): free; it passes into him with nothing holding it, so he never pulls your hand, and it never lodges. Every mode deals the entry, deep and skewer hits. Applies to the next stab.
+## Range: 0 to 2.
+BladeStabMode = 0.0
+
 ## === 03. Active Ragdoll ===
 [ActiveRagdoll]
 ## Experimental active ragdoll for human NPCs near you: their limbs become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting normally. Off keeps the regular NPC collision. Applies live.
