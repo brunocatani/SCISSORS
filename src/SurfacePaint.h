@@ -2,6 +2,7 @@
 #include <RE/NetImmerse/NiPoint.h>
 
 namespace RE { class Actor; }
+namespace F4SE { class SerializationInterface; }
 
 // Surface paint: blood, wounds and other marks SCISSORS writes into the
 // scene's surfaces before lighting, so they are lit like the surface itself.
@@ -23,6 +24,11 @@ namespace RE { class Actor; }
 // hook runs on the engine's render submission thread with the renderer lock
 // held, once per world frame, while the game thread waits for the queue; it
 // reads only the snapshot publish made for that frame.
+// Paint outlives its shape: when a painted shape leaves the scene (his 3D
+// rebuilt as he gets up, changes clothes or his cell reloads) its marks and
+// holes are kept by actor, shape name and triangle count, and go back onto
+// that shape when it is in the scene again (restore). They are in its bind
+// space, so they land where they were. The co-save carries them (save, load).
 namespace scissors::surface_paint {
     // Load time. Verifies every engine site the pass reads or replaces and
     // installs the hook; false leaves surface paint off.
@@ -56,4 +62,11 @@ namespace scissors::surface_paint {
     void publish() noexcept;
     // Game thread, first frame after a save load or new game.
     void clearSession() noexcept;
+    // Game thread, each update before publish: kept paint back onto shapes in the scene again.
+    void restore() noexcept;
+    // Co-save (game thread): every shape's paint, ages in seconds; load stages
+    // it (record version), and the next restore after the session's clear adopts it.
+    void save(const F4SE::SerializationInterface& io) noexcept;
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept;
+    void revert() noexcept;
 }

@@ -9,11 +9,14 @@
 #include <RE/Bethesda/TESDataHandler.h>
 #include <RE/NetImmerse/NiTexture.h>
 #include <RE/NetImmerse/NiAVObject.h>
+#include <RE/Bethesda/BSGeometry.h>
+#include <F4SE/Interfaces.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
 #include <psapi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -352,7 +355,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // the oldest. The caps are wide enough that a fight does not reach
         // them: the game's own decals are kept without limit (decals::keepAll). generation names each mark's write, so a run's handle to
         // a mark that was replaced (or a shape that was cleared) does nothing.
-        constexpr std::size_t kMaxShapes=32,kMaxMarks=1024;
+        constexpr std::size_t kMaxShapes=64,kMaxMarks=1024;
         // made: seconds on the paint clock when the blood was laid (or last fed).
         // kind: 0 blood, 1 a bruise (develops with age, never wet).
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
@@ -370,7 +373,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // ragged: how far the opening's edge wanders, in radii (torn exits more).
         struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
         struct Painted {
-            RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};
+            RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};std::string name;std::uint32_t triangles{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
             std::size_t count{},next{};std::uint64_t touched{};
             std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
@@ -378,6 +381,42 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         };
         std::uint64_t versionClock{};
         void changed(Painted& p){p.version=++versionClock;}
+        // Paint whose shape left the scene, kept by actor, shape name and
+        // triangle count until that shape is in the scene again; the oldest
+        // gives way past kMaxArchived. staged: read from the co-save, adopted
+        // by the next restore.
+        struct Stored {std::uint32_t actor{};std::string name;std::uint32_t triangles{};std::vector<Capsule> marks;std::vector<Hole> holes;};
+        constexpr std::size_t kMaxArchived=1024;
+        constexpr std::size_t kRestoresPerPass=16;
+        constexpr float kRestoreSeconds=0.25f;
+        std::vector<Stored> archive,staged;
+        std::size_t restoreNext{};float lastRestore{-1.0f};
+        std::uint32_t trianglesOf(RE::NiAVObject* shape) {
+            auto* tri=shape?shape->IsTriShape():nullptr;
+            return tri?tri->GetTriShapeRuntimeData().numTriangles:0u;
+        }
+        void archiveOf(const Painted& p) {
+            if(!p.shape||(!p.count&&!p.holeCount))return;
+            Stored s{p.actor,p.name,p.triangles,{p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count)},
+                {p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount)}};
+            if(archive.size()>=kMaxArchived)archive.erase(archive.begin());
+            archive.push_back(std::move(s));
+        }
+        // Kept paint into a slot, after whatever it already holds.
+        void adopt(Painted& slot,const Stored& s) {
+            for(const auto& m:s.marks) {
+                const std::size_t index=slot.count<kMaxMarks?slot.count++:slot.next%kMaxMarks;
+                ++slot.next;slot.marks[index]=m;slot.generation[index]=0;
+            }
+            for(const auto& h:s.holes) {
+                const std::size_t index=slot.holeCount<kMaxHoles?slot.holeCount++:slot.holeNext%kMaxHoles;
+                ++slot.holeNext;slot.holes[index]=h;
+            }
+            changed(slot);
+        }
+        bool same(const Stored& s,std::uint32_t actor,const std::string& name,std::uint32_t triangles) {
+            return s.actor==actor&&s.triangles==triangles&&s.name==name;
+        }
         std::uint64_t paintClock{};
         std::uint32_t markClock{};
         std::array<Painted,kMaxShapes> painted{};
@@ -938,9 +977,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!slot) {
                 slot=&painted[0];
                 for(auto& p:painted)if(p.touched<slot->touched)slot=&p;
+                archiveOf(*slot);
                 *slot=Painted{};
             }
-            if(!slot->shape){slot->shape.reset(shape);slot->actor=actor.GetFormID();}
+            if(!slot->shape) {
+                slot->shape.reset(shape);slot->actor=actor.GetFormID();
+                slot->name=shape->name.c_str()?shape->name.c_str():"";slot->triangles=trianglesOf(shape);
+                // The paint this shape had before it left the scene.
+                for(std::size_t i=0;i<archive.size();++i)
+                    if(same(archive[i],slot->actor,slot->name,slot->triangles)){adopt(*slot,archive[i]);archive.erase(archive.begin()+static_cast<std::ptrdiff_t>(i));break;}
+            }
             slot->touched=++paintClock;changed(*slot);
             return slot;
         }
@@ -1056,7 +1102,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     void publish() noexcept {
         try {
             // A shape left the scene (his 3D was rebuilt or unloaded): its paint goes.
-            for(auto& p:painted)if(p.shape&&!p.shape->parent){p=Painted{};changed(p);}
+            for(auto& p:painted)if(p.shape&&!p.shape->parent){archiveOf(p);p=Painted{};changed(p);}
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
             next.count=0;next.clock=paintClockNow();
@@ -1081,6 +1127,101 @@ Interior main(In i, bool front : SV_IsFrontFace) {
 
     void clearSession() noexcept {
         for(auto& p:painted){p=Painted{};changed(p);}
+        archive.clear();restoreNext=0;
         snapshots[0].count=snapshots[1].count=0;
     }
+
+    void restore() noexcept {
+        try {
+            if(!staged.empty()) {
+                for(auto& s:staged)archive.push_back(std::move(s));
+                staged.clear();
+                if(archive.size()>kMaxArchived)archive.erase(archive.begin(),archive.end()-static_cast<std::ptrdiff_t>(kMaxArchived));
+            }
+            const float now=paintClockNow();
+            if(archive.empty()||now-lastRestore<kRestoreSeconds)return;
+            lastRestore=now;
+            const std::size_t n=archive.size();
+            std::vector<std::size_t> done;
+            for(std::size_t k=0;k<std::min(n,kRestoresPerPass);++k) {
+                const std::size_t i=(restoreNext+k)%n;
+                const Stored& s=archive[i];
+                auto* form=RE::TESForm::GetFormByID(s.actor);
+                auto* actor=form?form->As<RE::Actor>():nullptr;
+                auto* root=actor&&!actor->IsDeleted()?actor->Get3D():nullptr;
+                if(!root)continue;
+                auto* shape=root->GetObjectByName(RE::BSFixedString(s.name.c_str()));
+                if(!shape||!shape->parent||trianglesOf(shape)!=s.triangles)continue;
+                Painted* slot=nullptr;
+                for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
+                if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
+                if(!slot)break;
+                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;}
+                adopt(*slot,s);
+                done.push_back(i);
+            }
+            restoreNext=(restoreNext+kRestoresPerPass)%n;
+            std::sort(done.rbegin(),done.rend());
+            for(const auto i:done)archive.erase(archive.begin()+static_cast<std::ptrdiff_t>(i));
+        }catch(...){spdlog::error("Surface paint: restoring kept paint failed");}
+    }
+
+    namespace {
+        constexpr std::uint32_t kNameMax=255;
+        static_assert(sizeof(Capsule)==40&&sizeof(Hole)==60,"the co-save stores marks and holes as they are");
+    }
+    void save(const F4SE::SerializationInterface& io) noexcept {
+        try {
+            const float now=paintClockNow();
+            std::vector<Stored> all;
+            for(const auto& p:painted)if(p.shape&&(p.count||p.holeCount))
+                all.push_back({p.actor,p.name,p.triangles,{p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count)},
+                    {p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount)}});
+            for(const auto& s:archive)all.push_back(s);
+            if(!io.OpenRecord('BPNT',1)){spdlog::error("Surface paint: the co-save refused its record; body paint is not saved");return;}
+            const auto count=static_cast<std::uint32_t>(all.size());
+            io.WriteRecordData(count);
+            for(auto& s:all) {
+                const auto length=static_cast<std::uint32_t>(std::min<std::size_t>(s.name.size(),kNameMax));
+                io.WriteRecordData(s.actor);io.WriteRecordData(s.triangles);io.WriteRecordData(length);
+                io.WriteRecordData(s.name.data(),length);
+                // Ages, not times on this session's clock.
+                for(auto& m:s.marks)m.made=now-m.made;
+                for(auto& h:s.holes)h.made=now-h.made;
+                const auto marks=static_cast<std::uint32_t>(s.marks.size()),holes=static_cast<std::uint32_t>(s.holes.size());
+                io.WriteRecordData(marks);io.WriteRecordData(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)));
+                io.WriteRecordData(holes);io.WriteRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)));
+            }
+            spdlog::info("Surface paint: saved the paint of {} shapes",count);
+        }catch(...){spdlog::error("Surface paint: saving body paint failed");}
+    }
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept {
+        try {
+            staged.clear();
+            if(version!=1){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
+            const float now=paintClockNow();
+            std::uint32_t count{};
+            if(io.ReadRecordData(count)!=sizeof(count))return;
+            std::size_t dropped{};
+            for(std::uint32_t i=0;i<count;++i) {
+                Stored s{};std::uint32_t length{},marks{},holes{};
+                if(io.ReadRecordData(s.actor)!=4||io.ReadRecordData(s.triangles)!=4||io.ReadRecordData(length)!=4||length>kNameMax)break;
+                s.name.resize(length);
+                if(io.ReadRecordData(s.name.data(),length)!=length||io.ReadRecordData(marks)!=4||marks>kMaxMarks)break;
+                s.marks.resize(marks);
+                if(io.ReadRecordData(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)))!=marks*sizeof(Capsule))break;
+                if(io.ReadRecordData(holes)!=4||holes>kMaxHoles)break;
+                s.holes.resize(holes);
+                if(io.ReadRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                const auto actor=io.ResolveFormID(s.actor);
+                if(!actor){++dropped;continue;}
+                s.actor=*actor;
+                for(auto& m:s.marks)m.made=now-m.made;
+                for(auto& h:s.holes)h.made=now-h.made;
+                staged.push_back(std::move(s));
+            }
+            spdlog::info("Surface paint: loaded the paint of {} shapes ({} of actors no longer in the game)",staged.size(),dropped);
+        }catch(...){staged.clear();spdlog::error("Surface paint: loading body paint failed");}
+    }
+    void revert() noexcept {staged.clear();}
 }

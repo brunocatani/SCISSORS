@@ -1861,6 +1861,7 @@ namespace scissors::blood {
             }
             else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
             body_cuts::update();
+            surface_paint::restore();
             surface_paint::publish();
             world_paint::publish();
             placeSwings(enabled.load(std::memory_order_acquire));

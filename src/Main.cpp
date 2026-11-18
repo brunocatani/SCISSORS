@@ -4,6 +4,7 @@
 #include "VanillaGore.h"
 #include "BodyCuts.h"
 #include "GoreInsides.h"
+#include "SavedBlood.h"
 #include "NpcCollision.h"
 #include "BladePenetration.h"
 #include "CorpseInteraction.h"
@@ -321,6 +322,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::vanilla_gore::install();
         (void)scissors::body_cuts::install();
         (void)scissors::gore_insides::install();
+        (void)scissors::saved_blood::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=scissors::actor_hits::install();

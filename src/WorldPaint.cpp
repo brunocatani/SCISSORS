@@ -1,6 +1,7 @@
 #include "WorldPaint.h"
 #include <RE/Bethesda/PlayerCharacter.h>
 #include <RE/Bethesda/TESForms.h>
+#include <F4SE/Interfaces.h>
 #include <Windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -189,6 +190,10 @@ Out main(VOut v) {
         static_assert(sizeof(Record)==64);
         struct Kept {RE::NiPoint3 point,normal,along;float halfWidth{},halfLength{};std::uint16_t layer{};float made{};std::uint32_t space{};};
         std::vector<Kept> kept;std::size_t keptNext{};
+        std::vector<Kept> staged;   // read from the co-save, adopted by the next publish
+        // A kept stain as the co-save holds it: its age instead of its time on this session's clock.
+        struct Saved {float point[3],normal[3],along[3],halfWidth,halfLength;std::uint32_t layer;float age;std::uint32_t space;};
+        static_assert(sizeof(Saved)==56);
         bool dirty{};std::uint32_t publishedSpace{};float lastBuild{-1.0f};
         // New stains wait for the next rebuild, at most this often: a rebuild sorts every kept stain.
         constexpr float kRebuildSeconds=0.1f;
@@ -439,6 +444,13 @@ Out main(VOut v) {
 
     void publish() noexcept {
         try {
+            if(!staged.empty()) {
+                for(const auto& k:staged) {
+                    if(kept.size()<kMaxStains)kept.push_back(k);
+                    else {kept[keptNext]=k;keptNext=(keptNext+1)%kMaxStains;}
+                }
+                staged.clear();dirty=true;
+            }
             const std::uint32_t space=spaceOfPlayer();
             const auto current=published.load(std::memory_order_relaxed);
             const float now=clockNow();
@@ -457,6 +469,45 @@ Out main(VOut v) {
             }
         }catch(...){}
     }
+
+    void save(const F4SE::SerializationInterface& io) noexcept {
+        try {
+            const float now=clockNow();
+            if(!io.OpenRecord('WPNT',1)){spdlog::error("World paint: the co-save refused its record; world blood is not saved");return;}
+            // Oldest first, so a load that overflows keeps the newest.
+            const auto count=static_cast<std::uint32_t>(kept.size());
+            io.WriteRecordData(count);
+            for(std::size_t n=0;n<kept.size();++n) {
+                const auto& k=kept[(keptNext+n)%kept.size()];
+                const Saved s{{k.point.x,k.point.y,k.point.z},{k.normal.x,k.normal.y,k.normal.z},{k.along.x,k.along.y,k.along.z},
+                    k.halfWidth,k.halfLength,k.layer,now-k.made,k.space};
+                io.WriteRecordData(s);
+            }
+            spdlog::info("World paint: saved {} stains",count);
+        }catch(...){spdlog::error("World paint: saving the stains failed");}
+    }
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept {
+        try {
+            staged.clear();
+            if(version!=1){spdlog::warn("World paint: stain record version {} is not read",version);return;}
+            const float now=clockNow();
+            std::uint32_t count{};
+            if(io.ReadRecordData(count)!=sizeof(count))return;
+            staged.reserve(std::min<std::size_t>(count,kMaxStains));
+            std::size_t gone{};
+            for(std::uint32_t i=0;i<count;++i) {
+                Saved s{};
+                if(io.ReadRecordData(s)!=sizeof(s))break;
+                const auto space=io.ResolveFormID(s.space);
+                if(!space){++gone;continue;}
+                staged.push_back({{s.point[0],s.point[1],s.point[2]},{s.normal[0],s.normal[1],s.normal[2]},{s.along[0],s.along[1],s.along[2]},
+                    s.halfWidth,s.halfLength,static_cast<std::uint16_t>(s.layer),now-s.age,*space});
+            }
+            if(staged.size()>kMaxStains)staged.erase(staged.begin(),staged.end()-static_cast<std::ptrdiff_t>(kMaxStains));
+            spdlog::info("World paint: loaded {} stains ({} in spaces no longer in the game)",staged.size(),gone);
+        }catch(...){staged.clear();spdlog::error("World paint: loading the stains failed");}
+    }
+    void revert() noexcept {staged.clear();}
 
     void clearSession() noexcept {
         kept.clear();keptNext=0;dirty=true;
