@@ -3,6 +3,7 @@
 #include "VanillaSpray.h"
 #include "VanillaGore.h"
 #include "BodyCuts.h"
+#include "GoreInsides.h"
 #include "NpcCollision.h"
 #include "BladePenetration.h"
 #include "CorpseInteraction.h"
@@ -278,7 +279,7 @@ namespace scissors {
         if(!value)return;
         switch(value->type) {
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;
@@ -318,6 +319,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::vanilla_spray::install();
         (void)scissors::vanilla_gore::install();
         (void)scissors::body_cuts::install();
+        (void)scissors::gore_insides::install();
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=scissors::actor_hits::install();

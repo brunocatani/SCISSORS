@@ -293,20 +293,27 @@ Out main(In i) {
     return o;
 }
 )";
-        // The inside of a cut shape (body_cuts): its triangles drawn again, both
-        // faces, behind a depth bias, so only what shows through a crater's gap
-        // passes the scene depth: the far wall of the head or body, seen from
-        // inside. It is written as the G-buffer pass would write a surface:
-        // depth, the game's meat (two planes of the bind position), shadowed,
-        // a matte gloss, and a normal facing the eye with a meaty wobble
-        // (target 1, view space, spheremap: n.xy / sqrt(8 - 8 n.z) + 0.5).
+        // The inside of a cut shape (body_cuts): its triangles drawn again, the
+        // faces turned away from the eye only (SV_IsFrontFace, the engine's
+        // winding), pulled a hair toward the camera, so what shows through a
+        // crater's gap is flesh: the skin is drawn two-sided, so the engine has
+        // already drawn the far wall's inner face there, as skin. It is written
+        // as the engine's skinned G-buffer shader writes a surface, every
+        // channel of its six targets (CSAH's reconstruction, Lighting.hlsl,
+        // DXBC-verified outputs): depth; albedo, the game's meat on two planes
+        // of the bind position, shadowed, alpha 0; the normal facing the eye
+        // with a meaty wobble (view space, n.xy / sqrt(8 - 8 n.z) + 0.5);
+        // material (feature flag 0, specular power / 255,
+        // sqrt(roughness * 0.02), saturate(power)); the secondary normal, the
+        // same normal, alpha 1/255; no emission; no motion.
         constexpr char kInteriorShader[]=R"(
 Texture2D meatTexture : register(t0);
 SamplerState fleshSampler : register(s0);
 static const float kInteriorTile = 3.0;
-struct Interior { float4 albedo : SV_Target0; float2 normal : SV_Target1; float4 material : SV_Target2; float4 specular : SV_Target3; };
+struct Interior { float4 albedo : SV_Target0; float2 normal : SV_Target1; float4 material : SV_Target2; float4 secondary : SV_Target3; float4 emissive : SV_Target4; float2 motion : SV_Target5; };
 float3 interiorLinear(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
-Interior main(In i) {
+Interior main(In i, bool front : SV_IsFrontFace) {
+    if (front) discard;
     float3 p = i.bind;
     float3 meat = float3(0.21, 0.007, 0.006);
     if (count.z & 1u) {
@@ -315,12 +322,14 @@ Interior main(In i) {
         meat = lerp(a, b, 0.5);
     }
     Interior o;
-    o.albedo = float4(meat * (0.3 + 0.3 * noise(p * 0.8)), 1.0);
+    o.albedo = float4(meat * (0.3 + 0.3 * noise(p * 0.8)), 0.0);
     float2 tilt = (float2(noise(p * 1.7), noise(p * 1.7 + 11.3)) - 0.5) * 0.6;
     float3 n = normalize(float3(tilt, -1.0));
     o.normal = n.xy / sqrt(8.0 - 8.0 * n.z) + 0.5;
-    o.material = float4(0.0, 0.0, 0.25, 1.0);
-    o.specular = float4(0.0, 0.03, 0.0, 1.0);
+    o.material = float4(0.0, 8.0 / 255.0, 0.2, 1.0);
+    o.secondary = float4(n, 1.0 / 255.0);
+    o.emissive = 0.0;
+    o.motion = 0.0;
     return o;
 }
 )";
@@ -388,7 +397,9 @@ Interior main(In i) {
         // read-only view at +0x28) for the inside of cut shapes.
         constexpr std::uint32_t kNormalStereo=0x64,kNormalMono=0x1D;
         constexpr std::size_t kWritableDepth=0x08;
-        struct Pass {ID3D11RenderTargetView* targets[3]{};ID3D11RenderTargetView* normal{};ID3D11DepthStencilView* depth{};ID3D11DepthStencilView* readOnly{};} pass;
+        // The emissive and motion vector targets (slots 4 and 5) as the engine bound them.
+        struct Pass {ID3D11RenderTargetView* targets[3]{};ID3D11RenderTargetView* normal{};ID3D11RenderTargetView* emissive{};ID3D11RenderTargetView* motion{};
+            ID3D11DepthStencilView* depth{};ID3D11DepthStencilView* readOnly{};} pass;
 
         // ---- The game's flesh textures ----
         // Fallout4.esm's human meat cap (MeatCapHumanBaseRed01, 000B3438:
@@ -484,19 +495,15 @@ Interior main(In i) {
             D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
             if(FAILED(device->CreateSamplerState(&sampler,&gpu.fleshSampler)))return false;
-            // The inside of a cut: written, not blended. Albedo's colour, the
-            // normal, the gloss and the specular strength only, as the holes do.
+            // The inside of a cut: every channel of the six targets written, not blended.
             D3D11_BLEND_DESC inside{};inside.IndependentBlendEnable=TRUE;
-            inside.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
-            inside.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN;
-            inside.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
-            inside.RenderTarget[3].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
+            for(auto& t:inside.RenderTarget)t.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
             if(FAILED(device->CreateBlendState(&inside,&gpu.interiorBlend)))return false;
-            D3D11_DEPTH_STENCIL_DESC insideDepth{};insideDepth.DepthEnable=TRUE;insideDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;insideDepth.DepthFunc=D3D11_COMPARISON_LESS;
+            D3D11_DEPTH_STENCIL_DESC insideDepth{};insideDepth.DepthEnable=TRUE;insideDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;insideDepth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&insideDepth,&gpu.interiorDepth)))return false;
-            // Pushed away from the camera, so where the shape's own skin was drawn it fails the depth test.
+            // Pulled toward the camera as the marks are, so it wins over the inner face the engine drew there.
             D3D11_RASTERIZER_DESC insideRaster{};insideRaster.FillMode=D3D11_FILL_SOLID;insideRaster.CullMode=D3D11_CULL_NONE;insideRaster.DepthClipEnable=TRUE;
-            insideRaster.DepthBias=64;insideRaster.SlopeScaledDepthBias=1.0f;
+            insideRaster.DepthBias=-64;insideRaster.SlopeScaledDepthBias=-1.0f;
             if(FAILED(device->CreateRasterizerState(&insideRaster,&gpu.interiorRaster)))return false;
             gpu.ready=true;
             return true;
@@ -621,23 +628,12 @@ Interior main(In i) {
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
             // A cut shape's inside first, unlifted: a face's lift toward the
             // camera would carry its skin past the scene depth.
-            if(d.cut&&pass.normal&&pass.depth) {
+            if(d.cut&&pass.normal&&pass.emissive&&pass.motion&&pass.depth) {
                 const float lift=rows[180*4];
                 rows[180*4]=0.0f;
                 if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
-                    ID3D11RenderTargetView* four[4]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2]};
-                    c->OMSetRenderTargets(4,four,pass.depth);
-                    static bool traced{};
-                    if(!traced) {
-                        traced=true;
-                        ID3D11RenderTargetView* boundNow[4]{};ID3D11DepthStencilView* depthNow{};c->OMGetRenderTargets(4,boundNow,&depthNow);
-                        const auto size=[](ID3D11View* v){D3D11_TEXTURE2D_DESC d{};ID3D11Resource* r{};if(v)v->GetResource(&r);if(r){static_cast<ID3D11Texture2D*>(r)->GetDesc(&d);r->Release();}return d;};
-                        const auto a=size(pass.targets[0]),dw=size(pass.depth),dr=size(pass.readOnly);
-                        spdlog::info("INTERIOR_TRACE bound={} normalBound={} albedo {}x{} depth {}x{} fmt={} readOnly {}x{} fmt={}",depthNow==pass.depth,boundNow[1]==pass.normal,
-                            a.Width,a.Height,dw.Width,dw.Height,static_cast<int>(dw.Format),dr.Width,dr.Height,static_cast<int>(dr.Format));
-                        for(auto*& v:boundNow)release(v);
-                        release(depthNow);
-                    }
+                    ID3D11RenderTargetView* six[6]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2],pass.emissive,pass.motion};
+                    c->OMSetRenderTargets(6,six,pass.depth);
                     c->OMSetBlendState(gpu.interiorBlend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.interiorDepth,0);c->RSSetState(gpu.interiorRaster);
                     ID3D11ShaderResourceView* meat[1]{flesh.usable?flesh.meat:nullptr};
                     c->PSSetShaderResources(0,1,meat);c->PSSetSamplers(0,1,&gpu.fleshSampler);
@@ -698,16 +694,7 @@ Interior main(In i) {
             bool meatSrgb{},collarSrgb{};
             flesh.usable=guardedCheck(meat,collar,meatSrgb,collarSrgb);
             flesh.linearise=!meatSrgb;
-            if(flesh.usable) {
-                spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
-                for(auto* view:{meat,collar}) {
-                    ID3D11Resource* resource{};view->GetResource(&resource);
-                    D3D11_TEXTURE2D_DESC desc{};if(resource){static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);resource->Release();}
-                    spdlog::info("FLESH_VIEW view={} {}x{} format={} mips={} array={}",static_cast<const void*>(view),desc.Width,desc.Height,static_cast<int>(desc.Format),desc.MipLevels,desc.ArraySize);
-                }
-                for(auto* texture:{meatShown.load(),collarShown.load()})
-                    if(texture)spdlog::info("FLESH_VIEW texture {} name={}",static_cast<const void*>(texture),texture->name.c_str()?texture->name.c_str():"");
-            }
+            if(flesh.usable)spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
             else spdlog::warn("Surface paint: the flesh textures' views did not check out; cavities keep flat colours");
         }
         void paint() {
@@ -723,12 +710,14 @@ Interior main(In i) {
             }
             if(!targets[0]||!targets[1]||!targets[2]){++unresolved;return;}
             // Still the G-buffer: albedo at slot 0, material at 2, specular at 3.
-            ID3D11RenderTargetView* bound[4]{};
-            c->OMGetRenderTargets(4,bound,nullptr);
+            ID3D11RenderTargetView* bound[6]{};
+            c->OMGetRenderTargets(6,bound,nullptr);
             const bool gbuffer=bound[0]==targets[0]&&bound[2]==targets[1]&&bound[3]==targets[2];
             // The normal target at slot 1, for the inside of cut shapes.
             auto* normal=colourView(stereoView?kNormalStereo:kNormalMono);
             pass.normal=normal&&bound[1]==normal?normal:nullptr;
+            // Kept alive by the engine as its own targets; used only during this pass.
+            pass.emissive=bound[4];pass.motion=bound[5];
             for(auto*& view:bound)release(view);
             if(!gbuffer){++unresolved;return;}
             const bool world=world_paint::pending();
