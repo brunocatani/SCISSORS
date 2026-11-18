@@ -1536,13 +1536,7 @@ namespace scissors::blood {
             surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
             body_cuts::cut(*actor,at,into,cut);
-            // The game's gore inside the part the crater opens (wound bones: head and neck; chest and SPINE2; SPINE1 and pelvis).
-            if(wound_bones::Bones bones{};wound_bones::of(*actor,bones)) {
-                const auto bone=wound_bones::nearest(bones,at);
-                if(bone<=1)gore_insides::place(*actor,gore_insides::Part::Head);
-                else if(bone<=3)gore_insides::place(*actor,gore_insides::Part::Chest);
-                else if(bone<=5)gore_insides::place(*actor,gore_insides::Part::Guts);
-            }
+            gore_insides::open(*actor,at,into,cut);
             vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
             ++craters;
         }
