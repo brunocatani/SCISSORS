@@ -298,10 +298,54 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         float gainPerStep(float gain,float deltaSeconds) noexcept {
             return 1.0f-std::pow(1.0f-gain,std::clamp(deltaSeconds,1.0f/240.0f,0.05f)*kGainStepsPerSecond);
         }
+        // Joint motors (RagdollJointMotors). The driver (14177E7C0) reads each bone's
+        // controller from the two palettes: a bone with only a rigid index is keyframed
+        // toward its pose (weight 1), one with only a powered index is moved by its joint's
+        // motor alone (weight 1), and one with both blends them by the on fractions. Here
+        // the root keeps the rigid control, so the body follows the character controller,
+        // and every other bone gets only a motor, solved with the joints in every substep,
+        // its maximum force RagdollMuscleForce * sqrt(mass / kMuscleReferenceMass): what the
+        // root carries costs a limb nothing, a push overpowering the motor bends the joint,
+        // and the solver damps it. Recovery: how fast a joint closes its error (rad/s per
+        // radian, plus a constant rad/s).
+        constexpr float kMotorTau=0.8f,kMotorDamping=1.0f,kMotorRecovery=100.0f,kMotorConstantRecovery=10.0f;
+        // RagdollMuscleForce is the muscle of a limb of this mass (the velocity cut uses it too).
+        constexpr float kMuscleReferenceMass=4.0f;
+        std::atomic<bool> jointMotorsOn{};
+        // Per owner bone: the limb body's mass in kg (0: not read yet), read on the thread
+        // that owns the world; and per slot whether its last drive laid out motors.
+        std::array<std::atomic<float>,Runtime::kActorCapacity*kMaxRagdollBones> motorMasses{};
+        // Per owner bone: kept on the rigid control with the root. Only the arms (RArm_,
+        // LArm_) run on motors. On motors a walking NPC's feet dragged up to a metre behind
+        // his steps, and a running one's head and neck trailed his pelvis by about 50 cm,
+        // at 300 N and at 3000 N alike.
+        std::array<std::atomic<bool>,Runtime::kActorCapacity*kMaxRagdollBones> motorRigid{};
+        std::array<TrackMaster*,kDriverSlots> motorLayouts{};
+        std::atomic<std::uint32_t> motorDrives{},motorFallbacks{};
+        bool motorMassesKnown(std::size_t owner,std::uint32_t count) noexcept;
+        bool applyMotors(std::size_t owner,TrackMaster* master,TrackHeader& rigid,TrackHeader& powered) noexcept {
+            const auto count=static_cast<std::uint32_t>(powered.capacity);
+            if(count<2||count>kMaxRagdollBones||rigid.capacity!=powered.capacity||rigid.numData<1||!motorMassesKnown(owner,count))return false;
+            const float muscle=Configuration::instance().tuning(config::Number::MuscleForce);
+            if(!std::isfinite(muscle)||muscle<=0.0f)return false;
+            auto* rigidIndex=indices(master,rigid);auto* poweredIndex=indices(master,powered);auto* entries=data(master,powered);
+            for(std::uint32_t bone=0;bone<count;++bone) {
+                const float mass=motorMasses[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
+                const PoweredControl motor{mass>0.0f?muscle*std::sqrt(mass/kMuscleReferenceMass):0.0f,kMotorTau,kMotorDamping,kMotorRecovery,kMotorConstantRecovery};
+                auto* entry=entries+bone*static_cast<std::uint32_t>(powered.elementSize);
+                std::memset(entry,0,static_cast<std::size_t>(powered.elementSize));std::memcpy(entry,&motor,sizeof(motor));
+                const bool keyframed=bone==0||motorRigid[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed)||mass<=0.0f;
+                rigidIndex[bone]=keyframed?std::int8_t{0}:std::int8_t{-1};
+                poweredIndex[bone]=keyframed?std::int8_t{-1}:static_cast<std::int8_t>(bone);
+            }
+            powered.numData=static_cast<std::int16_t>(count);powered.onFraction=1.0f;rigid.onFraction=1.0f;
+            return true;
+        }
         // PLANCK's driveToPose policy on FO4VR's tracks. Native full ragdoll
         // (powered only, zero force) and native get-up (computed world from
         // model) are left untouched.
-        Applied apply(void* output,float deltaSeconds) noexcept {
+        // motorOwner: the owner whose first graph this is, when its limbs run on joint motors.
+        Applied apply(void* output,float deltaSeconds,std::size_t slot,std::size_t motorOwner) noexcept {
             auto* master=output?*static_cast<TrackMaster**>(output):nullptr;
             if(!master||master->numTracks<=static_cast<std::int32_t>(kModeTrack)||master->numTracks>=128||
                 master->numBytes<static_cast<std::int32_t>(sizeof(TrackMaster)+sizeof(TrackHeader)*master->numTracks)||master->numBytes>(1<<20))return Applied::Rejected;
@@ -316,8 +360,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 for(std::int16_t i=0;i<powered.numData;++i)force|=reinterpret_cast<const PoweredControl*>(data(master,powered)+i*powered.elementSize)->maxForce>0.0f;
                 if(!force)return Applied::Native;
             }
-            if(!rigidOn){force<RigidControl>(master,rigid,1.0f);rigidOn=true;}
-            if(!poweredOn){force<PoweredControl>(master,powered,kPoweredOnFraction);rigid.onFraction=kBlendOnFraction;}
+            // A track that still holds the motor layout of an earlier drive starts over
+            // from the blend, or its limbs would stay on motors with the mode off.
+            const bool staleMotors=motorLayouts[slot]==master&&motorOwner>=Runtime::kActorCapacity;
+            if(!rigidOn||staleMotors){force<RigidControl>(master,rigid,1.0f);rigidOn=true;}
+            if(!poweredOn||staleMotors){force<PoweredControl>(master,powered,kPoweredOnFraction);rigid.onFraction=kBlendOnFraction;}
+            if(staleMotors)motorLayouts[slot]=nullptr;
             const float hierarchy=gainPerStep(kHierarchyGain,deltaSeconds),velocity=gainPerStep(kVelocityGain,deltaSeconds),position=gainPerStep(kPositionGain,deltaSeconds);
             for(std::int16_t i=0;i<rigid.numData;++i) {
                 auto& control=*reinterpret_cast<RigidControl*>(data(master,rigid)+i*rigid.elementSize);
@@ -326,6 +374,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             const PoweredControl motor{};
             for(std::int16_t i=0;i<powered.numData;++i)std::memcpy(data(master,powered)+i*powered.elementSize,&motor,sizeof(motor));
+            if(motorOwner<Runtime::kActorCapacity) {
+                if(applyMotors(motorOwner,master,rigid,powered)){motorLayouts[slot]=master;motorDrives.fetch_add(1,std::memory_order_relaxed);}
+                else {
+                    motorFallbacks.fetch_add(1,std::memory_order_relaxed);
+                    // A failed layout leaves the blend this call wrote above.
+                    if(motorLayouts[slot]==master){force<RigidControl>(master,rigid,1.0f);force<PoweredControl>(master,powered,kPoweredOnFraction);rigid.onFraction=kBlendOnFraction;motorLayouts[slot]=nullptr;}
+                }
+            }
             return Applied::Forced;
         }
         // The engine's own dead ragdoll on the same tracks: powered controls
@@ -536,7 +592,16 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,firmBones,count,
                 [keep](RigidControl& c,float s){c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;},
                 [footPosition](RigidControl& c){c.positionGain=footPosition;});
-            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},count,[](PoweredControl& c,float s){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
+            if(motorLayouts[slot]==master) {
+                // One motor per bone, rewritten by every drive: weakened in place.
+                auto& powered=reinterpret_cast<TrackHeader*>(master+1)[kPoweredTrack];
+                if(any&&powered.numData==static_cast<std::int16_t>(count)&&usable(*master,powered,sizeof(PoweredControl))) {
+                    auto* index=indices(master,powered);auto* entries=data(master,powered);
+                    for(std::uint32_t bone=0;bone<count;++bone)if(weights[bone]>0.0f&&index[bone]==static_cast<std::int8_t>(bone))
+                        reinterpret_cast<PoweredControl*>(entries+bone*static_cast<std::uint32_t>(powered.elementSize))->maxForce*=1.0f-weights[bone]*(1.0f-kLooseGainScale);
+                }
+            }
+            else state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},count,[](PoweredControl& c,float s){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
             if(!state.rigid.changed&&!state.powered.changed)return;
             loosened[slot]=state;if(any)loosenedSteps.fetch_add(1,std::memory_order_relaxed);
         }
@@ -618,7 +683,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const bool limping=limp[slot/Runtime::kGraphCapacity].load(std::memory_order_acquire);
                 auto* master=tracks(output);
                 restore(slot,key,master);restorePose(slot,key,master);restoreFootIk(slot,key,master);
-                const auto applied=limping?applyLimp(output):apply(output,deltaSeconds);
+                const bool motors=!limping&&slot%Runtime::kGraphCapacity==0&&jointMotorsOn.load(std::memory_order_relaxed);
+                const auto applied=limping?applyLimp(output):apply(output,deltaSeconds,slot,motors?slot/Runtime::kGraphCapacity:Runtime::kActorCapacity);
                 switch(applied) {
                 case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);
                     if(slot%Runtime::kGraphCapacity==0)traceForced[slot/Runtime::kGraphCapacity].fetch_add(1,std::memory_order_relaxed);break;
@@ -629,7 +695,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(applied==Applied::Forced&&!limping)applyFootIk(slot,key,context,output,master);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
-                if(applied==Applied::Forced&&!limping&&slot%Runtime::kGraphCapacity==0)limited=slot/Runtime::kGraphCapacity;
+                // The motors are the muscle limit; the velocity cut is for the keyframed drive.
+                if(applied==Applied::Forced&&!limping&&slot%Runtime::kGraphCapacity==0&&motorLayouts[slot]!=master)limited=slot/Runtime::kGraphCapacity;
                 break;
             }
             freeBoneLengths=owned;
@@ -1952,7 +2019,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // its torque that force on a lever of kMuscleLever. A body's linear
         // change per step is at most force / mass * dt and its angular change
         // torque * inverse inertia * dt, about its stiffest axis.
-        constexpr float kMuscleReferenceMass=4.0f,kMuscleLever=0.05f;
+        constexpr float kMuscleLever=0.05f;
         // The limbs of the owner this thread is driving, as the native call
         // found them. hknp keeps a motion's angular velocity in its own frame.
         struct DrivenBody {std::uint32_t id{},motion{};havok::physics::Vector4 linear{},angular{};float mass{},inverseInertia{};std::uint32_t bone{};};
@@ -2058,6 +2125,25 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             }
             if(peak>limitPeak.load(std::memory_order_relaxed))limitPeak.store(peak,std::memory_order_relaxed);
         }
+        bool motorMassesKnown(std::size_t owner,std::uint32_t count) noexcept {
+            if(motorMasses[owner*kMaxRagdollBones].load(std::memory_order_relaxed)>0.0f)return true;
+            // Read once, where the world is this thread's (the drive's own thread).
+            const auto* module=gravityModule.load(std::memory_order_acquire);auto* world=gravityWorld.load(std::memory_order_acquire);
+            if(!module||!world||!driveOwnsWorld(*module,world))return false;
+            std::array<float,kMaxRagdollBones> masses{};
+            for(std::uint32_t bone=0;bone<count;++bone) {
+                const auto id=limbBodies[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
+                if(!id){if(bone==0)return false;continue;}
+                const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{id});
+                if(!state.valid||!state.motion.valid)return false;
+                const float inverseMass=havok::unpackHalf(state.motion.packedInverseInertia[3]);
+                if(!std::isfinite(inverseMass)||inverseMass<=0.0f)return false;
+                masses[bone]=1.0f/inverseMass;
+            }
+            // The root last: it marks the set complete.
+            for(std::uint32_t bone=count;bone-->0;)motorMasses[owner*kMaxRagdollBones+bone].store(masses[bone],std::memory_order_relaxed);
+            return true;
+        }
         void holdGrip(std::size_t owner,float deltaSeconds) noexcept {
             auto& hold=gripHolds[owner];
             const auto sequence=hold.sequence.load(std::memory_order_acquire);
@@ -2097,7 +2183,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 handBackSite[i].store(site,std::memory_order_relaxed);
                 ownedActors[i].store(0,std::memory_order_release);
                 limp[i].store(false,std::memory_order_relaxed);clearInputs(i);
-                for(std::uint32_t b=0;b<kMaxRagdollBones;++b)limbBodies[i*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
+                for(std::uint32_t b=0;b<kMaxRagdollBones;++b){limbBodies[i*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);motorMasses[i*kMaxRagdollBones+b].store(0.0f,std::memory_order_relaxed);motorRigid[i*kMaxRagdollBones+b].store(false,std::memory_order_relaxed);}
                 for(std::size_t b=0;b<kTurnBones;++b)nodeTurns[i*kTurnBones+b].node.store(0,std::memory_order_release);
                 for(std::size_t g=0;g<Runtime::kGraphCapacity;++g){ownedDrivers[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);ownedGraphs[i*Runtime::kGraphCapacity+g].store(0,std::memory_order_release);}
                 return true;
@@ -2805,6 +2891,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto* name=node?node->name.c_str():nullptr;
             if(name&&(std::strncmp(name,"RArm_",5)==0||std::strncmp(name,"LArm_",5)==0)&&owned.armCount<owned.arms.size())owned.arms[owned.armCount++]=id;
             if(feet&&bone<feet->count&&feet->feet[bone]&&owned.footCount<owned.feet.size())owned.feet[owned.footCount++]=id;
+            motorRigid[index*kMaxRagdollBones+bone].store(!name||(std::strncmp(name,"RArm_",5)!=0&&std::strncmp(name,"LArm_",5)!=0),std::memory_order_relaxed);
             limbBodies[index*kMaxRagdollBones+bone].store(id,std::memory_order_relaxed);
         }
         owned.limbsKnown=true;
@@ -3045,6 +3132,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(tracing.load(std::memory_order_relaxed))probeSkeletons(frame);
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         for(auto& entry:_cooldowns)if(entry.form&&(entry.seconds-=delta)<=0)entry={};
+        jointMotorsOn.store(api.settings.jointMotors,std::memory_order_relaxed);
         if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld) {
             clear(frame.worldReady&&frame.world==_world,!installed||!api.settings.activeRagdoll?"cleared: active ragdoll off":
                 !frame.worldReady?"cleared: world not ready":"cleared: no physics world");
@@ -3186,6 +3274,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(limitedDrives||noAccess)spdlog::info("Active ragdoll force limit: drives={} bodiesChanged={} cutLinear={} cutAngular={} peak={:.1f}x muscle={:.0f}N noAccess={} refused={}",
                 limitedDrives,limitChanged.exchange(0,std::memory_order_relaxed),limitLinear.exchange(0,std::memory_order_relaxed),limitAngular.exchange(0,std::memory_order_relaxed),
                 limitPeak.exchange(0.0f,std::memory_order_relaxed),Configuration::instance().tuning(config::Number::MuscleForce),noAccess,limitRefused.exchange(0,std::memory_order_relaxed));
+            if(const auto drives=motorDrives.exchange(0,std::memory_order_relaxed),fallbacks=motorFallbacks.exchange(0,std::memory_order_relaxed);drives||fallbacks)
+                spdlog::info("Active ragdoll joint motors: drives={} fallbacks={} muscle={:.0f}N",drives,fallbacks,Configuration::instance().tuning(config::Number::MuscleForce));
             if(tracing.load(std::memory_order_relaxed)&&worstCut.ratio.load(std::memory_order_relaxed)>0.0f)
                 spdlog::info("Ragdoll force cuts: over 1-2x={} 2-5x={} 5-20x={} 20x+={} against={} along={} worst: {:.1f}x bone={} mass={:.1f}kg {} before={:.2f} asked={:.2f}",
                     cutBands[0].exchange(0,std::memory_order_relaxed),cutBands[1].exchange(0,std::memory_order_relaxed),cutBands[2].exchange(0,std::memory_order_relaxed),

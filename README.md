@@ -109,6 +109,7 @@ RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS
 | `RagdollDeathSupport` | `1.0` | How long and how hard a dying NPC's legs hold them up (0 to 1.5). |
 | `RagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
 | `CraterMeshCuts` | `false` | With blood, a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh. |
+| `RagdollJointMotors` | `false` | Experimental: with ActiveRagdoll, the arms follow the animation through their joints' motors, capped by `RagdollMuscleForce`, instead of being driven straight to their pose. |
 | `DebugShowColliders` | `false` | Master switch for SCISSORS' diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
 | `DebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
 | `DebugDrawNpcSupplementColliders` | `false` | SCISSORS' copies: magenta enabled, grey disabled. |
