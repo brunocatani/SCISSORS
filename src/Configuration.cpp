@@ -66,7 +66,6 @@ namespace scissors {
             setting(S::DeathFalls,"ActiveRagdoll",kRagdoll,"bActiveRagdollDeathFalls"),
             setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll,"bHeldNpcFacesPlayer"),
             number(N::MuscleForce,"ActiveRagdoll",kRagdoll,"fRagdollMuscleForce"),
-            setting(S::RagdollJointMotors,"ActiveRagdoll",kRagdoll,"bRagdollJointMotors"),
             number(N::ReactionStrength,"RagdollReactions",kReactions,"fRagdollReactionStrength"),
             number(N::StumbleForce,"RagdollReactions",kReactions,"fRagdollStumbleForce"),
             number(N::Flinch,"RagdollReactions",kReactions,"fRagdollFlinch"),
@@ -225,7 +224,7 @@ namespace scissors {
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.deathFalls=on(S::DeathFalls);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
         s.caliberForce=on(S::CaliberForce);
-        s.hideVanillaSpray=on(S::HideVanillaBloodSpray);s.craterMeshCuts=on(S::CraterMeshCuts);s.jointMotors=on(S::RagdollJointMotors);
+        s.hideVanillaSpray=on(S::HideVanillaBloodSpray);s.craterMeshCuts=on(S::CraterMeshCuts);
         return s;
     }
     Configuration::Configuration() {

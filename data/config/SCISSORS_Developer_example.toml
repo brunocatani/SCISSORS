@@ -22,11 +22,6 @@ DebugDrawNpcColliderLabels = false
 ## Range: 0 to 1.
 BladeStabMode = 0.0
 
-## === 03. Active Ragdoll ===
-[ActiveRagdoll]
-## With ActiveRagdoll: every limb follows the animation through its joint's motor, which can pull only as hard as RagdollMuscleForce (scaled by the limb's mass), and only the pelvis keeps following the body directly. Blows and pushes then bend a limb as far as they overpower its muscle, and it swings back at the muscle's pace. Off drives every limb straight to its pose. Applies live.
-RagdollJointMotors = false
-
 ## === 04. Ragdoll Reactions ===
 [RagdollReactions]
 ## How hard a hit pushes an NPC off his balance, as a share of what its damage gives. Applies live.

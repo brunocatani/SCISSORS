@@ -73,7 +73,6 @@ in `data/config`). Consumers address a setting by id, never by table.
 | 18 | `CaliberForce` | Consumer | `CaliberBulletForce` | on |
 | 19 | `HideVanillaBloodSpray` | Consumer | `HideVanillaBloodSpray` | on |
 | 20 | `CraterMeshCuts` | Developer | `CraterMeshCuts` | off |
-| 21 | `RagdollJointMotors` | Developer | `RagdollJointMotors` | off |
 
 ## Numbers
 
