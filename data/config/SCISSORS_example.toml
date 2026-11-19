@@ -15,3 +15,53 @@ BloodEffects = true
 
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false
+
+## === 02. Physical Melee ===
+[PhysicalMelee]
+## Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires NpcDynamicCollisions. Applies live.
+PhysicalMelee = true
+
+## === 03. Active Ragdoll ===
+[ActiveRagdoll]
+## Experimental active ragdoll for human NPCs near you: their limbs become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting normally. Off keeps the regular NPC collision. Applies live.
+ActiveRagdoll = true
+
+## With ActiveRagdoll: a shot or blow that hits an NPC whose ragdoll is active pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off leaves hits without a push. Applies live.
+ActiveRagdollShotImpacts = true
+
+## With ActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the hit, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off keeps only the push of the struck limb. Applies live.
+ActiveRagdollShotStumbles = true
+
+## With ActiveRagdollShotImpacts: a dying NPC fights the fall for about a second: his knees give way under him, a hand may go to the wound or reach out toward the fall, and he may twitch for a few seconds once down. Off leaves the game's own dead ragdoll alone. Applies live.
+ActiveRagdollDeathFalls = true
+
+## A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. Applies live.
+HeldNpcFacesPlayer = false
+
+## With ActiveRagdoll: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger), so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live.
+## Range: 25 to 3000.
+RagdollMuscleForce = 300.0
+
+## === 04. Ragdoll Reactions ===
+[RagdollReactions]
+## Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live.
+## Range: 0 to 10.
+RagdollReactionStrength = 1.0
+
+## The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths.
+## Range: 0 to 1.
+RagdollDeathSpasmChance = 0.75
+
+## How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths.
+## Range: 0 to 1.
+RagdollDeathThrow = 0.2
+
+## === 05. Wounds ===
+[Wounds]
+## With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live.
+HideVanillaBloodSpray = true
+
+## === 06. Bullets ===
+[Bullets]
+## A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live.
+CaliberBulletForce = true

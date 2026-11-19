@@ -58,24 +58,21 @@ in `data/config`). Consumers address a setting by id, never by table.
 | 3 | `NativeShapes` | Developer | `DebugDrawNpcNativeColliders` | off |
 | 4 | `Supplements` | Developer | `DebugDrawNpcSupplementColliders` | off |
 | 5 | `Labels` | Developer | `DebugDrawNpcColliderLabels` | off |
-| 6 | `PhysicalMelee` | Developer | `PhysicalMelee` | on |
+| 6 | `PhysicalMelee` | Consumer | `PhysicalMelee` | on |
 | 7 | `TestbenchTelemetry` | Developer | `DebugTestbenchTelemetry` | off |
 | 8 | `Blood` | Consumer | `BloodEffects` | on |
 | 9 | `InvincibleNpcs` | Developer | `DebugInvincibleNpcs` | off |
-| 10 | `ActiveRagdoll` | Developer | `ActiveRagdoll` | on |
+| 10 | `ActiveRagdoll` | Consumer | `ActiveRagdoll` | on |
 | 11 | `Profile` | Developer | `DebugProfile` | off |
 | 12 | `HeldNpcActionPoints` | Consumer | `HeldNpcCostsActionPoints` | off |
 | 13 | `PassiveNpcs` | Developer | `DebugPassiveNpcs` | off |
-| 14 | `ShotImpacts` | Developer | `ActiveRagdollShotImpacts` | on |
-| 15 | `ShotStumbles` | Developer | `ActiveRagdollShotStumbles` | on |
-| 16 | `DeathFalls` | Developer | `ActiveRagdollDeathFalls` | on |
-| 17 | `HeldNpcFacesPlayer` | Developer | `HeldNpcFacesPlayer` | off |
-| 18 | `ArmsPassStatics` | Developer | `ActiveRagdollArmsPassStatics` | on |
-| 19 | `FootIk` | Developer | `ActiveRagdollFootIk` | on |
-| 20 | `CaliberForce` | Developer | `CaliberBulletForce` | on |
-| 21 | `ForceLimit` | Developer | `ActiveRagdollForceLimit` | on |
-| 22 | `HideVanillaBloodSpray` | Developer | `HideVanillaBloodSpray` | on |
-| 23 | `CraterMeshCuts` | Developer | `CraterMeshCuts` | off |
+| 14 | `ShotImpacts` | Consumer | `ActiveRagdollShotImpacts` | on |
+| 15 | `ShotStumbles` | Consumer | `ActiveRagdollShotStumbles` | on |
+| 16 | `DeathFalls` | Consumer | `ActiveRagdollDeathFalls` | on |
+| 17 | `HeldNpcFacesPlayer` | Consumer | `HeldNpcFacesPlayer` | off |
+| 18 | `CaliberForce` | Consumer | `CaliberBulletForce` | on |
+| 19 | `HideVanillaBloodSpray` | Consumer | `HideVanillaBloodSpray` | on |
+| 20 | `CraterMeshCuts` | Developer | `CraterMeshCuts` | off |
 
 ## Numbers
 
@@ -88,16 +85,16 @@ its last valid value.
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 | `FaceWoundLift` | Developer | `FaceWoundLift` | 0.1 | 0 to 4 | 0.05 |
 | 1 | `FaceWoundSeam` | Developer | `FaceWoundSeam` | 8 | 0 to 20 | 0.5 |
-| 2 | `ReactionStrength` | Developer | `RagdollReactionStrength` | 1 | 0 to 10 | 0.1 |
+| 2 | `ReactionStrength` | Consumer | `RagdollReactionStrength` | 1 | 0 to 10 | 0.1 |
 | 3 | `StumbleForce` | Developer | `RagdollStumbleForce` | 1 | 0 to 3 | 0.1 |
 | 4 | `Flinch` | Developer | `RagdollFlinch` | 1 | 0 to 3 | 0.1 |
 | 5 | `Hunch` | Developer | `RagdollHunch` | 1 | 0 to 3 | 0.1 |
 | 6 | `ClutchChance` | Developer | `RagdollClutchChance` | 0.7 | 0 to 1 | 0.05 |
 | 7 | `DeathSupport` | Developer | `RagdollDeathSupport` | 1 | 0 to 1.5 | 0.1 |
 | 8 | `DeathClutchChance` | Developer | `RagdollDeathClutchChance` | 0.75 | 0 to 1 | 0.05 |
-| 9 | `DeathSpasmChance` | Developer | `RagdollDeathSpasmChance` | 0.75 | 0 to 1 | 0.05 |
-| 10 | `DeathThrow` | Developer | `RagdollDeathThrow` | 0.2 | 0 to 1 | 0.05 |
-| 11 | `MuscleForce` | Developer | `RagdollMuscleForce` | 300 | 25 to 3000 | 25 |
+| 9 | `DeathSpasmChance` | Consumer | `RagdollDeathSpasmChance` | 0.75 | 0 to 1 | 0.05 |
+| 10 | `DeathThrow` | Consumer | `RagdollDeathThrow` | 0.2 | 0 to 1 | 0.05 |
+| 11 | `MuscleForce` | Consumer | `RagdollMuscleForce` | 300 | 25 to 3000 | 25 |
 | 12 | `BladeStabMode` | Developer | `BladeStabMode` | 0 | 0 to 1 | 1 |
 
 ## Records

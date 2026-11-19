@@ -84,31 +84,31 @@ RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS
 | `BladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
 | `BloodEffects` | `true` | Blood and wounds. |
 | `HeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
+| `PhysicalMelee` | `true` | Physical melee: only a moving weapon or free hand that touches an NPC damages it. Off keeps the game's swing hits. |
+| `ActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
+| `ActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
+| `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
+| `ActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
+| `HeldNpcFacesPlayer` | `false` | A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. |
+| `RagdollMuscleForce` | `300` | With active ragdoll, how strong an NPC's muscles are, in newtons for a 4 kg limb (25 to 3000), so a limb gives way in proportion to what pushes or hits it. Lower gives way more but lets limbs lag behind fast animations; higher is stiffer. |
+| `RagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
+| `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
+| `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
+| `HideVanillaBloodSpray` | `true` | With blood, the game's own blood spray on an NPC hit is not played, so the only blood flying from a wound is SCISSORS'. |
+| `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
 
 `SCISSORS_Developer.toml`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `PhysicalMelee` | `true` | Physical melee. |
-| `ActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
-| `ActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
-| `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
-| `ActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
-| `ActiveRagdollForceLimit` | `true` | With active ragdoll, an NPC's muscles have a limit, so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Off pulls every limb back to its animation at once. |
-| `RagdollMuscleForce` | `300` | With `ActiveRagdollForceLimit`, how strong an NPC's muscles are, in newtons for a 4 kg limb (25 to 3000). Lower gives way more but lets limbs lag behind fast animations; higher is stiffer. |
-| `ActiveRagdollArmsPassStatics` | `true` | With active ragdoll, a living NPC's arms pass through walls, furniture and other fixed objects so they never catch on them. They still hit you, your hands and weapons, other actors and loose or moving objects. |
-| `ActiveRagdollFootIk` | `true` | With active ragdoll, the game's foot placement shapes the pose the ragdoll aims at, so feet follow stairs and slopes. |
-| `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
-| `HeldNpcFacesPlayer` | `false` | A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. |
-| `RagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
+| `BladeStabMode` | `0` | How a blade inside an NPC is held: 0 on his line through the body, 1 blade authority (his wound stays on the blade). |
 | `RagdollStumbleForce` | `1.0` | How hard a hit pushes an NPC off balance (0 to 3). |
 | `RagdollFlinch` | `1.0` | How far the rest of the body gives way when one limb is hit (0 to 3). |
 | `RagdollHunch` | `1.0` | How far a hit bends an NPC over, and how far a hit leg sinks them (0 to 3). |
 | `RagdollClutchChance` | `0.7` | The chance that a hit NPC's free hand goes to the wound (0 to 1). |
 | `RagdollDeathSupport` | `1.0` | How long and how hard a dying NPC's legs hold them up (0 to 1.5). |
 | `RagdollDeathClutchChance` | `0.75` | The chance that a dying NPC's hand goes to the wound (0 to 1). |
-| `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
-| `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
+| `CraterMeshCuts` | `false` | With blood, a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh. |
 | `DebugShowColliders` | `false` | Master switch for SCISSORS' diagnostic drawing, separate from ROCK's. With physical melee it also marks submitted hits, and shows a supported blade's test shapes. Needs RPS UI Framework. |
 | `DebugDrawNpcNativeColliders` | `false` | Native limbs: cyan with collision, blue without. |
 | `DebugDrawNpcSupplementColliders` | `false` | SCISSORS' copies: magenta enabled, grey disabled. |

@@ -577,16 +577,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             followPose(driveOwner,static_cast<const std::byte*>(poseB));
             openForPose(driveOwner,static_cast<const std::byte*>(poseB));
         }
-        // Force-limited drive (ActiveRagdollForceLimit; defined with the limb
+        // Force-limited drive (RagdollMuscleForce; defined with the limb
         // bodies below). The keyframe controller sets each body the velocity
         // that removes its share of the pose error, whatever force that takes,
-        // so a limb answers a pressing weapon or a blow like a statue. With
-        // the limit on, the drive of an owner's first graph reads his limbs'
-        // velocities before the native call and afterwards cuts each body's
-        // change to what its muscles could give in that step (Blade &
-        // Sorcery's force-capped joint drives): the limb gives way in
-        // proportion to what moved it and comes back at its muscles' pace.
-        std::atomic<bool> forceLimitOn{};
+        // so a limb answers a pressing weapon or a blow like a statue. The
+        // drive of an owner's first graph reads his limbs' velocities before
+        // the native call and afterwards cuts each body's change to what its
+        // muscles could give in that step (Blade & Sorcery's force-capped
+        // joint drives): the limb gives way in proportion to what moved it
+        // and comes back at its muscles' pace.
         bool captureDrive(std::size_t owner) noexcept;
         void limitDrive(float deltaSeconds) noexcept;
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
@@ -618,8 +617,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(applied==Applied::Forced&&!limping)applyFootIk(slot,key,context,output,master);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
                 if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
-                if(applied==Applied::Forced&&!limping&&slot%Runtime::kGraphCapacity==0&&forceLimitOn.load(std::memory_order_relaxed))
-                    limited=slot/Runtime::kGraphCapacity;
+                if(applied==Applied::Forced&&!limping&&slot%Runtime::kGraphCapacity==0)limited=slot/Runtime::kGraphCapacity;
                 break;
             }
             freeBoneLengths=owned;
@@ -1123,7 +1121,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(done.bones[i]<bones&&std::memcmp(at,done.written[i].data(),kPoseBoneBytes)==0)std::memcpy(at,done.original[i].data(),kPoseBoneBytes);
             }
         }
-        // Foot placement (ActiveRagdollFootIk). Only the graph's no-ragdoll update
+        // Foot placement. Only the graph's no-ragdoll update
         // (1416A5360, both sites of 1416B0060) runs the engine's foot IK; the update of
         // a graph with a world and an owned ragdoll (1416A40B0) never does, so an owner's
         // feet would aim at the animation's flat ground. So it runs here, on the pose the
@@ -1137,7 +1135,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::size_t kTlsInStep=0x1529,kFootEditBones=6;
         using FootIkCall=void(*)(void*,void*,void*,void*,void*);
         using WorldLockCall=void(*)(void*);
-        std::atomic<bool> footIkOn{};bool footIkReady{};
+        bool footIkReady{};
         std::atomic<std::uint64_t> footIkRuns{},footIkMoved{};
         struct FootEdit {
             std::uintptr_t driver{};TrackMaster* master{};
@@ -1167,7 +1165,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             return footIkRig(graph);
         }
         void applyFootIk(std::size_t slot,std::uintptr_t driver,void* context,void* output,TrackMaster* master) noexcept {
-            if(!footIkReady||!footIkOn.load(std::memory_order_relaxed)||slot%Runtime::kGraphCapacity||!master)return;
+            if(!footIkReady||slot%Runtime::kGraphCapacity||!master)return;
             const auto graph=ownedGraphs[slot].load(std::memory_order_acquire);
             if(!footIkWanted(graph))return;
             std::int32_t bones=0;auto* pose=poseTrack(master,bones);
@@ -2901,8 +2899,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         gravityWorld.store(havokHere?api.havok.world():nullptr,std::memory_order_release);
         if(havokHere)retryLateWeights(api.havok.module(),api.havok.world());
         jointHavokToGame.store(frame.havokToGame,std::memory_order_relaxed);
-        footIkOn.store(api.settings.footIk,std::memory_order_relaxed);
-        forceLimitOn.store(api.settings.forceLimit,std::memory_order_relaxed);
         for(auto& slot:_owned) {
             if(!slot.form)continue;
             auto actor=slot.handle.get();
@@ -2997,7 +2993,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         _discovery-=delta;
         if(_discovery<=0){discover(api,frame);_discovery=kDiscoverySeconds;}
         for(auto& slot:_owned)if(slot.form&&!slot.limbsKnown)if(auto actor=slot.handle.get())publishLimbs(api,slot,actor.get());
-        publishStaticPass(api,api.settings.armsPassStatics);
+        publishStaticPass(api,true);
         if((_scanReport-=delta)<=0) {
             std::int32_t motionEntries=-1;
             if(havokHere) {

@@ -61,9 +61,6 @@ namespace scissors {
             setting(S::PhysicalMelee,"PhysicalMelee",kMelee,"bPhysicalMelee","false"),
             number(N::BladeStabMode,"PhysicalMelee",kMelee,"fBladeStabMode"),
             setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll,"bActiveRagdoll","false"),
-            setting(S::ArmsPassStatics,"ActiveRagdoll",kRagdoll,"bActiveRagdollArmsPassStatics"),
-            setting(S::FootIk,"ActiveRagdoll",kRagdoll,"bActiveRagdollFootIk"),
-            setting(S::ForceLimit,"ActiveRagdoll",kRagdoll,"bActiveRagdollForceLimit"),
             setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotImpacts"),
             setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotStumbles"),
             setting(S::DeathFalls,"ActiveRagdoll",kRagdoll,"bActiveRagdollDeathFalls"),
@@ -226,7 +223,7 @@ namespace scissors {
         s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.activeRagdoll=on(S::ActiveRagdoll);s.profile=on(S::Profile);
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.deathFalls=on(S::DeathFalls);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
-        s.armsPassStatics=on(S::ArmsPassStatics);s.footIk=on(S::FootIk);s.caliberForce=on(S::CaliberForce);s.forceLimit=on(S::ForceLimit);
+        s.caliberForce=on(S::CaliberForce);
         s.hideVanillaSpray=on(S::HideVanillaBloodSpray);s.craterMeshCuts=on(S::CraterMeshCuts);
         return s;
     }
