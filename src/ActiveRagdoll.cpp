@@ -249,6 +249,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> handBackSite{};
         std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
         std::atomic<std::uint32_t> driveThread{};
+        // Trace evidence for where an owner's drive runs: per caller (the return address's
+        // RVA, first kDriveSites seen), the calls made inside and outside the physics step,
+        // since the last report. Written by the drive hook, read and reset by Update.
+        constexpr std::size_t kDriveSites=4;
+        struct DriveSite {std::atomic<std::uint32_t> rva{};std::atomic<std::uint32_t> inside{},outside{},unknown{};};
+        std::array<DriveSite,kDriveSites> driveSites{};
+        void recordDriveSite(std::uintptr_t returnAddress) noexcept;
         bool installed{},skeletonReady{};
 
         using DriveToPose=void(*)(void*,float,void*,void*);
@@ -597,6 +604,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 owned=true;
                 driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
+                if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed))recordDriveSite(reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
                 if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed)) {
                     const auto index=slot/Runtime::kGraphCapacity;const auto current=profile::now();
                     const auto last=traceLastDrive[index].exchange(current,std::memory_order_relaxed);
@@ -1431,6 +1439,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // The world and module those bodies live in; null world once it is gone.
         std::atomic<const RPS::Runtime::RuntimeModule*> gravityModule{};
         std::atomic<void*> gravityWorld{};
+        void recordDriveSite(std::uintptr_t returnAddress) noexcept {
+            const auto rva=static_cast<std::uint32_t>(returnAddress-REL::Module::get().base());
+            const auto* module=gravityModule.load(std::memory_order_acquire);
+            const auto state=module?havok::physics::currentThreadPhysicsStepState(*module):havok::physics::PhysicsStepState::Unknown;
+            for(auto& site:driveSites) {
+                auto seen=site.rva.load(std::memory_order_relaxed);
+                if(!seen&&site.rva.compare_exchange_strong(seen,rva,std::memory_order_relaxed))seen=rva;
+                if(seen!=rva)continue;
+                (state==havok::physics::PhysicsStepState::Inside?site.inside:state==havok::physics::PhysicsStepState::Outside?site.outside:site.unknown).fetch_add(1,std::memory_order_relaxed);
+                return;
+            }
+        }
         // Update thread. The native refuses a body that is not dynamic and
         // active, so the bodies are caught after their first drive: false until
         // every body of the ragdoll is done.
@@ -3050,6 +3070,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(limitedDrives||noAccess)spdlog::info("Active ragdoll force limit: drives={} bodiesChanged={} cutLinear={} cutAngular={} peak={:.1f}x muscle={:.0f}N noAccess={} refused={}",
                 limitedDrives,limitChanged.exchange(0,std::memory_order_relaxed),limitLinear.exchange(0,std::memory_order_relaxed),limitAngular.exchange(0,std::memory_order_relaxed),
                 limitPeak.exchange(0.0f,std::memory_order_relaxed),Configuration::instance().tuning(config::Number::MuscleForce),noAccess,limitRefused.exchange(0,std::memory_order_relaxed));
+            if(tracing.load(std::memory_order_relaxed)) {
+                std::string sites;
+                for(auto& site:driveSites)if(const auto rva=site.rva.load(std::memory_order_relaxed))
+                    sites+=fmt::format(" {:X}: inside={} outside={} unknown={}",0x140000000u+rva,site.inside.exchange(0,std::memory_order_relaxed),
+                        site.outside.exchange(0,std::memory_order_relaxed),site.unknown.exchange(0,std::memory_order_relaxed));
+                if(!sites.empty())spdlog::info("Active ragdoll drive sites (first graphs, per second):{}",sites);
+            }
             const auto footRuns=footIkRuns.exchange(0,std::memory_order_relaxed),footMoved=footIkMoved.exchange(0,std::memory_order_relaxed);
             if(footRuns&&tracing.load(std::memory_order_relaxed))spdlog::info("Active ragdoll foot IK: runs={} moved={}",footRuns,footMoved);
             const auto moves=steeredMoves.exchange(0,std::memory_order_relaxed),posed=poseSteps.exchange(0,std::memory_order_relaxed),
