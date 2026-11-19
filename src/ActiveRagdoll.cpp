@@ -758,6 +758,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         struct TurnStep {Quat before{},after{},turn{},body{},node{};bool valid{},modelled{};};
         bool modelAt(const std::byte* pose,std::uintptr_t parents,std::int32_t count,std::int32_t bone,pose_math::Transform& out);
         std::array<TurnPeaks,Runtime::kActorCapacity*kTurnChest> turnPeaks{};
+        // Trace evidence for a two-handed grip that comes apart. Per owner, since the last
+        // report: how far the drawn left hand sits from where the animation's grip puts it
+        // relative to the drawn right hand (cm, and degrees of its rotation), how far each
+        // hand's body is from the animation's (cm, model space), the most either arm was
+        // loosened (0..1), and samples taken and those with the grip over kGripApartCm.
+        // Taken only while the animation holds the hands within kGripSpanCm of each other.
+        constexpr float kGripApartCm=3.0f,kGripSpanCm=60.0f;
+        struct GripPeaks {std::atomic<std::uint32_t> gap{},turn{},right{},left{},loose{},samples{},apart{};};
+        std::array<GripPeaks,Runtime::kActorCapacity> gripPeaks{};
         std::array<TurnStep,Runtime::kActorCapacity*kTurnChest> turnSteps{};
         void publishTurn(std::size_t owner,std::size_t bone,const Quat& turn) noexcept {
             auto& slot=nodeTurns[owner*kTurnBones+bone];
@@ -858,6 +867,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
             }
             const auto now=tick();
+            std::array<Quat,2> handTurns{};std::array<float,2> handFirm{1.0f,1.0f};
             if(turns)for(std::size_t b=0;b<before.size();++b) {
                 const auto bone=turns->animation[b];
                 if(bone<0||bone>=present)continue;
@@ -879,6 +889,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     turn=pose_math::slerp(Quat{},delta,share);
                 }
                 publishTurn(owner,b,turn);
+                if(b<kTurnFeet){handTurns[b]=turn;handFirm[b]=firm;}
                 if(traced) {
                     // Which input moves a hand or foot node from one step to the next: the
                     // animation's joint rotation, the simulated one, or the turn made of both.
@@ -894,6 +905,26 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     }
                     raisePeak(peaks.turn,angleDegrees(Quat{},turn));raisePeak(peaks.loose,1.0f-firm);
                     last={before[b],after,turn,model.q,node,true,modelled};
+                }
+            }
+            if(tracked&&turns&&map->hands[0]>=0&&map->hands[1]>=0&&map->hands[0]<present&&map->hands[1]<present) {
+                pose_math::Transform aimR{},aimL{},bodyR{},bodyL{};
+                if(modelAt(target.data(),map->parents,present,map->hands[0],aimR)&&modelAt(target.data(),map->parents,present,map->hands[1],aimL)&&
+                    modelAt(pose,map->parents,present,map->hands[0],bodyR)&&modelAt(pose,map->parents,present,map->hands[1],bodyL)) {
+                    const auto length=[](pose_math::Vec v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z)*kCentimetresPerGame;};
+                    if(length(aimL.t-aimR.t)<kGripSpanCm) {
+                        // The grip as the animation holds it, carried by the drawn right hand.
+                        const auto drawnR=pose_math::normalized(multiply(bodyR.q,handTurns[0])),drawnL=pose_math::normalized(multiply(bodyL.q,handTurns[1]));
+                        const auto toGrip=multiply(drawnR,pose_math::conjugate(aimR.q));
+                        const auto wanted=bodyR.t+pose_math::rotate(toGrip,aimL.t-aimR.t);
+                        auto& grip=gripPeaks[owner];
+                        const float gap=length(bodyL.t-wanted);
+                        raisePeak(grip.gap,gap);raisePeak(grip.turn,angleDegrees(drawnL,pose_math::normalized(multiply(toGrip,aimL.q))));
+                        raisePeak(grip.right,length(bodyR.t-aimR.t));raisePeak(grip.left,length(bodyL.t-aimL.t));
+                        raisePeak(grip.loose,1.0f-(std::min)(handFirm[0],handFirm[1]));
+                        grip.samples.fetch_add(1,std::memory_order_relaxed);
+                        if(gap>kGripApartCm)grip.apart.fetch_add(1,std::memory_order_relaxed);
+                    }
                 }
             }
             for(std::int32_t i=0;i<present;++i)if(map->below[i])std::memcpy(pose+i*kPoseBoneBytes,&animation[i*kPoseBoneBytes],kPoseBoneBytes);
@@ -3267,6 +3298,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                         take(peaks.animation),take(peaks.simulated),take(peaks.body),take(peaks.node),take(peaks.loose));
                 }
                 spdlog::info("Ragdoll node turns: actor={:08X} peaks in degrees{}",slot.form,turns);
+            }
+            {
+                auto& grip=gripPeaks[index];
+                const auto take=[](std::atomic<std::uint32_t>& value){return bitsFloat(value.exchange(0,std::memory_order_relaxed));};
+                const auto gripSamples=grip.samples.exchange(0,std::memory_order_relaxed),apart=grip.apart.exchange(0,std::memory_order_relaxed);
+                const float gripGap=take(grip.gap),gripTurn=take(grip.turn),rightLag=take(grip.right),leftLag=take(grip.left),armLoose=take(grip.loose);
+                if(gripSamples)spdlog::info("Ragdoll grip: actor={:08X} combat={} drawn={} samples={} apart={} peaks: gap={:.1f}cm turn={:.0f}deg rightLag={:.1f}cm leftLag={:.1f}cm loose={:.2f}",
+                    slot.form,actor->IsInCombat(),actor->GetWeaponMagicDrawn(),gripSamples,apart,gripGap,gripTurn,rightLag,leftLag,armLoose);
             }
             {
                 auto& probe=sceneProbes[index];std::string scene;
