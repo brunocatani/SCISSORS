@@ -1,7 +1,6 @@
 #pragma once
-#include <RE/NetImmerse/NiPoint.h>
 
-namespace RE { class Actor; class HitData; }
+namespace RE { class HitData; }
 
 // The game's own gore, where SCISSORS' blood takes its place.
 //
@@ -15,16 +14,10 @@ namespace RE { class Actor; class HitData; }
 // Bloody Mess has nothing left to do. SCISSORS' own severs (the Papyrus
 // Dismember path) and explosions keep the engine's.
 //
-// The burst: the game's limb and head explosion effect
-// (Effects\GoreExplosionLimbRed01.nif, the model of GoreHeadExplosionRed,
-// 00054A73) played at a crater through the impact effect spawner (140722870),
-// as the blood handler plays its impact models: the effect only, no
-// explosion, force or damage.
-//
 // Thread model: the dismember sites run on the hit handling's thread, which
-// HitScope marks for the hit it handles; burst runs on the game thread.
+// HitScope marks for the hit it handles.
 namespace scissors::vanilla_gore {
-    bool install();             // Load time; false leaves the engine's dismemberment and no burst.
+    bool install();             // Load time; false leaves the engine's dismemberment.
     void enable(bool value) noexcept;
     // Death voices' wrapper round the hit handling: the hit handled on this thread.
     struct HitScope {
@@ -33,6 +26,4 @@ namespace scissors::vanilla_gore {
         HitScope(const HitScope&)=delete;HitScope& operator=(const HitScope&)=delete;
         const RE::HitData* previous{};
     };
-    // Game thread. The gore burst at a point on him, facing out along outward.
-    void burst(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& outward) noexcept;
 }

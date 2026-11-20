@@ -1505,9 +1505,8 @@ namespace scissors::blood {
         // up) tears a crater where it leaves him, or where it stays in, and a
         // shotgun blast within kBlastRange one at its entry per shell, its
         // pellets' own holes round it. Sized by the round's energy, or by the
-        // blast's range: a painted hole lined with the game's flesh, the skin
-        // round it soaked, and the game's own gore burst playing out of it
-        // (vanilla_gore::burst). With CraterMeshCuts the crater also takes the
+        // blast's range: a painted hole lined with the game's flesh and the
+        // skin round it soaked. With CraterMeshCuts the crater also takes the
         // skin and armour out of his mesh (body_cuts::cut: a .308 about 4
         // units across the exit, a .50 7) and the game's gore shows through
         // the gap (gore_insides). The engine's dismemberment no longer takes
@@ -1545,7 +1544,6 @@ namespace scissors::blood {
             surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f,kExitCollar);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
             if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
-            vanilla_gore::burst(*actor,at,{outward.x,outward.y,outward.z});
             ++craters;
         }
         void startSites(const Hit& hit,double now) {
