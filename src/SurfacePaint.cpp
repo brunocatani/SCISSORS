@@ -151,10 +151,24 @@ Out main(In v) {
         // mark three rows of t5: (start, radius), (end, strength), (made,
         // kind); each hole four rows of t6: (centre, radius across), (axis
         // into the body, depth), (across, radius to the side), (made, ragged).
+        // A pixel tests only the marks and holes that can reach it: t7 is a
+        // grid over the paint's bind-space bounds (grid: origin, cell size;
+        // cells: dims, cell count), each cell's mark range (offset, count) at
+        // 2 * cell, its hole range at 2 * (cells.w + cell), and the lists they
+        // point to in ascending index order, so the result is the full loop's.
+        // A pixel outside the grid has no paint.
 constexpr char kPaintCommon[]=R"(
-cbuffer Stains : register(b11) { uint4 count; float4 clock; };
+cbuffer Stains : register(b11) { uint4 count; float4 clock; float4 grid; uint4 cells; };
 StructuredBuffer<float4> markRows : register(t5);
 StructuredBuffer<float4> hole : register(t6);
+StructuredBuffer<uint> gridList : register(t7);
+bool cellAt(float3 p, out uint cell) {
+    int3 c = (int3)floor((p - grid.xyz) / grid.w);
+    cell = 0;
+    if (any(c < 0) || any(c >= (int3)cells.xyz)) return false;
+    cell = ((uint)c.z * cells.y + (uint)c.y) * cells.x + (uint)c.x;
+    return true;
+}
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
 struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; };
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -174,8 +188,13 @@ float3 bruiseTint(float age) {
 }
 Out main(In i) {
     float cover = 0.0, wet = 0.0, bruise = 0.0, bruiseAge = 0.0;
+    uint cell;
+    if (!cellAt(i.bind, cell)) discard;
+    uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
+    if (listed == 0) discard;
     float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
-    for (uint n = 0; n < count.x; ++n) {
+    for (uint m = 0; m < listed; ++m) {
+        uint n = gridList[first + m];
         float4 head = markRows[n * 3], tail = markRows[n * 3 + 1], made = markRows[n * 3 + 2];
         float3 a = head.xyz, ab = tail.xyz - a;
         float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
@@ -247,10 +266,15 @@ float3 wallAt(float h, float depth, float3 p, float2 uv) {
     return c * 0.4 * (1.0 - 0.85 * saturate(h / depth));
 }
 Out main(In i) {
+    uint cell;
+    if (!cellAt(i.bind, cell)) discard;
+    uint first = gridList[2 * (cells.w + cell)], listed = gridList[2 * (cells.w + cell) + 1];
+    if (listed == 0) discard;
     float3 v = normalize(i.view);
     float alpha = 0.0, wet = 0.0, inside = 0.0;
     float3 colour = float3(0, 0, 0);
-    for (uint k = 0; k < count.y; ++k) {
+    for (uint m = 0; m < listed; ++m) {
+        uint k = gridList[first + m];
         float3 centre = hole[k * 4].xyz, axis = hole[k * 4 + 1].xyz, major = hole[k * 4 + 2].xyz;
         float rMajor = hole[k * 4].w, depth = hole[k * 4 + 1].w, rMinor = hole[k * 4 + 2].w;
         float3 minor = cross(axis, major);
@@ -367,6 +391,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // the body, unit `across` perpendicular to it, the two radii and depth.
         // A long slash's groove takes up to 12 of them, beside the shots.
         constexpr std::size_t kMaxHoles=256;
+        // The cell grid of a shape's paint (buildGrid): a body painted head to
+        // toe gets cells of about 5 units, in 256 KB of lists.
+        constexpr float kGridCellsPerAxis=24.0f,kGridCellMin=2.0f;
+        constexpr std::size_t kGridEntries=65536;
         constexpr float kHoleReach=3.0f;        // skin within this of the wound takes its hole
         // Every shape whose skin lies within this of the nearest one's takes the
         // hole too: at the neck the head's seam overlaps the body's.
@@ -446,7 +474,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
-            struct SlotBuffers {ID3D11Buffer* marks{};ID3D11ShaderResourceView* markView{};ID3D11Buffer* holes{};ID3D11ShaderResourceView* holeView{};std::uint64_t version{};};
+            // grid: the cell grid of the slot's paint (kPaintCommon), its header for the constant buffer.
+            struct SlotBuffers {
+                ID3D11Buffer* marks{};ID3D11ShaderResourceView* markView{};ID3D11Buffer* holes{};ID3D11ShaderResourceView* holeView{};
+                ID3D11Buffer* grid{};ID3D11ShaderResourceView* gridView{};float origin[4]{};std::uint32_t dims[4]{};
+                std::uint64_t version{};
+            };
             std::array<SlotBuffers,kMaxShapes> slots{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             ID3D11SamplerState* fleshSampler{};
@@ -540,17 +573,18 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             buffer.ByteWidth=181*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
-            buffer.ByteWidth=2*16;
+            buffer.ByteWidth=4*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
             for(auto& slot:gpu.slots) {
-                const auto rows=[&](UINT count,ID3D11Buffer*& out,ID3D11ShaderResourceView*& view)->bool {
+                const auto rows=[&](UINT count,UINT stride,ID3D11Buffer*& out,ID3D11ShaderResourceView*& view)->bool {
                     D3D11_BUFFER_DESC b{};b.Usage=D3D11_USAGE_DYNAMIC;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-                    b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.StructureByteStride=16;b.ByteWidth=count*16;
+                    b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.StructureByteStride=stride;b.ByteWidth=count*stride;
                     if(FAILED(device->CreateBuffer(&b,nullptr,&out)))return false;
                     D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_UNKNOWN;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=count;
                     return SUCCEEDED(device->CreateShaderResourceView(out,&v,&view));
                 };
-                if(!rows(static_cast<UINT>(3*kMaxMarks),slot.marks,slot.markView)||!rows(static_cast<UINT>(4*kMaxHoles),slot.holes,slot.holeView))return false;
+                if(!rows(static_cast<UINT>(3*kMaxMarks),16,slot.marks,slot.markView)||!rows(static_cast<UINT>(4*kMaxHoles),16,slot.holes,slot.holeView)||
+                    !rows(static_cast<UINT>(kGridEntries),4,slot.grid,slot.gridView))return false;
             }
             D3D11_BLEND_DESC blend{};auto& target=blend.RenderTarget[0];
             // Multiply: albedo * tint.
@@ -636,7 +670,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ID3D11Buffer* vb[2]{};UINT stride[2]{},offset[2]{};ID3D11Buffer* ib{};DXGI_FORMAT ibFormat{};UINT ibOffset{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11GeometryShader* gs{};ID3D11HullShader* hs{};ID3D11DomainShader* ds{};
             ID3D11Buffer* vsCb[2]{};ID3D11Buffer* psCb{};
-            ID3D11ShaderResourceView* psViews[7]{};ID3D11SamplerState* psSampler{};
+            ID3D11ShaderResourceView* psViews[8]{};ID3D11SamplerState* psSampler{};
             D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewportCount{D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE};
             explicit SavedState(ID3D11DeviceContext* context):c(context) {
                 c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
@@ -646,7 +680,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);
                 c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
                 c->VSGetConstantBuffers(10,2,vsCb);c->PSGetConstantBuffers(11,1,&psCb);
-                c->PSGetShaderResources(0,7,psViews);c->PSGetSamplers(0,1,&psSampler);c->RSGetViewports(&viewportCount,viewports);
+                c->PSGetShaderResources(0,8,psViews);c->PSGetSamplers(0,1,&psSampler);c->RSGetViewports(&viewportCount,viewports);
             }
             ~SavedState() {
                 c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
@@ -655,7 +689,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->IASetIndexBuffer(ib,ibFormat,ibOffset);
                 c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->GSSetShader(gs,nullptr,0);c->HSSetShader(hs,nullptr,0);c->DSSetShader(ds,nullptr,0);
                 c->VSSetConstantBuffers(10,2,vsCb);c->PSSetConstantBuffers(11,1,&psCb);
-                c->PSSetShaderResources(0,7,psViews);c->PSSetSamplers(0,1,&psSampler);c->RSSetViewports(viewportCount,viewports);
+                c->PSSetShaderResources(0,8,psViews);c->PSSetSamplers(0,1,&psSampler);c->RSSetViewports(viewportCount,viewports);
                 for(auto*& v:psViews)release(v);
                 release(psSampler);
                 for(auto*& v:rtv)release(v);
@@ -665,6 +699,68 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             SavedState(const SavedState&)=delete;SavedState& operator=(const SavedState&)=delete;
         };
 
+        // The cell grid of a slot's paint (kPaintCommon), built when its paint
+        // changes. A mark reaches 1.3 radii past its capsule (the blood's noisy
+        // rim; a bruise 1.12), a hole the sphere round its centre holding the
+        // shader's depth test (largest radius + 0.3) and its opening, collar
+        // and ragged edge (largest radius * (1 + collar + ragged / 2)). Cells
+        // start at kGridCellsPerAxis along the longest side, no smaller than
+        // kGridCellMin, and grow until the lists fit kGridEntries.
+        struct PaintBox {float lo[3]{},hi[3]{};};
+        struct GridScratch {std::vector<PaintBox> boxes;std::vector<std::uint32_t> list;} gridScratch;
+        void buildGrid(const SlotData& paint,Resources::SlotBuffers& slot) {
+            auto& boxes=gridScratch.boxes;auto& list=gridScratch.list;
+            boxes.clear();list.clear();
+            for(const auto& k:paint.marks) {
+                const float r=1.3f*k.radius;
+                boxes.push_back({{std::min(k.ax,k.bx)-r,std::min(k.ay,k.by)-r,std::min(k.az,k.bz)-r},{std::max(k.ax,k.bx)+r,std::max(k.ay,k.by)+r,std::max(k.az,k.bz)+r}});
+            }
+            for(const auto& h:paint.holes) {
+                const float big=std::max(h.rAcross,h.rSide),deep=big+0.3f,wide=big*(1.0f+h.collar+0.5f*std::fabs(h.ragged));
+                const float r=std::sqrt(deep*deep+wide*wide)+0.1f;
+                boxes.push_back({{h.cx-r,h.cy-r,h.cz-r},{h.cx+r,h.cy+r,h.cz+r}});
+            }
+            std::fill(std::begin(slot.dims),std::end(slot.dims),0u);
+            if(boxes.empty()){list.assign(4,0u);return;}
+            float lo[3]{boxes[0].lo[0],boxes[0].lo[1],boxes[0].lo[2]},hi[3]{boxes[0].hi[0],boxes[0].hi[1],boxes[0].hi[2]};
+            for(const auto& b:boxes)for(int a=0;a<3;++a){lo[a]=std::min(lo[a],b.lo[a]);hi[a]=std::max(hi[a],b.hi[a]);}
+            const float longest=std::max({hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]});
+            float size=std::max(kGridCellMin,longest/kGridCellsPerAxis);
+            std::uint32_t dims[3]{};std::size_t cells{};
+            const auto span=[&](const PaintBox& b,int a,std::uint32_t& first,std::uint32_t& last) {
+                const auto index=[&](float v){return static_cast<std::uint32_t>(std::clamp(std::floor((v-lo[a])/size),0.0f,static_cast<float>(dims[a]-1)));};
+                first=index(b.lo[a]);last=index(b.hi[a]);
+            };
+            const auto covered=[&](const PaintBox& b)->std::size_t {
+                std::uint32_t f[3],l[3];for(int a=0;a<3;++a)span(b,a,f[a],l[a]);
+                return static_cast<std::size_t>(l[0]-f[0]+1)*(l[1]-f[1]+1)*(l[2]-f[2]+1);
+            };
+            for(;;size*=1.5f) {
+                for(int a=0;a<3;++a)dims[a]=static_cast<std::uint32_t>(std::floor((hi[a]-lo[a])/size))+1u;
+                cells=static_cast<std::size_t>(dims[0])*dims[1]*dims[2];
+                std::size_t entries=4*cells;
+                for(const auto& b:boxes)entries+=covered(b);
+                if(entries<=kGridEntries||cells==1)break;
+            }
+            // Ranges first (marks, then holes), each cell's list in ascending index order.
+            list.assign(4*cells,0u);
+            const std::size_t marks=paint.marks.size();
+            const auto each=[&](std::size_t item,auto&& visit) {
+                std::uint32_t f[3],l[3];for(int a=0;a<3;++a)span(boxes[item],a,f[a],l[a]);
+                for(auto z=f[2];z<=l[2];++z)for(auto y=f[1];y<=l[1];++y)for(auto x=f[0];x<=l[0];++x)
+                    visit((static_cast<std::size_t>(z)*dims[1]+y)*dims[0]+x);
+            };
+            for(std::size_t i=0;i<boxes.size();++i)each(i,[&](std::size_t cell){++list[2*((i<marks?0:cells)+cell)+1];});
+            std::uint32_t offset=static_cast<std::uint32_t>(4*cells);
+            for(std::size_t r=0;r<2*cells;++r){list[2*r]=offset;offset+=list[2*r+1];list[2*r+1]=0;}
+            list.resize(offset);
+            for(std::size_t i=0;i<boxes.size();++i) {
+                const auto index=static_cast<std::uint32_t>(i<marks?i:i-marks);
+                each(i,[&](std::size_t cell){auto* range=&list[2*((i<marks?0:cells)+cell)];list[range[0]+range[1]++]=index;});
+            }
+            slot.origin[0]=lo[0];slot.origin[1]=lo[1];slot.origin[2]=lo[2];slot.origin[3]=size;
+            slot.dims[0]=dims[0];slot.dims[1]=dims[1];slot.dims[2]=dims[2];slot.dims[3]=static_cast<std::uint32_t>(cells);
+        }
         template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
@@ -718,14 +814,17 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     std::memcpy(h,row,sizeof(row));h+=16;
                 }
                 c->Unmap(slotGpu.holes,0);
+                buildGrid(paint,slotGpu);
+                if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return;
                 slotGpu.version=d.version;
             }
-            struct {std::uint32_t count[4];float clock[4];} cb{};
+            struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);
             cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
+            std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
-            ID3D11ShaderResourceView* paintViews[2]{slotGpu.markView,slotGpu.holeView};
-            c->PSSetShaderResources(5,2,paintViews);
+            ID3D11ShaderResourceView* paintViews[3]{slotGpu.markView,slotGpu.holeView,slotGpu.gridView};
+            c->PSSetShaderResources(5,3,paintViews);
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
             c->IASetInputLayout(layout);
             ID3D11Buffer* streams[2]{vb,positions};const UINT strides[2]{stride,positionStride},offsets[2]{offset,positionOffset};

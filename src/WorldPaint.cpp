@@ -19,9 +19,15 @@
 namespace scissors::world_paint {
     namespace {
         // ---- Tuning (TTWVR doc 04 where it gives numbers) ----
-        constexpr float kCube=35.5549f;              // TTWVR's world cube, 0.508 m
+        // A pixel walks every stain filed in its cube, so the cube sets the
+        // pass's cost where blood gathers: at TTWVR's 0.508 m, 68 hits put
+        // thousands of stains in the cubes at a victim's feet and the pass took
+        // 3-4 ms. A quarter of that leaves tens per cube there; a stain is
+        // filed only where its own rectangle reaches (file), about three cubes
+        // on average.
+        constexpr float kCube=35.5549f/4.0f;
         constexpr std::size_t kMaxStains=32768;      // the oldest gives way past this (a hundred shotgun blasts)
-        constexpr std::size_t kTableSize=65536;      // cube slots (power of two), room for every kept stain's cubes
+        constexpr std::size_t kTableSize=131072;     // cube slots (power of two), room for every kept stain's cubes
         constexpr std::size_t kNodes=262144;         // list nodes, a ring: eight cubes for every kept stain
         constexpr std::uint32_t kProbes=16;
         constexpr std::uint32_t kNoNode=0xFFFFFFFFu;
@@ -302,12 +308,17 @@ Out main(VOut v) {
         void file(std::uint32_t index,bool whole) {
             const Kept& k=kept[index];
             const std::uint32_t floor=floorOf();
-            const float reach=std::max(k.halfWidth,k.halfLength)+1.0f;
-            const auto low=[&](float v){return static_cast<std::int32_t>(std::floor((v-reach)/kCube));};
-            const auto high=[&](float v){return static_cast<std::int32_t>(std::floor((v+reach)/kCube));};
-            for(auto x=low(k.point.x);x<=high(k.point.x);++x)
-                for(auto y=low(k.point.y);y<=high(k.point.y);++y)
-                    for(auto z=low(k.point.z);z<=high(k.point.z);++z) {
+            // The box the shader accepts a pixel in: the rectangle across and
+            // along the stain, and its plane's tolerance along the normal.
+            const RE::NiPoint3 across{k.normal.y*k.along.z-k.normal.z*k.along.y,k.normal.z*k.along.x-k.normal.x*k.along.z,k.normal.x*k.along.y-k.normal.y*k.along.x};
+            const float plane=std::max(1.0f,0.35f*std::max(k.halfWidth,k.halfLength));
+            const auto reach=[&](float a,float l,float n){return std::fabs(a)*k.halfWidth+std::fabs(l)*k.halfLength+std::fabs(n)*plane+0.5f;};
+            const float rx=reach(across.x,k.along.x,k.normal.x),ry=reach(across.y,k.along.y,k.normal.y),rz=reach(across.z,k.along.z,k.normal.z);
+            const auto low=[&](float v,float r){return static_cast<std::int32_t>(std::floor((v-r)/kCube));};
+            const auto high=[&](float v,float r){return static_cast<std::int32_t>(std::floor((v+r)/kCube));};
+            for(auto x=low(k.point.x,rx);x<=high(k.point.x,rx);++x)
+                for(auto y=low(k.point.y,ry);y<=high(k.point.y,ry);++y)
+                    for(auto z=low(k.point.z,rz);z<=high(k.point.z,rz);++z) {
                         const Cell key{static_cast<std::uint32_t>(x),static_cast<std::uint32_t>(y),static_cast<std::uint32_t>(z),0};
                         const std::uint32_t slot=hashOf(x,y,z)&(kTableSize-1);
                         std::size_t at=kTableSize,free=kTableSize;
