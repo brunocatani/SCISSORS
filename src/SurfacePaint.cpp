@@ -456,7 +456,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         struct DrawShape {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
             std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
+            char name[48]{};   // trace: the shape's name, copied on the game thread
         };
+        // Trace (scalp wounds), render thread: each holed slot's draws this
+        // report, and why the others were skipped.
+        struct SlotTrace {char name[48]{};std::uint32_t drawn{},missing{},frame{},format{},dynamicStamp{},buffers{};};
+        std::array<SlotTrace,kMaxShapes> slotTraces{};
         struct SlotData {std::uint64_t version{};std::vector<Capsule> marks;std::vector<Hole> holes;};
         struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};};
         std::array<Snapshot,2> snapshots{};
@@ -770,19 +775,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now) {
             void* skin=at<void*>(d.shape,kSkin);
             void* data=at<void*>(d.shape,kGeometryRendererData);
-            if(!skin||!data){++shapesStale;return;}
+            auto& trace=slotTraces[d.slot];std::memcpy(trace.name,d.name,sizeof(trace.name));
+            if(!skin||!data){++shapesStale;++trace.missing;return;}
             const auto bones=at<std::uint32_t>(skin,kSkinBones);
             const void* palette=at<void*>(skin,kSkinPalette);
-            if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
+            if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.frame;return;}
             const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
             const bool dynamic=!(desc&kHasPosition)&&at<std::uint8_t>(d.shape,kShapeType)==kDynamicType;
-            if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;return;}
+            if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;++trace.format;return;}
             ID3D11Buffer* positions{};UINT positionStride{},positionOffset{};
             if(dynamic) {
                 // Its positions are this frame's once the engine has drawn it this frame.
                 positions=at<ID3D11Buffer*>(d.shape,kDynamicBuffer);
                 positionStride=static_cast<UINT>(desc>>2)&0x3C;positionOffset=at<std::uint32_t>(d.shape,kDynamicOffset);
-                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return;}
+                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.dynamicStamp;return;}
             }
             // The triangles the engine draws: a dismembered shape's index
             // source leaves the hidden parts out, so no mark is drawn where a
@@ -790,7 +796,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=d.indexHolder;
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
             auto* layout=layoutFor(device,desc,dynamic);
-            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return;}
+            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;++trace.buffers;return;}
             std::array<float,181*4> rows{};
             std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
             rows[180*4]=dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
@@ -860,7 +866,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
                 c->PSSetShader(gpu.ps,nullptr,0);c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
             }
-            ++shapesDrawn;
+            ++shapesDrawn;++trace.drawn;
         }
 
         // A texture's shader view, once the engine has made it (it streams in).
@@ -984,6 +990,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
                 calls,painting,shapesDrawn,interiorsDrawn,shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
+            // Trace (scalp wounds): frame = not skinned this frame (not rendered);
+            // dynamicStamp = a FaceGen shape's positions not refreshed this frame.
+            for(auto& t:slotTraces) {
+                if(t.drawn||t.missing||t.frame||t.format||t.dynamicStamp||t.buffers)
+                    spdlog::info("PAINT_TRACE draws shape='{}' drawn={} frame={} dynamicStamp={} format={} missing={} buffers={}",
+                        t.name,t.drawn,t.frame,t.dynamicStamp,t.format,t.missing,t.buffers);
+                t=SlotTrace{};
+            }
         }
         bool guardedPaint() {
             __try {paint();return true;}
@@ -1112,6 +1126,26 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             out={b1.x*c1+b2.x*c2+bn.x*c3,b1.y*c1+b2.y*c2+bn.y*c3,b1.z*c1+b2.z*c2+bn.z*c3};
             return unit3(out);
         }
+        // Trace (scalp wounds): the geometry round a wound and what paint made
+        // of each; alpha and shader flags tell an overlay's blending and depth
+        // write. At most ten lines a second.
+        void traceWound(RE::NiAVObject& root,const RE::NiPoint3& point,float nearest) {
+            static std::uint64_t window{},lines{};
+            const auto second=GetTickCount64()/1000;
+            if(window!=second){window=second;lines=0;}
+            if(++lines>10)return;
+            constexpr std::array<const char*,8> kOutcomes{"taken","culled","notSkinned","alpha","eyeData","noPositions","unreadable","far"};
+            std::array<decals::ShapeNote,24> notes{};
+            const std::size_t count=decals::noteShapes(&root,point,kHoleReach+6.0f,notes.data(),notes.size());
+            std::string text;
+            for(std::size_t i=0;i<count;++i) {
+                const auto& n=notes[i];
+                const char* name=n.shape->name.c_str();
+                text+=fmt::format(" [{} {} d={:.2f}{}{} shader={:016X}]",name?name:"?",kOutcomes[static_cast<std::size_t>(n.outcome)],n.distance,
+                    n.dynamic?" dynamic":"",n.hasAlpha?fmt::format(" alpha={:04X}",n.alphaFlags):std::string(),n.shaderFlags);
+            }
+            spdlog::info("PAINT_TRACE wound at=({:.1f},{:.1f},{:.1f}) nearestSkin={:.2f} shapes={}:{}",point.x,point.y,point.z,nearest,count,text);
+        }
     }
 
     void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,float collar) noexcept {
@@ -1124,6 +1158,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const std::size_t count=decals::bindPoints(root,point,kHoleReach,found.data(),found.size());
             const decals::BindPoint* nearest=nullptr;
             for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
+            traceWound(*root,point,nearest?nearest->distance:-1.0f);
             if(!nearest)return;
             for(std::size_t i=0;i<count;++i) {
                 const auto& one=found[i];
@@ -1214,6 +1249,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
+                std::snprintf(d.name,sizeof(d.name),"%s",p.name.c_str());
                 auto& data=next.slots[d.slot];
                 if(data.version!=p.version) {
                     data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));

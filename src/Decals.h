@@ -76,6 +76,16 @@ namespace scissors::decals {
     // drawn index list / 3) and the point's barycentric weights on it.
     struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};std::uint32_t triangle{};RE::NiPoint3 weights{};};
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept;
+    // Trace (scalp wounds): every geometry of the subtree whose bound reaches
+    // `point` within `reach`, and what bindPoints made of it. distance: to the
+    // nearest posed triangle for a taken shape, else to the nearest posed
+    // vertex (-1 when it could not be posed). Same threads as bindPoints.
+    enum class ShapeOutcome : std::uint8_t {Taken,Culled,NotSkinned,Alpha,EyeData,NoPositions,Unreadable,Far};
+    struct ShapeNote {
+        RE::NiAVObject* shape{};ShapeOutcome outcome{};bool dynamic{};std::uint16_t alphaFlags{};bool hasAlpha{};
+        std::uint64_t shaderFlags{};float distance{-1.0f};
+    };
+    std::size_t noteShapes(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,ShapeNote* out,std::size_t capacity) noexcept;
     // One statically skinned shape as this thread's open SkinSession poses it:
     // world positions, stored (bind) positions and normals (normals empty when
     // the shape stores none), and the index list it draws (a dismembered
