@@ -75,19 +75,11 @@ namespace scissors::surface_paint {
         constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44,kHasUv=1ull<<45,kHasNormal=1ull<<47;
         // Vanilla blood on a face is a static copy of the face standing
         // FaceWoundLift off the skin (Decals.cpp), drawn in the G-buffer pass.
-        // A face's redraw stands that far off too, plus the copy's half
+        // A face's redraw stands that far off too in depth, plus the copy's half
         // precision (a head's stored positions reach ~128 units, where a half
         // steps 0.0625), so its marks and holes stay in front of the copy at
         // every distance.
         constexpr float kFaceCopyMargin=0.05f;
-        // Hair and beard overlays (shaved scalps, hairlines, stubble: alpha
-        // blended head parts, which paint never takes) lie 0.02-0.2 units off
-        // the skin, their edges up to about 1 (vanilla FaceGen heads). The
-        // shaved scalp's material writes depth, so over the head's rear part,
-        // a static shape the face lift above does not reach, it hid every
-        // wound on the crown. Each redraw comes this far toward the eye along
-        // its view ray, so its marks and holes pass any overlay that close.
-        constexpr float kOverlayClearance=1.0f;
         constexpr std::uint32_t kMaxBones=60;
         // A dynamic shape (FaceGen heads, mouths: BSDynamicTriShape, type byte
         // +0x198 = 4) keeps no position in its static records. The engine binds
@@ -132,21 +124,19 @@ Out main(In v) {
         r1 += weight[i] * (bones[row[i] + 1] - float4(0, 0, 0, origin.y));
         r2 += weight[i] * (bones[row[i] + 2] - float4(0, 0, 0, origin.z));
     }
-    // shape.x: how far a face's redraw stands off its skin along the stored normal.
     float3 normal = v.normal.xyz * 2.0 - 1.0;
-    float4 p = float4(v.position.xyz + normal * shape.x, 1.0);
+    float4 p = float4(v.position.xyz, 1.0);
     float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
-    // shape.y: how far the redraw comes toward the eye along its own view ray
-    // (kOverlayClearance), so it passes the depth of the thin overlays that
-    // lie on the skin; the pixel it lands on does not move. Skin turned away
-    // from the eye stays put, or the far side of an ear or a lip would show
-    // through the near one.
-    float3 ray = world.xyz * rsqrt(max(dot(world.xyz, world.xyz), 1e-6));
+    // shape.x: how far a face's redraw stands off its skin along the stored
+    // normal, for its depth only. The pixel stays the skin's own: moved out
+    // along the normal, a face's edge left the head's rear part and the
+    // body, which take no lift, and the bare skin showed along the seam.
     float3 outward = float3(dot(normal, r0.xyz), dot(normal, r1.xyz), dot(normal, r2.xyz));
-    float facing = dot(outward * rsqrt(max(dot(outward, outward), 1e-6)), ray);
-    world.xyz -= ray * (shape.y * (1.0 - smoothstep(0.2, 0.5, facing)));
+    float4 lifted = float4(world.xyz + outward * shape.x, 1.0);
     uint m = 12 + 4 * eye;
     float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
+    float2 depth = float2(dot(camera[m + 2], lifted), dot(camera[m + 3], lifted));
+    clip.z = depth.x / depth.y * clip.w;
     float side = eye == 0 ? -1.0 : 1.0, shift = eye == 0 ? 0.5 : -0.5;
     o.cull = 1.0; o.clip = 1.0;
     if (stereo.x > 0.0) { float seam = clip.x * side + clip.w; o.cull = seam; o.clip = seam; }
@@ -864,11 +854,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
             std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
         }
-        // Bone rows (180), the redraw's lift and pull, and the material's texture transform.
+        // Bone rows (180), the redraw's lift, and the material's texture transform.
         using BoneRows=std::array<float,182*4>;
         // Binds one painted shape, skinned this frame, for its draws: its
         // palette, marks, holes and grid, stains and vertex streams. False when
-        // it cannot be drawn this frame. hair: no lift or pull (the overlay is
+        // it cannot be drawn this frame. hair: no lift (the overlay is
         // the surface in front).
         bool bindShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,float now,bool hair,BoneRows& rows) {
             void* skin=at<void*>(d.shape,kSkin);
@@ -898,8 +888,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             rows.fill(0.0f);
             std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
             rows[180*4]=!hair&&dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
-            // Without stored normals the vertex shader cannot tell which way the skin faces.
-            rows[180*4+1]=!hair&&(desc&kHasNormal)?kOverlayClearance:0.0f;
             std::memcpy(&rows[181*4],d.uv,sizeof(d.uv));
             if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return false;
             // The slot's marks and holes, uploaded when they changed.
@@ -944,12 +932,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             BoneRows rows{};
             if(!bindShape(c,device,d,slotData,now,false,rows))return;
             auto& trace=slotTraces[d.slot];
-            // A cut shape's inside first, unlifted and unpulled: it writes
-            // depth, and a lift or pull toward the camera would carry its skin
+            // A cut shape's inside first, unlifted: it writes
+            // depth, and a lift toward the camera would carry its skin
             // past the scene depth.
             if(d.cut&&pass.normal&&pass.emissive&&pass.motion&&pass.depth) {
-                const float lift=rows[180*4],pull=rows[180*4+1];
-                rows[180*4]=0.0f;rows[180*4+1]=0.0f;
+                const float lift=rows[180*4];
+                rows[180*4]=0.0f;
                 if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
                     ID3D11RenderTargetView* six[6]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2],pass.emissive,pass.motion};
                     c->OMSetRenderTargets(6,six,pass.depth);
@@ -963,7 +951,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                     c->PSSetShader(gpu.ps,nullptr,0);
                 }
-                rows[180*4]=lift;rows[180*4+1]=pull;
+                rows[180*4]=lift;
                 if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
             }
             // Marks multiply the skin first, then holes are cut through them.
@@ -1445,7 +1433,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     }
 
     Mark hairTrail(RE::Actor& actor,const Mark& open,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
-        // Overlays lie up to about 1 unit off the skin (kOverlayClearance).
+        // Hair overlays lie up to about 1 unit off the skin (vanilla FaceGen heads).
         constexpr float kHairReach=1.5f;
         try {
             auto* root=actor.Get3D();
