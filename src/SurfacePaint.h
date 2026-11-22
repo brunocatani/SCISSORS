@@ -58,6 +58,11 @@ namespace scissors::surface_paint {
     void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,float collar) noexcept;
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
+    // Game thread. A run's trail carried onto the hair overlay lying over the
+    // skin at `to` (world), which would hide it: extends `open` while it is
+    // still on that overlay, else starts a new mark there from `from`. An
+    // empty handle where no overlay lies.
+    Mark hairTrail(RE::Actor& actor,const Mark& open,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     // Game thread, every frame: what the next world render paints.
     void publish() noexcept;
     // Game thread, first frame after a save load or new game.

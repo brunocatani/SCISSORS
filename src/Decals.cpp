@@ -143,6 +143,24 @@ namespace scissors::decals {
             return verified;
         }
 
+        // BSLightingShaderProperty's vtable, stored by its constructor
+        // (1427A23B0: LEA RAX,[vtable] at 1427A23C2). Its flags (+0x30) set
+        // bits by index through 14278EDA0 (31 depth test, 32 depth write).
+        constexpr std::uintptr_t kLightingShaderVtable=0x30A5C18,kLightingShaderStore=0x27A23C2;
+        constexpr std::size_t kShaderFlags=0x30,kAlphaFlags=0x28;
+        constexpr std::uint64_t kPaletteTint=1ull<<4,kHairTint=1ull<<18;
+        std::uintptr_t lightingShaderVtable() noexcept {
+            static const std::uintptr_t verified=[]()->std::uintptr_t {
+                const auto base=REL::Module::get().base();
+                std::int32_t offset{};std::memcpy(&offset,reinterpret_cast<const void*>(base+kLightingShaderStore+3),4);
+                const bool valid=prefix(base,kLightingShaderStore,std::array<std::uint8_t,3>{0x48,0x8d,0x05})&&
+                    base+kLightingShaderStore+7+offset==base+kLightingShaderVtable;
+                if(!valid)spdlog::error("Lighting shader identity preflight failed; hair overlays take no blood");
+                return valid?base+kLightingShaderVtable:0;
+            }();
+            return verified;
+        }
+
         // Faces. FaceGen heads, mouths and eyes are BSDynamicTriShape: their
         // positions live in a separate block the facial animation rewrites
         // (half4 in a 12-byte stride, under the shape's spinlock) and their
@@ -1065,7 +1083,7 @@ namespace scissors::decals {
             const float denominator=1.0f/(va+vb+vc);const float v=vb*denominator,w=vc*denominator;
             return {1-v-w,v,w};
         }
-        struct BindOut {BindPoint* points{};std::size_t capacity{},count{};};
+        struct BindOut {BindPoint* points{};std::size_t capacity{},count{};Surfaces surfaces{Surfaces::Skin};};
         void bindTree(void* object,const RE::NiPoint3& point,float reach,BindOut& out,int depth) {
             if(!object||depth>16||out.count==out.capacity||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
             if(at<std::uint64_t>(object,0x108)&1)return; // app culled
@@ -1075,7 +1093,8 @@ namespace scissors::decals {
                 for(std::uint16_t i=0;children&&i<count;++i)bindTree(children[i],point,reach,out,depth+1);
                 return;
             }
-            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin)||at<void*>(object,kAlpha))return;
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return;
+            if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hairOverlay(static_cast<const RE::NiAVObject*>(object))))return;
             // FaceGen parts (dynamic, positions in their dynamic block) count too.
             const auto desc=engine.vertexDesc(object);
             if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58)))return;
@@ -1154,14 +1173,14 @@ namespace scissors::decals {
             }
             if(at<std::uint64_t>(object,0x108)&1)note.outcome=ShapeOutcome::Culled;
             else if(!at<void*>(object,kSkin))note.outcome=ShapeOutcome::NotSkinned;
-            else if(alpha)note.outcome=ShapeOutcome::Alpha;
+            else if(alpha&&!hairOverlay(note.shape))note.outcome=ShapeOutcome::Alpha;
             else if(desc&kEyeData)note.outcome=ShapeOutcome::EyeData;
             else if(!(desc&kHasPosition)&&!vcall<void*>(object,0x58))note.outcome=ShapeOutcome::NoPositions;
             else {
                 const auto* mesh=skinnedMesh(object);
                 if(!mesh||mesh->bind.size()!=mesh->world.size())note.outcome=ShapeOutcome::Unreadable;
                 else {
-                    BindPoint one{};BindOut single{&one,1,0};
+                    BindPoint one{};BindOut single{&one,1,0,Surfaces::SkinAndHair};
                     bindTree(object,point,reach,single,depth);
                     note.outcome=single.count?ShapeOutcome::Taken:ShapeOutcome::Far;
                     if(single.count)note.distance=one.distance;
@@ -1197,11 +1216,27 @@ namespace scissors::decals {
             return {at<void*>(rendererData,0x10),at<std::uint32_t>(shape,kTriangles)*3};
         }catch(...) {return {};}
     }
-    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept {
+    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept {
         if(!faces||!skin||!out||!capacity||!(reach>0.0f))return 0;
-        BindOut result{out,capacity,0};
+        BindOut result{out,capacity,0,surfaces};
         try {bindTree(skin,point,reach,result,0);}catch(...) {return 0;}
         return result.count;
+    }
+    bool hairOverlay(const RE::NiAVObject* shape) noexcept {
+        if(!faces||!shape)return false;
+        try {
+            auto* object=const_cast<RE::NiAVObject*>(shape);
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return false;
+            void* alpha=at<void*>(object,kAlpha);void* shader=at<void*>(object,kShader);
+            const auto vtable=lightingShaderVtable();
+            if(!alpha||!shader||!vtable||at<std::uintptr_t>(shader,0)!=vtable)return false;
+            if(!(at<std::uint16_t>(alpha,kAlphaFlags)&1))return false;
+            if(engine.vertexDesc(object)&kEyeData)return false;
+            return (at<std::uint64_t>(shader,kShaderFlags)&(kPaletteTint|kHairTint))!=0;
+        }catch(...){return false;}
+    }
+    bool faceGenShape(const RE::NiAVObject* shape) noexcept {
+        try {return faces&&shape&&vcall<void*>(const_cast<RE::NiAVObject*>(shape),0x50)&&!(engine.vertexDesc(const_cast<RE::NiAVObject*>(shape))&kHasPosition);}catch(...){return false;}
     }
     bool isDecalNode(const RE::NiAVObject* object) noexcept {
         const auto vtable=decalNodeVtable();

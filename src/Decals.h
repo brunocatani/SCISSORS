@@ -75,7 +75,19 @@ namespace scissors::decals {
     // triangle and weights: the nearest posed triangle (index into the shape's
     // drawn index list / 3) and the point's barycentric weights on it.
     struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};std::uint32_t triangle{};RE::NiPoint3 weights{};};
-    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,BindPoint* out,std::size_t capacity) noexcept;
+    // Skin: opaque shapes only. SkinAndHair: also the hair overlays lying on
+    // the skin (hairOverlay), which are drawn after the paint and take their
+    // own copy of it.
+    enum class Surfaces : std::uint8_t {Skin,SkinAndHair};
+    std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept;
+    // A hair, stubble or hairline layer: skinned geometry whose lighting
+    // shader tints it from the hair palette (shader flag bit 4 or 18) and
+    // whose alpha property blends (flags bit 0). The engine draws it blended
+    // over the lit scene, after surface paint has written the G-buffer, so
+    // it hides the paint on the skin below it. Same threads as bindPoints.
+    bool hairOverlay(const RE::NiAVObject* shape) noexcept;
+    // A FaceGen part (positions in its dynamic block): heads, mouths, eyes, hair. Same threads as bindPoints.
+    bool faceGenShape(const RE::NiAVObject* shape) noexcept;
     // Trace (scalp wounds): every geometry of the subtree whose bound reaches
     // `point` within `reach`, and what bindPoints made of it. distance: to the
     // nearest posed triangle for a taken shape, else to the nearest posed

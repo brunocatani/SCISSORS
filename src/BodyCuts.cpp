@@ -135,7 +135,7 @@ namespace scissors::body_cuts {
             const RE::NiPoint3 axis{into.x/length,into.y/length,into.z/length};
             const decals::SkinSession posedOnce;
             std::array<decals::BindPoint,8> found{};
-            const std::size_t count=decals::bindPoints(root,centre,radius,found.data(),found.size());
+            const std::size_t count=decals::bindPoints(root,centre,radius,decals::Surfaces::Skin,found.data(),found.size());
             for(std::size_t f=0;f<count;++f) {
                 auto* shape=found[f].shape;
                 const Kind kind=kindOf(shape);

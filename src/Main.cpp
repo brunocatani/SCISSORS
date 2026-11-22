@@ -312,7 +312,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(documents.empty()||!scissors::Configuration::instance().initialize(documents/"Mods_Config/SCISSORS"))return false;
         // One trampoline for every call-site hook: a second allocation would
         // release the first while its hooks still jump through it.
-        F4SE::AllocTrampoline(512);
+        F4SE::AllocTrampoline(1024);
         if(!scissors::native_melee::install())return false;
         // Optional: a failed preflight leaves throws with the engine.
         (void)scissors::thrown_hits::install();

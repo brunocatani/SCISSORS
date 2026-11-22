@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 #include <string>
 #include <spdlog/spdlog.h>
@@ -71,7 +72,7 @@ namespace scissors::surface_paint {
         // decals::indexSource.
         constexpr std::size_t kVertexHolder=0x08,kHolderOffset=0x48;
         // Vertex desc: nibble 0 stream size / 4, nibble 7 skin data offset / 4; flags from bit 44.
-        constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44,kHasNormal=1ull<<47;
+        constexpr std::uint64_t kSkinned=1ull<<50,kFullPrecision=1ull<<54,kHasPosition=1ull<<44,kHasUv=1ull<<45,kHasNormal=1ull<<47;
         // Vanilla blood on a face is a static copy of the face standing
         // FaceWoundLift off the skin (Decals.cpp), drawn in the G-buffer pass.
         // A face's redraw stands that far off too, plus the copy's half
@@ -79,6 +80,14 @@ namespace scissors::surface_paint {
         // steps 0.0625), so its marks and holes stay in front of the copy at
         // every distance.
         constexpr float kFaceCopyMargin=0.05f;
+        // Hair and beard overlays (shaved scalps, hairlines, stubble: alpha
+        // blended head parts, which paint never takes) lie 0.02-0.2 units off
+        // the skin, their edges up to about 1 (vanilla FaceGen heads). The
+        // shaved scalp's material writes depth, so over the head's rear part,
+        // a static shape the face lift above does not reach, it hid every
+        // wound on the crown. Each redraw comes this far toward the eye along
+        // its view ray, so its marks and holes pass any overlay that close.
+        constexpr float kOverlayClearance=1.0f;
         constexpr std::uint32_t kMaxBones=60;
         // A dynamic shape (FaceGen heads, mouths: BSDynamicTriShape, type byte
         // +0x198 = 4) keeps no position in its static records. The engine binds
@@ -107,9 +116,10 @@ namespace scissors::surface_paint {
         constexpr char kVertexShader[]=R"(
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
-cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; };
-struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; uint instance : SV_InstanceID; };
-struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
+// uv: the material's texture offset (xy) and scale (zw), as its lighting shader applies them.
+cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
+struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
+struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
     Out o;
     uint eye = v.instance & 1;
@@ -123,8 +133,18 @@ Out main(In v) {
         r2 += weight[i] * (bones[row[i] + 2] - float4(0, 0, 0, origin.z));
     }
     // shape.x: how far a face's redraw stands off its skin along the stored normal.
-    float4 p = float4(v.position.xyz + (v.normal.xyz * 2.0 - 1.0) * shape.x, 1.0);
+    float3 normal = v.normal.xyz * 2.0 - 1.0;
+    float4 p = float4(v.position.xyz + normal * shape.x, 1.0);
     float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
+    // shape.y: how far the redraw comes toward the eye along its own view ray
+    // (kOverlayClearance), so it passes the depth of the thin overlays that
+    // lie on the skin; the pixel it lands on does not move. Skin turned away
+    // from the eye stays put, or the far side of an ear or a lip would show
+    // through the near one.
+    float3 ray = world.xyz * rsqrt(max(dot(world.xyz, world.xyz), 1e-6));
+    float3 outward = float3(dot(normal, r0.xyz), dot(normal, r1.xyz), dot(normal, r2.xyz));
+    float facing = dot(outward * rsqrt(max(dot(outward, outward), 1e-6)), ray);
+    world.xyz -= ray * (shape.y * (1.0 - smoothstep(0.2, 0.5, facing)));
     uint m = 12 + 4 * eye;
     float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
     float side = eye == 0 ? -1.0 : 1.0, shift = eye == 0 ? 0.5 : -0.5;
@@ -136,6 +156,7 @@ Out main(In v) {
     // world is relative to this eye, so it is the eye-to-vertex ray; the inverse of the rows' 3x3 by cofactors.
     float3 c0 = cross(r1.xyz, r2.xyz), c1 = cross(r2.xyz, r0.xyz), c2 = cross(r0.xyz, r1.xyz);
     o.view = (c0 * world.x + c1 * world.y + c2 * world.z) / dot(r0.xyz, c0);
+    o.texcoord = v.texcoord * uv.zw + uv.xy;
     return o;
 }
 )";
@@ -178,46 +199,63 @@ float noise(float3 x) {
                 lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x), lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z);
 }
 float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
-)";
-        constexpr char kPixelShader[]=R"(
 // A bruise's tint by its age in seconds: a red flush that darkens to purple
 // within a minute and settles blue-purple by three (linear colours).
 float3 bruiseTint(float age) {
     float3 c = lerp(float3(0.80, 0.45, 0.42), float3(0.55, 0.30, 0.42), smoothstep(10.0, 60.0, age));
     return lerp(c, float3(0.42, 0.30, 0.48), smoothstep(60.0, 180.0, age));
 }
-Out main(In i) {
-    float cover = 0.0, wet = 0.0, bruise = 0.0, bruiseAge = 0.0;
-    uint cell;
-    if (!cellAt(i.bind, cell)) discard;
+// The marks covering a point: blood cover and how much of it is wet, and the
+// strongest bruise with its age.
+struct Marks { float cover, wet, bruise, bruiseAge; };
+Marks marksAt(float3 p, uint cell) {
+    Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
-    if (listed == 0) discard;
-    float rim = (noise(i.bind * 0.7) - 0.5) * 0.6;
+    float rim = (noise(p * 0.7) - 0.5) * 0.6;
     for (uint m = 0; m < listed; ++m) {
         uint n = gridList[first + m];
         float4 head = markRows[n * 3], tail = markRows[n * 3 + 1], made = markRows[n * 3 + 2];
         float3 a = head.xyz, ab = tail.xyz - a;
-        float t = saturate(dot(i.bind - a, ab) / max(dot(ab, ab), 1e-6));
-        float d = distance(i.bind, a + ab * t) / head.w;
+        float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
+        float d = distance(p, a + ab * t) / head.w;
         if (made.y > 0.5) {
             // A bruise: soft and mottled, it spreads and deepens over two minutes.
             float age = clock.x - made.x;
             float grow = 0.35 + 0.65 * saturate(age / 120.0);
-            float b = tail.w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(i.bind * 1.3));
-            if (b > bruise) { bruise = b; bruiseAge = age; }
+            float b = tail.w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(p * 1.3));
+            if (b > k.bruise) { k.bruise = b; k.bruiseAge = age; }
             continue;
         }
         float c = tail.w * saturate((1.0 - d + rim) * 3.0);
-        cover = max(cover, c);
-        wet = max(wet, c * wetness(made.x));
+        k.cover = max(k.cover, c);
+        k.wet = max(k.wet, c * wetness(made.x));
     }
-    if (cover <= 0.01 && bruise <= 0.01) discard;
+    return k;
+}
+// The tint blood and bruises multiply a surface's colour by: what is already
+// there (skin, the wound decal's hole and runs drawn in the G-buffer pass)
+// stays visible.
+float3 tintOf(Marks k) {
+    float fresh = saturate(k.wet / max(k.cover, 1e-4));
+    float3 blood = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
+    return lerp(float3(1.0, 1.0, 1.0), blood, saturate(k.cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
+}
+// A hole's elliptical cone, narrowing to 55% at its depth: below 1 inside.
+float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
+    float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
+    return sqrt(x * x + y * y) / (1.0 - 0.45 * saturate(dot(q, axis) / depth));
+}
+)";
+        constexpr char kPixelShader[]=R"(
+Out main(In i) {
+    uint cell;
+    if (!cellAt(i.bind, cell)) discard;
+    if (gridList[2 * cell + 1] == 0) discard;
+    Marks k = marksAt(i.bind, cell);
+    if (k.cover <= 0.01 && k.bruise <= 0.01) discard;
+    float wet = k.wet;
     Out o;
-    // A tint the albedo is multiplied by: what is already there (skin, the
-    // wound decal's hole and runs drawn in the G-buffer pass) stays visible.
-    float fresh = saturate(wet / max(cover, 1e-4));
-    float3 tint = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
-    o.albedo = float4(lerp(float3(1.0, 1.0, 1.0), tint, saturate(cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(bruiseAge), saturate(bruise)), 1.0);
+    o.albedo = float4(tintOf(k), 1.0);
     // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
     // strength. A broad, strong one (0.55, 0.25) read as a milky white haze.
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
@@ -247,10 +285,6 @@ Texture2D collarTexture : register(t1);
 SamplerState fleshSampler : register(s0);
 static const float kFleshTile = 3.0;
 float3 linearOf(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
-float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
-    float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
-    return sqrt(x * x + y * y) / (1.0 - 0.45 * saturate(dot(q, axis) / depth));
-}
 float3 wallAt(float h, float depth, float3 p, float2 uv) {
     float grain = noise(p * 4.0);
     // Linear colours: the albedo target stores sRGB and converts on write.
@@ -333,6 +367,44 @@ Out main(In i) {
     return o;
 }
 )";
+        // Hair overlays (decals::hairOverlay) are drawn blended over the lit
+        // scene after this pass, so their blood is drawn right after each one
+        // (drawHair): the lit colour is multiplied by the same tint the skin's
+        // albedo takes, which is what lighting does to a tinted albedo, and
+        // by a dark red where a wound opens under the hair. Both are weighted
+        // by the overlay's own coverage, its diffuse alpha (t0 and s0 as its
+        // lighting shader left them), so the skin seen between the strands,
+        // already painted in the G-buffer, is not tinted twice.
+        constexpr char kHairShader[]=R"(
+Texture2D hairTexture : register(t0);
+SamplerState hairSampler : register(s0);
+struct HairIn { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float2 texcoord : TEXCOORD2; };
+float4 main(HairIn i) : SV_Target0 {
+    uint cell;
+    if (!cellAt(i.bind, cell)) discard;
+    float coverage = hairTexture.Sample(hairSampler, i.texcoord).a;
+    if (coverage <= 0.01) discard;
+    Marks k = marksAt(i.bind, cell);
+    // A wound's opening and its dark collar, as the hole pass shapes them.
+    float dark = 0.0;
+    uint first = gridList[2 * (cells.w + cell)], listed = gridList[2 * (cells.w + cell) + 1];
+    for (uint m = 0; m < listed; ++m) {
+        uint h = gridList[first + m];
+        float3 centre = hole[h * 4].xyz, axis = hole[h * 4 + 1].xyz, major = hole[h * 4 + 2].xyz;
+        float rMajor = hole[h * 4].w, depth = hole[h * 4 + 1].w, rMinor = hole[h * 4 + 2].w;
+        float3 q0 = i.bind - centre;
+        if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
+        float open = across(q0, axis, major, cross(axis, major), rMajor, rMinor, depth) + (noise(i.bind * 2.5 + h * 7.31) - 0.5) * hole[h * 4 + 3].y;
+        float collar = hole[h * 4 + 3].z;
+        if (open > 1.0 + collar) continue;
+        float t = saturate((open - 1.0) / collar + (noise(i.bind * 6.0 + h * 3.1) - 0.5) * 0.3);
+        dark = max(dark, open < 1.0 ? 1.0 : (1.0 - smoothstep(0.35, 1.0, t)) * 0.95);
+    }
+    if (k.cover <= 0.01 && k.bruise <= 0.01 && dark <= 0.01) discard;
+    float3 f = tintOf(k) * lerp(float3(1.0, 1.0, 1.0), float3(0.06, 0.012, 0.01), dark);
+    return float4(lerp(float3(1.0, 1.0, 1.0), f, coverage), 1.0);
+}
+)";
         // The inside of a cut shape (body_cuts): its triangles drawn again, the
         // faces turned away from the eye only (the game's meshes wind
         // counter-clockwise, so under this pass's clockwise front those are
@@ -407,6 +479,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::size_t count{},next{};std::uint64_t touched{};
             std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
             std::uint64_t version{};   // names this paint's state: a new one on every change
+            bool hair{};               // a hair overlay: drawn after the engine draws it (drawHair)
         };
         std::uint64_t versionClock{};
         void changed(Painted& p){p.version=++versionClock;}
@@ -457,13 +530,18 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
             std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
             char name[48]{};   // trace: the shape's name, copied on the game thread
+            bool hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f}; // a hair overlay and its material's texture offset and scale
         };
         // Trace (scalp wounds), render thread: each holed slot's draws this
         // report, and why the others were skipped.
         struct SlotTrace {char name[48]{};std::uint32_t drawn{},missing{},frame{},format{},dynamicStamp{},buffers{};};
         std::array<SlotTrace,kMaxShapes> slotTraces{};
         struct SlotData {std::uint64_t version{};std::vector<Capsule> marks;std::vector<Hole> holes;};
-        struct Snapshot {std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};};
+        // hair: the indices into shapes of the hair overlays, which the G-buffer pass skips.
+        struct Snapshot {
+            std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};
+            std::array<std::uint32_t,kMaxShapes> hair{};std::uint32_t hairCount{};
+        };
         std::array<Snapshot,2> snapshots{};
         std::atomic<std::uint32_t> published{0};
 
@@ -473,11 +551,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
-        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};
+        ID3DBlob* vertexCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};
         struct Resources {
             bool tried{},ready{};
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
+            ID3D11PixelShader* hairPs{};ID3D11BlendState* hairBlend{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
             // grid: the cell grid of the slot's paint (kPaintCommon), its header for the constant buffer.
             struct SlotBuffers {
@@ -489,9 +568,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             ID3D11SamplerState* fleshSampler{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
-            std::array<Layout,8> layouts{};
+            std::array<Layout,16> layouts{};
         } gpu;
         std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{},interiorsDrawn{};
+        // Hair overlays painted after their own draw, and draws of one passed over (not the lit scene).
+        std::uint64_t hairDrawn{},hairPassed{},hairFaults{};
         // The pass's GPU time, world and bodies apart (timestamp queries read
         // back a few frames later without waiting; a slot still in flight is
         // skipped that frame).
@@ -570,13 +651,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
         bool create(ID3D11Device* device) {
             gpu.tried=true;
-            if(!vertexCode||!pixelCode||!holeCode||!interiorCode)return false;
+            if(!vertexCode||!pixelCode||!holeCode||!interiorCode||!hairCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
                 FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs))||
-                FAILED(device->CreatePixelShader(interiorCode->GetBufferPointer(),interiorCode->GetBufferSize(),nullptr,&gpu.interiorPs)))return false;
+                FAILED(device->CreatePixelShader(interiorCode->GetBufferPointer(),interiorCode->GetBufferSize(),nullptr,&gpu.interiorPs))||
+                FAILED(device->CreatePixelShader(hairCode->GetBufferPointer(),hairCode->GetBufferSize(),nullptr,&gpu.hairPs)))return false;
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-            buffer.ByteWidth=181*16;
+            buffer.ByteWidth=182*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
             buffer.ByteWidth=4*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
@@ -627,6 +709,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             D3D11_BLEND_DESC inside{};inside.IndependentBlendEnable=TRUE;
             for(auto& t:inside.RenderTarget)t.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
             if(FAILED(device->CreateBlendState(&inside,&gpu.interiorBlend)))return false;
+            // Hair: the lit colour times the tint; whatever else the overlay's pass binds is left alone.
+            D3D11_BLEND_DESC hair{};hair.IndependentBlendEnable=TRUE;
+            hair.RenderTarget[0].BlendEnable=TRUE;hair.RenderTarget[0].SrcBlend=D3D11_BLEND_ZERO;hair.RenderTarget[0].DestBlend=D3D11_BLEND_SRC_COLOR;
+            hair.RenderTarget[0].BlendOp=D3D11_BLEND_OP_ADD;hair.RenderTarget[0].SrcBlendAlpha=D3D11_BLEND_ZERO;hair.RenderTarget[0].DestBlendAlpha=D3D11_BLEND_ONE;
+            hair.RenderTarget[0].BlendOpAlpha=D3D11_BLEND_OP_ADD;
+            hair.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+            if(FAILED(device->CreateBlendState(&hair,&gpu.hairBlend)))return false;
             D3D11_DEPTH_STENCIL_DESC insideDepth{};insideDepth.DepthEnable=TRUE;insideDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;insideDepth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&insideDepth,&gpu.interiorDepth)))return false;
             // Pulled toward the camera as the marks are, so it wins over the inner face the engine drew there.
@@ -649,16 +738,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc,bool dynamic) {
             // A shape without stored normals reads its first bytes as one; its lift is 0.
             const UINT normal=(desc&kHasNormal)?static_cast<UINT>((desc>>16)&0xF)*4:0u;
-            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(dynamic?1ull<<8:(desc&kFullPrecision))|(static_cast<std::uint64_t>(normal)<<12);
+            // Texture coordinates (half2 at nibble 2 * 4); only the hair pass reads them.
+            const UINT texcoord=(desc&kHasUv)?static_cast<UINT>((desc>>8)&0xF)*4:0u;
+            const std::uint64_t key=(desc&0xF)|(((desc>>28)&0xF)<<4)|(dynamic?1ull<<8:(desc&kFullPrecision))|(static_cast<std::uint64_t>(normal)<<12)|
+                (static_cast<std::uint64_t>(texcoord)<<20);
             for(const auto& l:gpu.layouts)if(l.layout&&l.key==key)return l.layout;
             const UINT skin=static_cast<UINT>((desc>>28)&0xF)*4;
-            const D3D11_INPUT_ELEMENT_DESC elements[4]{
+            const D3D11_INPUT_ELEMENT_DESC elements[5]{
                 {"POSITION",0,!dynamic&&(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,dynamic?1u:0u,0,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"NORMAL",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,normal,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"BLENDWEIGHT",0,DXGI_FORMAT_R16G16B16A16_FLOAT,0,skin,D3D11_INPUT_PER_VERTEX_DATA,0},
-                {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,skin+8,D3D11_INPUT_PER_VERTEX_DATA,0}};
+                {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,skin+8,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"TEXCOORD",0,DXGI_FORMAT_R16G16_FLOAT,0,texcoord,D3D11_INPUT_PER_VERTEX_DATA,0}};
             for(auto& l:gpu.layouts)if(!l.layout) {
-                if(FAILED(device->CreateInputLayout(elements,4,vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),&l.layout)))return nullptr;
+                if(FAILED(device->CreateInputLayout(elements,5,vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),&l.layout)))return nullptr;
                 l.key=key;return l.layout;
             }
             return nullptr;
@@ -771,24 +864,29 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
             std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
         }
-        // One painted shape, skinned this frame: its palette, buffers and stains.
-        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now) {
+        // Bone rows (180), the redraw's lift and pull, and the material's texture transform.
+        using BoneRows=std::array<float,182*4>;
+        // Binds one painted shape, skinned this frame, for its draws: its
+        // palette, marks, holes and grid, stains and vertex streams. False when
+        // it cannot be drawn this frame. hair: no lift or pull (the overlay is
+        // the surface in front).
+        bool bindShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,float now,bool hair,BoneRows& rows) {
             void* skin=at<void*>(d.shape,kSkin);
             void* data=at<void*>(d.shape,kGeometryRendererData);
             auto& trace=slotTraces[d.slot];std::memcpy(trace.name,d.name,sizeof(trace.name));
-            if(!skin||!data){++shapesStale;++trace.missing;return;}
+            if(!skin||!data){++shapesStale;++trace.missing;return false;}
             const auto bones=at<std::uint32_t>(skin,kSkinBones);
             const void* palette=at<void*>(skin,kSkinPalette);
-            if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.frame;return;}
+            if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.frame;return false;}
             const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
             const bool dynamic=!(desc&kHasPosition)&&at<std::uint8_t>(d.shape,kShapeType)==kDynamicType;
-            if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;++trace.format;return;}
+            if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;++trace.format;return false;}
             ID3D11Buffer* positions{};UINT positionStride{},positionOffset{};
             if(dynamic) {
                 // Its positions are this frame's once the engine has drawn it this frame.
                 positions=at<ID3D11Buffer*>(d.shape,kDynamicBuffer);
                 positionStride=static_cast<UINT>(desc>>2)&0x3C;positionOffset=at<std::uint32_t>(d.shape,kDynamicOffset);
-                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.dynamicStamp;return;}
+                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.dynamicStamp;return false;}
             }
             // The triangles the engine draws: a dismembered shape's index
             // source leaves the hidden parts out, so no mark is drawn where a
@@ -796,24 +894,27 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=d.indexHolder;
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
             auto* layout=layoutFor(device,desc,dynamic);
-            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;++trace.buffers;return;}
-            std::array<float,181*4> rows{};
+            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;++trace.buffers;return false;}
+            rows.fill(0.0f);
             std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
-            rows[180*4]=dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
-            if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
+            rows[180*4]=!hair&&dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
+            // Without stored normals the vertex shader cannot tell which way the skin faces.
+            rows[180*4+1]=!hair&&(desc&kHasNormal)?kOverlayClearance:0.0f;
+            std::memcpy(&rows[181*4],d.uv,sizeof(d.uv));
+            if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return false;
             // The slot's marks and holes, uploaded when they changed.
             auto& slotGpu=gpu.slots[d.slot];
             if(slotGpu.version!=d.version) {
                 const auto& paint=slotData[d.slot];
                 D3D11_MAPPED_SUBRESOURCE mapped{};
-                if(FAILED(c->Map(slotGpu.marks,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+                if(FAILED(c->Map(slotGpu.marks,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
                 auto* m=static_cast<float*>(mapped.pData);
                 for(const auto& k:paint.marks) {
                     const float row[12]{k.ax,k.ay,k.az,k.radius,k.bx,k.by,k.bz,k.strength,k.made,k.kind,0.0f,0.0f};
                     std::memcpy(m,row,sizeof(row));m+=12;
                 }
                 c->Unmap(slotGpu.marks,0);
-                if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+                if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
                 auto* h=static_cast<float*>(mapped.pData);
                 for(const auto& k:paint.holes) {
                     const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.collar,0.0f};
@@ -821,14 +922,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 }
                 c->Unmap(slotGpu.holes,0);
                 buildGrid(paint,slotGpu);
-                if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return;
+                if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return false;
                 slotGpu.version=d.version;
             }
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);
             cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
             std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
-            if(!upload(c,gpu.stains,&cb,sizeof(cb)))return;
+            if(!upload(c,gpu.stains,&cb,sizeof(cb)))return false;
             ID3D11ShaderResourceView* paintViews[3]{slotGpu.markView,slotGpu.holeView,slotGpu.gridView};
             c->PSSetShaderResources(5,3,paintViews);
             const UINT stride=static_cast<UINT>(desc&0xF)*4,offset=at<std::uint32_t>(vertexHolder,kHolderOffset);
@@ -836,11 +937,19 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ID3D11Buffer* streams[2]{vb,positions};const UINT strides[2]{stride,positionStride},offsets[2]{offset,positionOffset};
             c->IASetVertexBuffers(0,dynamic?2u:1u,streams,strides,offsets);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,at<std::uint32_t>(indexHolder,kHolderOffset));
-            // A cut shape's inside first, unlifted: a face's lift toward the
-            // camera would carry its skin past the scene depth.
+            return true;
+        }
+        // One painted shape in the G-buffer pass: a cut's inside, then marks, then holes.
+        void drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now) {
+            BoneRows rows{};
+            if(!bindShape(c,device,d,slotData,now,false,rows))return;
+            auto& trace=slotTraces[d.slot];
+            // A cut shape's inside first, unlifted and unpulled: it writes
+            // depth, and a lift or pull toward the camera would carry its skin
+            // past the scene depth.
             if(d.cut&&pass.normal&&pass.emissive&&pass.motion&&pass.depth) {
-                const float lift=rows[180*4];
-                rows[180*4]=0.0f;
+                const float lift=rows[180*4],pull=rows[180*4+1];
+                rows[180*4]=0.0f;rows[180*4+1]=0.0f;
                 if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
                     ID3D11RenderTargetView* six[6]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2],pass.emissive,pass.motion};
                     c->OMSetRenderTargets(6,six,pass.depth);
@@ -854,7 +963,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                     c->PSSetShader(gpu.ps,nullptr,0);
                 }
-                rows[180*4]=lift;
+                rows[180*4]=lift;rows[180*4+1]=pull;
                 if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return;
             }
             // Marks multiply the skin first, then holes are cut through them.
@@ -975,7 +1084,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 refreshFlesh();
-                for(std::uint32_t i=0;i<frame.count;++i)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock);
+                for(std::uint32_t i=0;i<frame.count;++i)if(!frame.shapes[i].hair)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock);
                 if(timing){c->End(timer.at[2]);c->End(timer.disjoint);timer.issued=true;}
                 nextTimer=(nextTimer+1)%timers.size();
             }else ++unresolved;
@@ -987,9 +1096,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             lastReport=now;
             if(!painting&&!unresolved&&!faults)return;
             const double samples=gpuSamples?static_cast<double>(gpuSamples):1.0;
-            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
-                calls,painting,shapesDrawn,interiorsDrawn,shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
-            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
+            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} hairPassed={} hairFaults={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
+                calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,hairPassed,hairFaults,shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
+            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=hairPassed=hairFaults=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
             // dynamicStamp = a FaceGen shape's positions not refreshed this frame.
             for(auto& t:slotTraces) {
@@ -1003,10 +1112,91 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             __try {paint();return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
         }
+        // The thread that runs the paint pass, the one D3D11 context's thread.
+        std::atomic<std::uint32_t> paintThread{};
         void gbufferEndHook(void* job) {
+            paintThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
             gbufferEnd(job);
             if(!guardedPaint())++faults;
             report();
+        }
+
+        // ---- Hair overlays ----
+        // Every render pass's geometry is drawn by 1428909C0(pass, ...): the
+        // geometry at pass +0x18, between its shader's SetupGeometry (+0x48)
+        // and RestoreGeometry (+0x50) calls (142891AF0), so the overlay's
+        // textures and targets are still bound when it returns. Its call
+        // sites, each called through what was there.
+        constexpr std::uintptr_t kPassDraw=0x28909C0;
+        constexpr std::array<std::uintptr_t,7> kPassDrawSites{0x2891B77,0x2891BF8,0x2891C86,0x2845854,0x284588A,0x28458D2,0x284B31B};
+        constexpr std::size_t kPassGeometry=0x18;
+        using PassDraw=void(*)(void*,void*);
+        std::array<PassDraw,kPassDrawSites.size()> passDraws{};
+        // Whether the published frame holds a hair overlay, so other draws pass at once.
+        std::atomic<bool> hairWaiting{};bool hairHooked{};
+        // One hair overlay's blood, right after the engine drew it into the lit
+        // scene. Its other draws (shadow and depth passes without a colour
+        // target, a menu's targets of another size, the G-buffer, where the
+        // paint pass already covers it) are passed over.
+        void drawHair(const DrawShape& d,const Snapshot& frame) {
+            auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
+            if(!c||!gpu.ready)return;
+            const bool stereoView=stereo();
+            ID3D11RenderTargetView* target{};ID3D11DepthStencilView* depth{};
+            c->OMGetRenderTargets(1,&target,&depth);
+            auto* albedo=colourView(stereoView?kAlbedoStereo:kAlbedoMono);
+            bool scene=target&&depth&&albedo&&target!=albedo;
+            if(scene) {
+                ID3D11Resource* drawn{};ID3D11Resource* gbuffer{};target->GetResource(&drawn);albedo->GetResource(&gbuffer);
+                D3D11_TEXTURE2D_DESC a{},b{};
+                if(drawn)static_cast<ID3D11Texture2D*>(drawn)->GetDesc(&a);
+                if(gbuffer)static_cast<ID3D11Texture2D*>(gbuffer)->GetDesc(&b);
+                scene=drawn&&gbuffer&&a.Width==b.Width&&a.Height==b.Height;
+                release(drawn);release(gbuffer);
+            }
+            release(target);release(depth);
+            ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
+            if(scene){c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);scene=camera[0]&&stereoFlag[0];}
+            release(camera[0]);release(stereoFlag[0]);
+            if(!scene){++hairPassed;return;}
+            ID3D11Device* device{};c->GetDevice(&device);
+            if(!device)return;
+            {
+                SavedState saved(c);
+                c->OMSetBlendState(gpu.hairBlend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
+                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.hairPs,nullptr,0);
+                c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
+                ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
+                c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
+                BoneRows rows{};
+                if(bindShape(c,device,d,frame.slots,frame.clock,true,rows)) {
+                    const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
+                    c->DrawIndexedInstanced(d.indexCount,renderer[1]&&renderer[2]?2u:1u,0,0,0);
+                    ++hairDrawn;
+                }
+            }
+            device->Release();
+        }
+        void afterPassDraw(void* renderPass) {
+            if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed))return;
+            const auto& frame=snapshots[published.load(std::memory_order_acquire)];
+            void* geometry=*reinterpret_cast<void* const*>(static_cast<std::byte*>(renderPass)+kPassGeometry);
+            for(std::uint32_t i=0;i<frame.hairCount;++i) {
+                const auto& d=frame.shapes[frame.hair[i]];
+                if(d.shape==geometry){drawHair(d,frame);return;}
+            }
+        }
+        bool guardedAfterPassDraw(void* renderPass) {
+            __try {afterPassDraw(renderPass);return true;}
+            __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+        }
+        template<std::size_t N> void passDraw(void* renderPass,void* argument) {
+            passDraws[N](renderPass,argument);
+            if(hairWaiting.load(std::memory_order_relaxed)&&renderPass&&!guardedAfterPassDraw(renderPass))++hairFaults;
+        }
+        template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> passDrawHooks(std::index_sequence<N...>) {
+            return {reinterpret_cast<std::uintptr_t>(&passDraw<N>)...};
         }
         bool compile(const char* source,std::size_t length,const char* name,const char* target,ID3DBlob*& code) {
             ID3DBlob* errors{};
@@ -1042,7 +1232,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
                 !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
                 !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)||
-                !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode))return false;
+                !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode)||
+                !compile(kHairShader,sizeof(kHairShader)-1,"SCISSORS hair PS","ps_5_0",hairCode))return false;
             dynamicShapes=bytesAt(kDynamicBind+0x1A,kStampBytes.data(),kStampBytes.size())&&bytesAt(kDynamicBind+0x84,kBufferBytes.data(),kBufferBytes.size())&&
                 bytesAt(kDynamicBind+0xC8,kOffsetBytes.data(),kOffsetBytes.size())&&bytesAt(kDynamicBind+0xEB,kBindBufferBytes.data(),kBindBufferBytes.size());
             if(!dynamicShapes)spdlog::error("Surface paint: the dynamic shape stream did not verify; heads are not painted");
@@ -1051,6 +1242,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto hook=reinterpret_cast<std::uintptr_t>(&gbufferEndHook);
             REL::safe_write(base+kGBufferEndSlot,&hook,sizeof(hook));
             spdlog::info("Surface paint: G-buffer end hook installed");
+            // Hair overlays: every pass-draw call site, or none (an overlay
+            // drawn through a site left out would hide its blood again).
+            std::array<std::uintptr_t,kPassDrawSites.size()> callees{};
+            bool sites=true;
+            for(std::size_t i=0;i<kPassDrawSites.size();++i)sites=(callees[i]=hook_sites::callee(base+kPassDrawSites[i],base+kPassDraw,"Surface paint"))!=0&&sites;
+            if(sites) {
+                const auto hooks=passDrawHooks(std::make_index_sequence<kPassDrawSites.size()>{});
+                for(std::size_t i=0;i<kPassDrawSites.size();++i)passDraws[i]=reinterpret_cast<PassDraw>(callees[i]);
+                auto& trampoline=F4SE::GetTrampoline();
+                for(std::size_t i=0;i<kPassDrawSites.size();++i)trampoline.write_call<5>(base+kPassDrawSites[i],hooks[i]);
+                FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+                hairHooked=true;
+                spdlog::info("Surface paint: pass draw hooks installed; hair overlays take blood");
+            }else spdlog::error("Surface paint: a pass draw call site did not verify; hair overlays hide the blood under them");
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
@@ -1084,6 +1289,19 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     namespace {
         // The shape's paint, made on its first mark; the shape painted
         // longest ago gives way when every slot is taken.
+        // A hair overlay's material texture offset and scale (BSShaderMaterial
+        // +0x0C and +0x14: its constructor 14282E0C0 sets the scale to 1, its
+        // CopyMembers 14282E2B0 copies both pairs), through its lighting
+        // shader property (+0x178) and that property's material (+0x58).
+        // False when they cannot be read or are not plausible.
+        bool textureTransform(RE::NiAVObject* shape,float (&uv)[4]) {
+            void* shader=at<void*>(shape,0x178);
+            void* material=shader?at<void*>(shader,0x58):nullptr;
+            if(!material)return false;
+            std::memcpy(uv,static_cast<std::byte*>(material)+0x0C,sizeof(float)*4);
+            for(const float v:uv)if(!std::isfinite(v)||std::fabs(v)>64.0f)return false;
+            return std::fabs(uv[2])>1e-4f&&std::fabs(uv[3])>1e-4f;
+        }
         Painted* slotFor(RE::Actor& actor,RE::NiAVObject* shape) {
             Painted* slot=nullptr;
             for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
@@ -1095,7 +1313,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 *slot=Painted{};
             }
             if(!slot->shape) {
-                slot->shape.reset(shape);slot->actor=actor.GetFormID();
+                slot->shape.reset(shape);slot->actor=actor.GetFormID();slot->hair=decals::hairOverlay(shape);
                 slot->name=shape->name.c_str()?shape->name.c_str():"";slot->triangles=trianglesOf(shape);
                 // The paint this shape had before it left the scene.
                 for(std::size_t i=0;i<archive.size();++i)
@@ -1154,10 +1372,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             auto* root=actor.Get3D();
             if(!root)return;
             const decals::SkinSession posedOnce;
-            std::array<decals::BindPoint,8> found{};
-            const std::size_t count=decals::bindPoints(root,point,kHoleReach,found.data(),found.size());
+            std::array<decals::BindPoint,16> found{};
+            // Hair lying on the skin takes the hole too; the skin decides where it opens.
+            const std::size_t count=decals::bindPoints(root,point,kHoleReach,decals::Surfaces::SkinAndHair,found.data(),found.size());
             const decals::BindPoint* nearest=nullptr;
-            for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
+            for(std::size_t i=0;i<count;++i)
+                if(!decals::hairOverlay(found[i].shape)&&(!nearest||found[i].distance<nearest->distance))nearest=&found[i];
             traceWound(*root,point,nearest?nearest->distance:-1.0f);
             if(!nearest)return;
             for(std::size_t i=0;i<count;++i) {
@@ -1198,11 +1418,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         void spread(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength,float kind) {
             auto* root=actor.Get3D();
             if(!root)return;
-            std::array<decals::BindPoint,8> found{};
+            std::array<decals::BindPoint,16> found{};
             std::size_t count{};
             {
                 const decals::SkinSession posedOnce;
-                count=decals::bindPoints(root,point,radius,found.data(),found.size());
+                count=decals::bindPoints(root,point,radius,decals::Surfaces::SkinAndHair,found.data(),found.size());
             }
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
@@ -1224,6 +1444,36 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);m.made=paintClockNow();
     }
 
+    Mark hairTrail(RE::Actor& actor,const Mark& open,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        // Overlays lie up to about 1 unit off the skin (kOverlayClearance).
+        constexpr float kHairReach=1.5f;
+        try {
+            auto* root=actor.Get3D();
+            if(!gbufferEnd||!hairHooked||!root||!(radius>0.0f))return {};
+            const decals::SkinSession posedOnce;
+            const auto nearestHair=[&](const RE::NiPoint3& point,RE::NiAVObject* only,decals::BindPoint& out) {
+                std::array<decals::BindPoint,16> found{};
+                const std::size_t count=decals::bindPoints(root,point,kHairReach,decals::Surfaces::SkinAndHair,found.data(),found.size());
+                const decals::BindPoint* best=nullptr;
+                for(std::size_t i=0;i<count;++i) {
+                    if(only?found[i].shape!=only:!decals::hairOverlay(found[i].shape))continue;
+                    if(!best||found[i].distance<best->distance)best=&found[i];
+                }
+                if(best)out=*best;
+                return best!=nullptr;
+            };
+            decals::BindPoint head{};
+            if(!nearestHair(to,nullptr,head))return {};
+            if(open.generation&&open.slot<kMaxShapes&&open.index<kMaxMarks) {
+                const auto& p=painted[open.slot];
+                if(p.shape.get()==head.shape&&p.generation[open.index]==open.generation){extend(open,head.bind,strength);return open;}
+            }
+            decals::BindPoint tail=head;
+            (void)nearestHair(from,head.shape,tail);
+            return markOf(actor,head.shape,tail.bind,head.bind,radius,strength,0.0f);
+        }catch(...){return {};}
+    }
+
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
         try{spread(actor,point,radius,strength,0.0f);}catch(...){spdlog::error("Surface paint: soaking a wound failed");}
@@ -1240,12 +1490,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             for(auto& p:painted)if(p.shape&&!p.shape->parent){archiveOf(p);p=Painted{};changed(p);}
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
-            next.count=0;next.clock=paintClockNow();
+            next.count=0;next.hairCount=0;next.clock=paintClockNow();
             for(const auto& p:painted) {
                 if(!p.shape||(!p.count&&!p.holeCount))continue;
                 const auto source=decals::indexSource(p.shape.get());
                 if(!source.holder||!source.count)continue;
+                float uv[4]{0.0f,0.0f,1.0f,1.0f};
+                if(p.hair&&(!hairHooked||!textureTransform(p.shape.get(),uv)))continue;
+                if(p.hair)next.hair[next.hairCount++]=next.count;
                 auto& d=next.shapes[next.count++];
+                d.hair=p.hair;std::memcpy(d.uv,uv,sizeof(uv));
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
@@ -1258,6 +1512,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 }
             }
             published.store(writing,std::memory_order_release);
+            hairWaiting.store(next.hairCount!=0,std::memory_order_relaxed);
         }catch(...){}
     }
 
@@ -1292,7 +1547,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
                 if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
                 if(!slot)break;
-                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;}
+                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;slot->hair=decals::hairOverlay(shape);}
                 adopt(*slot,s);
                 done.push_back(i);
             }
