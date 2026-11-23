@@ -1,7 +1,6 @@
 #include "Blood.h"
 #include "BodyCuts.h"
 #include "GoreInsides.h"
-#include "VanillaGore.h"
 #include "ActorHits.h"
 #include "BloodArtCatalogue.h"
 #include "BloodPools.h"
@@ -1509,8 +1508,7 @@ namespace scissors::blood {
         // skin round it soaked. With CraterMeshCuts the crater also takes the
         // skin and armour out of his mesh (body_cuts::cut: a .308 about 4
         // units across the exit, a .50 7) and the game's gore shows through
-        // the gap (gore_insides). The engine's dismemberment no longer takes
-        // the whole part.
+        // the gap (gore_insides).
         constexpr float kCraterEnergy=1800.0f,kBlastRange=105.0f;
         bool craterCuts{};
         constexpr double kShellSeconds=0.08;     // a shell's pellets land within this

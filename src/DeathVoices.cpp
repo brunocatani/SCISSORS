@@ -1,5 +1,4 @@
 #include "DeathVoices.h"
-#include "VanillaGore.h"
 #include "HookSites.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -178,7 +177,6 @@ namespace scissors::death_voices {
         }
         void hit(RE::Actor* target,RE::HitData* data,std::uintptr_t r8,std::uintptr_t r9) noexcept {
             const auto verdict=judge(target,data);
-            const vanilla_gore::HitScope scope{data};
             hitHandling(target,data,r8,r9);
             if(verdict.given)settle(target,verdict);
         }
