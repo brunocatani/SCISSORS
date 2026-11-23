@@ -31,7 +31,7 @@ namespace scissors::death_voices {
     void bind() noexcept;
     // The verdict of an NPC who died in the last few seconds; Undecided if SCISSORS did not see the blow.
     Voice verdict(std::uint32_t form) noexcept;
-    // An NPC lost an arm or a leg (SCISSORS' sever). Any thread.
+    // A living NPC lost an arm or a leg (dismemberments). Any thread.
     void maimed(std::uint32_t form) noexcept;
     // The bleed of a lost limb is about to take his last health (bleed_outs): a loud death.
     // The thread that applies the bleed, before the damage call.

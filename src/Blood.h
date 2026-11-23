@@ -36,8 +36,8 @@ namespace scissors::blood {
         std::uint64_t milliseconds{};
     };
     void swingPath(const SwingPath& path) noexcept;
-    // SCISSORS severed this limb (the engine's body-part type) of this actor:
-    // the stump bleeds from the bone it was cut at. Any thread.
+    // The engine dismembered this limb (the engine's body-part type) of this
+    // actor (dismemberments): the stump bleeds from the bone it was cut at. Any thread.
     void severed(std::uint32_t target,std::uint32_t limb) noexcept;
     // Cuts rather than clubs, by the keywords and animation types wounds read,
     // so other mods' blades count. Any thread after game data ready.

@@ -5,7 +5,7 @@
 
 namespace RE { class Actor; }
 
-// An NPC who loses an arm or a leg to SCISSORS' sever bleeds out: his health
+// An NPC who loses an arm or a leg (any dismemberment, Dismemberments.h) bleeds out: his health
 // drains to nothing over seconds (a leg's artery faster than an arm), through
 // the engine's own damage call with the player as attacker, so his death,
 // essential protection, kill credit and aggression stay the engine's. Each

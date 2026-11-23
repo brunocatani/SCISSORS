@@ -1,6 +1,7 @@
 #include "Services.h"
 #include "BulletForce.h"
 #include "VanillaSpray.h"
+#include "Dismemberments.h"
 #include "BodyCuts.h"
 #include "GoreInsides.h"
 #include "SavedBlood.h"
@@ -330,6 +331,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::death_voices::install();
         // Optional: a failed preflight leaves a severed limb without a bleed.
         (void)scissors::bleed_outs::install();
+        // Optional: a failed preflight leaves every dismemberment without a stump, a bleed or a loud death.
+        (void)scissors::dismemberments::install();
         // Optional developer test mode; a failed preflight leaves AI untouched.
         (void)scissors::passive_npcs::install();
         // Optional: a failed preflight leaves ActiveRagdoll without effect.
