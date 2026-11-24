@@ -4,14 +4,11 @@
 
 > A Fallout 4 VR F4SE plugin that adds NPC interactions to ROCK: your hands and held weapons collide with NPCs, every hit leaves a wound shaped by what struck it, blades stab and cut, and nearby NPCs can become physical bodies you can push and hold.
 
-[API reference](docs/api/Configuration.md) | [Developer guide](https://devartificial.pro/docs/rps-stack/scissors)
-
 ## Table of Contents
 
 - [Background](#background)
 - [Install](#install)
 - [Configuration](#configuration)
-- [Building mods with SCISSORS](#building-mods-with-scissors)
 - [Building SCISSORS from source](#building-scissors-from-source)
 - [License](#license)
 
@@ -41,7 +38,7 @@ SCISSORS has no release yet. This README describes current source.
 - Fallout 4 VR `1.2.72.0` and [F4SEVR](https://f4se.silverlock.org/). SCISSORS refuses any other game version.
 - [ROCK](https://github.com/brunocatani/ROCK) 1.0 with its requirements. Without it the NPC features stay off.
 - `SCISSORS.esp`, included with the mod, active in your load order. Without it wounds and stains stay off and the game's own blood remains.
-- Optional: [RobCo PALM](https://github.com/brunocatani/RobCo_PALM), for in-game settings pages.
+- Optional: Mods Config FO4 VR, for SCISSORS' in-game settings page.
 - Optional: [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework), only for SCISSORS' diagnostic drawing.
 
 ### Files
@@ -52,6 +49,9 @@ A mod manager installs these into `Data`:
 F4SE/Plugins/SCISSORS.dll
 SCISSORS.esp
 Textures/SCISSORS/
+Meshes/SCISSORS/
+Materials/SCISSORS/
+ModsConfigFO4/Config/SCISSORS/spec.json
 ```
 
 ### Compatibility
@@ -74,7 +74,7 @@ My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS_Developer.toml
 
 SCISSORS creates `SCISSORS.toml` from its compiled defaults when it is missing, and at every start adds options a new version brings, with their defaults. Each option has its help above it as `##` lines, which SCISSORS rewrites; your own notes on single-`#` lines above an option stay with it. An option SCISSORS no longer reads moves to a commented block at the end of the file. The developer file is optional, holds only options changed from their defaults, and is removed when none remain. Both reload while the game runs, and changes apply on the next frame. A value of the wrong type is logged with its line, and that option keeps its last value.
 
-RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS, which writes the changed option and removes a developer override set back to its default.
+With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits both files in place. Each change shows in the game as you make it, before you save; Discard or closing the menu puts the files' values back. The **Developer** page, shown by **Show Developer Pages**, edits `SCISSORS_Developer.toml` and writes only the options that differ from their defaults. Without Mods Config, SCISSORS works the same and reads only its files.
 
 `SCISSORS.toml`:
 
@@ -96,6 +96,7 @@ RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS
 | `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
 | `HideVanillaBloodSpray` | `true` | With blood, the game's own blood spray on an NPC hit is not played, so the only blood flying from a wound is SCISSORS'. |
 | `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
+| `ShowDeveloperPages` | `false` | Shows the Developer page in Mods Config FO4 VR. No gameplay effect. |
 
 `SCISSORS_Developer.toml`:
 
@@ -123,28 +124,6 @@ RobCo PALM's **SCISSORS** and **SCISSORS Dev** pages edit these through SCISSORS
 [SCISSORS_example.toml](data/config/SCISSORS_example.toml) and [SCISSORS_Developer_example.toml](data/config/SCISSORS_Developer_example.toml) document every option with its table. They are references only, never files to install.
 
 The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS.log`. When reporting a problem, include the weapon, the kind of NPC, the action that failed and the log from that game session.
-
-## Building mods with SCISSORS
-
-SCISSORS publishes one interface, **Configuration 2.0**, which reads and changes its on/off settings and its numbers. The header is [include/SCISSORS/Configuration.h](include/SCISSORS/Configuration.h). It needs only the C++ standard library, and there is nothing to link.
-
-```cpp
-#include <SCISSORS/Configuration.h>
-namespace cfg = scissors::configuration;
-
-const cfg::Api* scissors{};
-if (auto* module = GetModuleHandleW(L"SCISSORS.dll")) {
-    if (auto query = reinterpret_cast<cfg::Query>(GetProcAddress(module, cfg::kQueryExport)))
-        scissors = query(cfg::kMajor, cfg::kMinor, sizeof(cfg::Api));
-}
-```
-
-- The query returns null for anything but a matching major 2 request; major 1 is refused. If SCISSORS is not loaded or returns null, skip its settings.
-- `snapshot` runs on any thread and does no file I/O. `setValue` writes the file synchronously, so never call it from a physics or render callback.
-- `kSettings` lists every setting with its group, key, default and description. Read it rather than copying the list.
-- Change settings through this interface. Never write SCISSORS' settings files yourself.
-
-The [Configuration page](docs/api/Configuration.md) has the full reference.
 
 ## Building SCISSORS from source
 
@@ -180,7 +159,7 @@ cmake --preset custom-fast
 cmake --build build-fast --config Release --target SCISSORS
 ```
 
-The build copies `SCISSORS.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS.esp` and `Textures/SCISSORS` to its root. It copies but never deletes, so remove renamed textures by hand.
+The build copies `SCISSORS.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS.esp`, `Textures/SCISSORS`, the blood pool's mesh and material and the Mods Config page (`data/mod`) to its root. It copies but never deletes, so remove renamed textures by hand.
 
 ### Tests
 
@@ -191,7 +170,7 @@ cmake --build build-fast --config Release --target build_tests
 ctest --test-dir build-fast -C Release --output-on-failure
 ```
 
-They cover the settings files, the INI migration and the example files, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
+They cover the settings files, live preview, the INI migration and the example files, the Mods Config page against the settings catalog, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
 
 ### Release package
 
@@ -202,7 +181,7 @@ cmake --preset custom-release
 cmake --build build-release --config Release --target SCISSORS
 ```
 
-This writes a release's two files to `build-release/package`: a `.zip` that installs as it is, holding only `F4SE/Plugins/SCISSORS.dll`, `SCISSORS.esp` and `Textures/SCISSORS/`, and this readme beside it. It publishes nothing.
+This writes a release's two files to `build-release/package`: a `.zip` that installs as it is, holding only `F4SE/Plugins/SCISSORS.dll`, `SCISSORS.esp`, `Textures/SCISSORS/`, the blood pool's mesh and material and `ModsConfigFO4/Config/SCISSORS/spec.json`, and this readme beside it. It publishes nothing.
 
 ### Blood art
 
@@ -212,8 +191,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 
 | Path | Contents |
 | --- | --- |
-| [include/SCISSORS](include/SCISSORS/) | Public Configuration header |
-| [docs/api](docs/api/) | Configuration interface page |
+| [data/mod](data/mod/) | Game data for the mod package: the Mods Config FO4 VR page (`ModsConfigFO4/Config/SCISSORS/spec.json`) |
 | [data/config](data/config/) | Example settings files, references only (regenerate with `ScissorsConfigurationTests --write-examples data/config`) |
 | [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS.esp` | Plugin source, blood art and the built plugin |
 | `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
@@ -226,7 +204,8 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | `src/Blood.cpp`, `src/Decals.cpp`, `src/ActorHits.cpp` | Wounds, blood and the hit hook |
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
 | `src/DeathVoices.cpp`, [data/patches/BrutalDeath](data/patches/BrutalDeath/), [tools/build_brutal_death_patch.py](tools/build_brutal_death_patch.py) | Death lines chosen by the killing blow, and the Brutal Death patch with its builder |
-| `src/Configuration.cpp` | The settings files (RPS Framework's `RPS::Settings`), their table layout and old INI keys, and the Configuration interface |
+| `src/ConfigurationCatalog.h`, `src/Configuration.cpp` | The settings catalog, the settings files (RPS Framework's `RPS::Settings`), their table layout and old INI keys, and the live preview layer |
+| `src/ModsConfigClient.cpp`, `src/ModsConfigFO4Api.h` | SCISSORS' client of Mods Config FO4 VR (live preview, Save, menu events); `ModsConfigFO4Api.h` is Mods Config's header, copied as is |
 | [tests](tests/) | Tests |
 | [cmake](cmake/) | Release packaging |
 

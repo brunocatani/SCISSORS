@@ -2,13 +2,13 @@
 #include <array>
 #include <cstdint>
 
-// SCISSORS configuration: SCISSORS.dll exports kQueryExport.
-// Major 1 (1.0 and 1.1) is retired: the export refuses it and returns null.
+// Every SCISSORS option: its key in the TOML files, the file it lives in
+// (Consumer: SCISSORS.toml, Developer: SCISSORS_Developer.toml), its default
+// and help, and a number's range. src/Configuration.cpp places each in a
+// table; the Mods Config FO4 VR page
+// (data/mod/ModsConfigFO4/Config/SCISSORS/spec.json) shows each one, which
+// ScissorsModsConfigSpecTests checks.
 namespace scissors::configuration {
-    inline constexpr std::uint32_t kMajor = 2;
-    inline constexpr std::uint32_t kMinor = 0;
-    inline constexpr char kQueryExport[] = "SCISSORS_GetConfiguration";
-
     enum class Group : std::uint32_t { Consumer, Developer };
     enum class Setting : std::uint32_t {
         Collision = 0,
@@ -32,6 +32,7 @@ namespace scissors::configuration {
         CaliberForce = 18,
         HideVanillaBloodSpray = 19,
         CraterMeshCuts = 20,
+        ShowDeveloperPages = 21,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -48,8 +49,6 @@ namespace scissors::configuration {
         MuscleForce = 11,
         BladeStabMode = 12,
     };
-    enum class Status : std::uint32_t { Ok, NotReady, InvalidArgument, IoError, InternalError };
-
     struct Metadata {
         Setting id;
         Group group;
@@ -111,6 +110,8 @@ namespace scissors::configuration {
             "With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
             "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
+        Metadata{Setting::ShowDeveloperPages, Group::Consumer, "ShowDeveloperPages", false,
+            "Shows the Developer page in Mods Config FO4 VR, which edits SCISSORS_Developer.toml. No gameplay effect."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
@@ -143,43 +144,11 @@ namespace scissors::configuration {
             "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
     };
 
+    // The published on/off settings, a bit per Setting; revision advances
+    // whenever one of them changes. The game applies it next frame.
     struct Snapshot {
-        std::uint32_t size{sizeof(Snapshot)};
-        std::uint32_t values{}; // Bit per Setting. Loaded snapshot; the game applies it next frame.
+        std::uint32_t values{};
         std::uint64_t revision{};
     };
-    // values[Number] for the first count numbers; revision as in Snapshot.
-    struct NumberSnapshot {
-        std::uint32_t size{sizeof(NumberSnapshot)};
-        std::uint32_t count{};
-        std::uint64_t revision{};
-        std::array<float, 32> values{};
-    };
-
-    struct Api {
-        std::uint32_t size{sizeof(Api)};
-        std::uint32_t major{kMajor};
-        std::uint32_t minor{kMinor};
-        std::uint32_t reserved{};
-        // Any thread, no I/O, copied snapshot. The caller sets result->size.
-        Status (*snapshot)(Snapshot* result) noexcept;
-        // Any thread except physics and render callbacks: synchronous file write.
-        // Accepts 0 or 1. The error buffer is optional and NUL-terminated.
-        // Writes only the owning SCISSORS settings file and keeps the player's notes; a
-        // developer setting returned to its default removes that override.
-        Status (*setValue)(Setting id, std::uint32_t enabled, char* error, std::uint32_t capacity) noexcept;
-        // As snapshot, for the numbers. The caller sets result->size.
-        Status (*numbers)(NumberSnapshot* result) noexcept;
-        // As setValue, for a number within its range; a number returned to its
-        // default in the developer file removes that override.
-        Status (*setNumber)(Number id, float value, char* error, std::uint32_t capacity) noexcept;
-    };
-
-    // Process-lifetime table for major 2 with minor >= minimumMinor and
-    // tableSize >= sizeof(Api); null for anything else, never a fallback.
-    using Query = const Api* (*)(std::uint32_t major, std::uint32_t minimumMinor, std::uint32_t tableSize) noexcept;
-    static_assert(sizeof(Snapshot) == 16);
-    static_assert(sizeof(NumberSnapshot) == 144);
-    static_assert(sizeof(Api) == 48);
-    static_assert(kNumbers.size() <= std::tuple_size_v<decltype(NumberSnapshot::values)>);
+    static_assert(kSettings.size() <= 32, "a Setting is a bit of Snapshot::values");
 }

@@ -28,6 +28,7 @@
 #include "Profile.h"
 #include "SurfacePaint.h"
 #include "WorldPaint.h"
+#include "ModsConfigClient.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -279,6 +280,8 @@ namespace scissors {
     void message(F4SE::MessagingInterface::Message* value) noexcept {
         if(!value)return;
         switch(value->type) {
+        // Every plugin's DLL is loaded: Mods Config FO4 VR, when installed, takes SCISSORS' client.
+        case F4SE::MessagingInterface::kPostLoad:mods_config_client::connect();break;
         case F4SE::MessagingInterface::kGameDataReady:
             blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;

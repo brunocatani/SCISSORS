@@ -2,22 +2,17 @@
 #include <Windows.h>
 #include <cassert>
 #include <chrono>
-#include <cmath>
-#include <format>
 #include <fstream>
-#include <future>
 #include <string_view>
 #include <thread>
 
-extern "C" const scissors::configuration::Api* SCISSORS_GetConfiguration(
-    std::uint32_t,std::uint32_t,std::uint32_t) noexcept;
 namespace {
     namespace fs=std::filesystem;
     namespace config=scissors::configuration;
     void write(const fs::path& path,const std::string& text) {std::ofstream file(path,std::ios::binary);file<<text;file.close();assert(file);}
     std::string read(const fs::path& path) {std::ifstream file(path,std::ios::binary);return {std::istreambuf_iterator<char>(file),{}};}
     bool contains(const fs::path& path,std::string_view text) {return read(path).find(text)!=std::string::npos;}
-    config::Snapshot snapshot(scissors::Configuration& owner) {config::Snapshot value;assert(owner.snapshot(&value)==config::Status::Ok);return value;}
+    config::Snapshot snapshot(scissors::Configuration& owner) {config::Snapshot value;assert(owner.snapshot(value));return value;}
     void waitFor(scissors::Configuration& owner,std::uint32_t expected) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(snapshot(owner).values!=expected&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -40,16 +35,8 @@ namespace {
     // Both files with every option at its default, organized as SCISSORS writes them.
     std::array<std::string,2> defaultBodies(const fs::path& directory) {
         fs::create_directories(directory);
-        RPS::Settings::Store store({directory,"SCISSORS","SCISSORS.toml","SCISSORS_Developer.toml","",""},scissors::Configuration::definitions());
-        std::string developer;std::string_view table;
-        for(const auto& setting:store.settings()) {
-            if(setting.group!=RPS::Settings::Group::Developer)continue;
-            if(setting.table!=table)developer+=std::format("[{}]\n",setting.table);
-            table=setting.table;developer+=std::format("{} = {}\n",setting.key,setting.defaultValue);
-        }
-        write(store.path(RPS::Settings::Group::Developer),developer);
-        store.load(true);assert(store.messages().empty());
-        return {body(read(store.path(RPS::Settings::Group::Player))),body(read(store.path(RPS::Settings::Group::Developer)))};
+        const RPS::Settings::Store store({directory,"SCISSORS","SCISSORS.toml","SCISSORS_Developer.toml","",""},scissors::Configuration::definitions());
+        return {body(store.organizedDefaults(RPS::Settings::Group::Player)),body(store.organizedDefaults(RPS::Settings::Group::Developer))};
     }
 }
 int main(int argc,char** argv) {
@@ -67,58 +54,33 @@ int main(int argc,char** argv) {
     }
     assert(body(read(exampleDirectory/"SCISSORS_example.toml"))==examples[0]);
     assert(body(read(exampleDirectory/"SCISSORS_Developer_example.toml"))==examples[1]);
-
-    // Major 1 (1.0 and 1.1) is retired and refused; major 2 needs its full table.
-    assert(!SCISSORS_GetConfiguration(1,0,32));
-    assert(!SCISSORS_GetConfiguration(1,1,32));
-    assert(!SCISSORS_GetConfiguration(config::kMajor,config::kMinor+1,sizeof(config::Api)));
-    assert(!SCISSORS_GetConfiguration(config::kMajor,0,sizeof(config::Api)-1));
-    const auto* api=SCISSORS_GetConfiguration(config::kMajor,0,sizeof(config::Api));
-    assert(api&&api->major==config::kMajor&&api->minor==config::kMinor&&api->size==sizeof(config::Api));
-    config::Snapshot missing;assert(api->snapshot(&missing)==config::Status::NotReady);
-    assert(api->snapshot(nullptr)==config::Status::InvalidArgument);
-    missing.size=0;assert(api->snapshot(&missing)==config::Status::InvalidArgument);
-    assert(api->setValue(config::Setting::Collision,2,nullptr,0)==config::Status::InvalidArgument);
-    assert(api->setValue(static_cast<config::Setting>(config::kSettings.size()),1,nullptr,0)==config::Status::InvalidArgument);
-    config::NumberSnapshot noNumbers;assert(api->numbers(&noNumbers)==config::Status::NotReady);
-    assert(api->numbers(nullptr)==config::Status::InvalidArgument);
-    assert(api->setNumber(static_cast<config::Number>(config::kNumbers.size()),1.0f,nullptr,0)==config::Status::InvalidArgument);
-    assert(api->setNumber(config::Number::Hunch,config::kNumbers[static_cast<std::size_t>(config::Number::Hunch)].maximum+1.0f,nullptr,0)==config::Status::InvalidArgument);
+    for(std::size_t i=0;i<config::kSettings.size();++i)assert(static_cast<std::size_t>(config::kSettings[i].id)==i);
     for(std::size_t i=0;i<config::kNumbers.size();++i)assert(static_cast<std::size_t>(config::kNumbers[i].id)==i);
 
     const auto consumer=directory/"SCISSORS.toml",developer=directory/"SCISSORS_Developer.toml";
-    assert(scissors::Configuration::instance().initialize(directory/"provider",false));
     // Every default comes from the catalog, so the snapshots below follow it.
     constexpr std::uint32_t kDefaultsOn=[] {
         std::uint32_t bits{};
         for(const auto& setting:config::kSettings)if(setting.defaultValue)bits|=config::bit(setting.id);
         return bits;
     }();
-    constexpr std::uint32_t kMeleeOff=kDefaultsOn&~config::bit(config::Setting::PhysicalMelee);
-    config::Snapshot view;
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==kDefaultsOn);
-    assert(api->setValue(config::Setting::PhysicalMelee,0,nullptr,0)==config::Status::Ok);
-    assert(api->snapshot(&view)==config::Status::Ok&&view.values==kMeleeOff);
+    const auto withBit=[](std::uint32_t bits,config::Setting id,bool on){return on?bits|config::bit(id):bits&~config::bit(id);};
 
     {
         scissors::Configuration owner;assert(owner.initialize(directory,false));
         assert(snapshot(owner).values==kDefaultsOn);assert(fs::exists(consumer));assert(!fs::exists(developer));
         assert(body(read(consumer))==examples[0]);
-        std::string error;
-        // A developer option at its default writes nothing; a change creates the file.
-        assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
-        assert(owner.setValue(config::Setting::Labels,1,error)==config::Status::Ok);
-        assert(contains(developer,"[Visualization]\n")&&contains(developer,"DebugDrawNpcColliderLabels = true\n"));
-        assert(snapshot(owner).values==(kDefaultsOn|config::bit(config::Setting::Labels)));
-        assert(owner.setValue(config::Setting::Labels,0,error)==config::Status::Ok&&!fs::exists(developer));
+        // Another editor's developer overrides apply on reload, and removing the file restores the defaults.
+        write(developer,"[Visualization]\nDebugDrawNpcColliderLabels = true\n");
+        assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Labels,true));
+        fs::remove(developer);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
         // A player's note stays with its option; a hand edit applies on reload.
         auto edited=read(consumer);
         const auto at=edited.find("NpcDynamicCollisions = true");assert(at!=std::string::npos);
         edited.replace(at,std::string_view("NpcDynamicCollisions = true").size(),"# my note\nNpcDynamicCollisions = false");
         write(consumer,edited);
-        assert(owner.reload()&&snapshot(owner).values==(kDefaultsOn&~config::bit(config::Setting::Collision)));
-        assert(owner.setValue(config::Setting::Collision,1,error)==config::Status::Ok);
-        assert(contains(consumer,"# my note\nNpcDynamicCollisions = true\n"));
+        assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Collision,false));
+        assert(contains(consumer,"# my note\nNpcDynamicCollisions = false\n"));
         // A wrong-type value keeps the last values and reports the failure.
         const auto old=snapshot(owner);
         write(developer,"[Visualization]\nDebugShowColliders = \"broken\"\n");assert(!owner.reload());
@@ -126,35 +88,45 @@ int main(int argc,char** argv) {
         write(developer,"[Visualization\n");assert(!owner.reload());
         assert(snapshot(owner).values==old.values);
         fs::remove(developer);assert(owner.reload());
-        // Explicit simultaneous UI writes serialize their read/modify/write.
-        auto a=std::async(std::launch::async,[&]{std::string e;return owner.setValue(config::Setting::NativeShapes,1,e);});
-        auto b=std::async(std::launch::async,[&]{std::string e;return owner.setValue(config::Setting::Supplements,1,e);});
-        assert(a.get()==config::Status::Ok&&b.get()==config::Status::Ok);
-        const auto both=kDefaultsOn|config::bit(config::Setting::NativeShapes)|config::bit(config::Setting::Supplements);
-        assert(snapshot(owner).values==both);
         const auto before=snapshot(owner).revision;assert(owner.reload()&&snapshot(owner).revision==before);
-        assert(owner.setValue(static_cast<config::Setting>(99),1,error)==config::Status::InvalidArgument);
-        // A failed save leaves both the current file and published snapshot intact.
-        fs::create_directory(developer.wstring()+L".creating");
-        assert(owner.setValue(config::Setting::Labels,1,error)==config::Status::IoError&&!error.empty());
-        assert(snapshot(owner).values==both);
-        fs::remove(developer.wstring()+L".creating");
-        fs::remove(developer);assert(owner.reload());
+        edited.replace(edited.find("NpcDynamicCollisions = false"),std::string_view("NpcDynamicCollisions = false").size(),"NpcDynamicCollisions = true");
+        write(consumer,edited);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
     }
     {
-        // A number is written in its table, clamped when read, and its default removes the override.
-        scissors::Configuration owner;assert(owner.initialize(directory,false));std::string error;
-        const auto revision=snapshot(owner).revision;
-        assert(owner.setNumber(config::Number::Hunch,2.0f,error)==config::Status::Ok);
-        assert(owner.tuning(config::Number::Hunch)==2.0f&&snapshot(owner).revision==revision+1);
-        assert(contains(developer,"[RagdollReactions]\n")&&contains(developer,"RagdollHunch = 2.0\n"));
+        // A number is read from its table and clamped to its range.
+        scissors::Configuration owner;assert(owner.initialize(directory,false));
+        write(developer,"[RagdollReactions]\nRagdollHunch = 2.0\n");
+        assert(owner.reload()&&owner.tuning(config::Number::Hunch)==2.0f);
         write(developer,"[RagdollReactions]\n# kept\nRagdollHunch = 99\n");
         assert(owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
         write(developer,"[RagdollReactions]\nRagdollHunch = \"broken\"\n");assert(!owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
-        write(developer,"[RagdollReactions]\nRagdollHunch = 2.5\n");assert(owner.reload());
-        assert(owner.setNumber(config::Number::Hunch,1.0f,error)==config::Status::Ok&&!fs::exists(developer));
-        assert(owner.setNumber(config::Number::Hunch,-1.0f,error)==config::Status::InvalidArgument);
-        assert(owner.tuning(config::Number::Hunch)==1.0f);
+        fs::remove(developer);assert(owner.reload()&&owner.tuning(config::Number::Hunch)==1.0f);
+    }
+    {
+        // Live preview: published at once over the files' values, never written,
+        // kept across an unrelated read, and ended by its Discard, clearing, or
+        // the read a Save asks for.
+        scissors::Configuration owner;assert(owner.initialize(directory,false));
+        const auto files=read(consumer);
+        assert(owner.setPreview("Visualization","DebugShowColliders","true"));
+        assert(owner.setPreview("RagdollReactions","RagdollHunch","9"));
+        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true)&&owner.tuning(config::Number::Hunch)==3.0f);
+        assert(!owner.setPreview("Visualization","NoSuchOption","true"));
+        assert(!owner.setPreview("NpcInteractions","NpcDynamicCollisions","maybe"));
+        assert(!owner.setPreview("Testing","BladeStabMode","1.0"));
+        assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true));
+        assert(read(consumer)==files&&!fs::exists(developer));
+        owner.discardPreview("Visualization","DebugShowColliders");
+        assert(snapshot(owner).values==kDefaultsOn&&owner.tuning(config::Number::Hunch)==3.0f);
+        owner.clearPreviews();assert(owner.tuning(config::Number::Hunch)==1.0f);
+        // A Save wrote the previewed value: the read it asks for ends the preview,
+        // so a later edit of the file applies again.
+        assert(owner.setPreview("NpcInteractions","NpcDynamicCollisions","false"));
+        auto saved=files;
+        saved.replace(saved.find("NpcDynamicCollisions = true"),std::string_view("NpcDynamicCollisions = true").size(),"NpcDynamicCollisions = false");
+        write(consumer,saved);owner.endPreviewsOnReload();
+        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Collision,false));
+        write(consumer,files);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
     }
     {
         // A player upgrading from the INI versions keeps what they changed; the INIs go.
@@ -179,6 +151,12 @@ int main(int argc,char** argv) {
         const auto replacement=directory/"edit.toml";write(replacement,"[Visualization]\nDebugDrawNpcColliderLabels = true\n");
         assert(MoveFileExW(replacement.c_str(),developer.c_str(),MOVEFILE_REPLACE_EXISTING));
         waitFor(owner,kDefaultsOn|config::bit(config::Setting::Labels));
+        fs::remove(developer);waitFor(owner,kDefaultsOn);
+        // A Save's read runs on the worker and ends the previews: removing the
+        // saved file afterwards restores the defaults.
+        assert(owner.setPreview("Visualization","DebugShowColliders","true"));
+        write(developer,"[Visualization]\nDebugShowColliders = true\n");owner.endPreviewsOnReload();
+        waitFor(owner,kDefaultsOn|config::bit(config::Setting::Visualizer));
         fs::remove(developer);waitFor(owner,kDefaultsOn);
     } // Joins watcher before fixtures are removed.
     assert(fs::equivalent(directory.parent_path(),root)&&directory.filename().string().starts_with("SCISSORS-config-"));

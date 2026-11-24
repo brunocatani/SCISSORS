@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A settings page in Mods Config FO4 VR covering every option of
+  `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` shown by
+  the new `ShowDeveloperPages` option. Each change shows in the game as you
+  make it, before you save; Discard or closing the menu puts the files' values
+  back. SCISSORS works the same without Mods Config.
+
+### Removed
+
+- The Configuration interface (`SCISSORS_GetConfiguration`,
+  `include/SCISSORS/Configuration.h`): SCISSORS publishes no interface. Its
+  settings are edited in Mods Config FO4 VR or in the files.
+
 ## 1.0.0
 
 First release. This SCISSORS replaces the NPC features that used to live inside

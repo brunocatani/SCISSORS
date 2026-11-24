@@ -4,7 +4,7 @@
 namespace scissors {
     void Services::refreshSettings() {
         config::Snapshot snapshot;
-        if(Configuration::instance().snapshot(&snapshot)!=config::Status::Ok) {
+        if(!Configuration::instance().snapshot(snapshot)) {
             settings={};settings.collision=false;return;
         }
         if(snapshot.revision==configurationRevision)return;

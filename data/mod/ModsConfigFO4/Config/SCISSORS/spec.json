@@ -1,0 +1,461 @@
+{
+  "minSchemaVersion": 1,
+  "modName": "SCISSORS",
+  "displayName": "SCISSORS",
+  "help": "NPC interactions for ROCK: collision with NPCs, wounds and blood, blades, physical melee and active ragdolls.",
+  "category": "VR",
+  "specVersion": 1,
+  "f4sePluginRequirements": ["SCISSORS"],
+  "files": {
+    "config": { "format": "toml", "root": "myGames", "path": "Mods_Config/SCISSORS/SCISSORS.toml" },
+    "developer": { "format": "toml", "root": "myGames", "path": "Mods_Config/SCISSORS/SCISSORS_Developer.toml", "omitDefault": true }
+  },
+  "defaultFile": "config",
+  "applies": "live",
+  "content": [
+    {
+      "type": "text",
+      "text": "<font color='#AAAAAA' size=13>Version: {clientState:modVersion}</font>",
+      "html": true
+    },
+    {
+      "type": "section",
+      "text": "About",
+      "content": [
+        {
+          "type": "text",
+          "text": "SCISSORS decides what ROCK's physical hands and weapons do to NPCs. Your hands and held weapons collide with them, every hit leaves a wound shaped by what struck it, blades stab and cut, and nearby NPCs can become physical bodies you can push and hold. It needs ROCK."
+        }
+      ]
+    },
+    { "type": "spacer" },
+    {
+      "type": "section",
+      "text": "Help",
+      "content": [
+        {
+          "type": "button",
+          "text": "SCISSORS readme",
+          "help": "Opens SCISSORS' readme in your browser. Take off the headset to read it on your monitor.",
+          "buttonText": "Open",
+          "action": { "type": "OpenURL", "url": "https://github.com/brunocatani/SCISSORS/blob/master/README.md" }
+        }
+      ]
+    },
+    { "type": "spacer" },
+    {
+      "type": "section",
+      "text": "Developer",
+      "isCollapsible": true,
+      "collapsed": true,
+      "content": [
+        {
+          "type": "switcher",
+          "valueType": "bool",
+          "id": "showDeveloperPages",
+          "text": "Show Developer Pages",
+          "help": "Shows the Developer page, which edits SCISSORS' developer options in SCISSORS_Developer.toml.",
+          "default": false,
+          "storage": { "path": ["ModsConfig", "ShowDeveloperPages"] }
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "pageDisplayName": "Collision and Melee",
+      "help": "Whether your hands and weapons collide with NPCs, blades that stab into them, and melee that hurts only on contact.",
+      "content": [
+        {
+          "type": "switcher",
+          "valueType": "bool",
+          "id": "npcCollisions",
+          "text": "NPC Collision",
+          "help": "Your hands and held weapons stop against NPCs near you, including animated limbs the game leaves without collision. Blade Penetration and Physical Melee need it.",
+          "default": true,
+          "storage": { "path": ["NpcInteractions", "NpcDynamicCollisions"] }
+        },
+        {
+          "type": "switcher",
+          "valueType": "bool",
+          "text": "Blade Penetration",
+          "help": "Supported knives and swords enter an NPC tip first on a stab or a push, and stop 3 cm ahead of your grip. Turning it off releases a blade that is in someone.",
+          "default": true,
+          "enabledWhen": { "setting": "npcCollisions", "equals": true },
+          "storage": { "path": ["NpcInteractions", "BladePenetrationEnabled"] }
+        },
+        {
+          "type": "switcher",
+          "valueType": "bool",
+          "text": "Physical Melee",
+          "help": "Experimental. Only a moving weapon or free hand that touches an NPC hurts them: blades cut with the blade, blunt weapons and guns strike with their whole body, and an empty hand punches. Replaces the game's swing hits; automatic melee stays the game's. Off: the game's swing hits.",
+          "default": true,
+          "enabledWhen": { "setting": "npcCollisions", "equals": true },
+          "storage": { "path": ["PhysicalMelee", "PhysicalMelee"] }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Hits",
+      "help": "What a hit leaves on an NPC, and how hard a bullet pushes.",
+      "content": [
+        {
+          "type": "section",
+          "text": "Blood and Wounds",
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "id": "bloodEffects",
+              "text": "Blood and Wounds",
+              "help": "Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood.",
+              "default": true,
+              "storage": { "path": ["NpcInteractions", "BloodEffects"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Hide the Game's Blood Spray",
+              "help": "The game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where you see them. The game's blood marks on the body and on the wall behind stay. Off: the game's spray plays as well.",
+              "default": true,
+              "enabledWhen": { "setting": "bloodEffects", "equals": true },
+              "storage": { "path": ["Wounds", "HideVanillaBloodSpray"] }
+            }
+          ]
+        },
+        {
+          "type": "section",
+          "text": "Bullets",
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Bullet Force by Caliber",
+              "help": "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off: the game's weak push for every caliber.",
+              "default": true,
+              "storage": { "path": ["Bullets", "CaliberBulletForce"] }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Active Ragdoll",
+      "help": "NPC limbs as physical bodies: how they react to hits, how they die, and holding them.",
+      "content": [
+        {
+          "type": "switcher",
+          "valueType": "bool",
+          "id": "activeRagdoll",
+          "text": "Active Ragdoll",
+          "help": "Experimental. The limbs of NPCs and creatures near you become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting. Held NPCs need it. Off: the regular NPC collision.",
+          "default": true,
+          "storage": { "path": ["ActiveRagdoll", "ActiveRagdoll"] }
+        },
+        {
+          "type": "slider",
+          "valueType": "float",
+          "text": "Muscle Strength",
+          "help": "How strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger). Lower and limbs give way more to pushes and blows but lag behind fast animations; higher and they are stiffer.",
+          "default": 300.0,
+          "valueOptions": { "min": 25.0, "max": 3000.0, "step": 25.0 },
+          "display": { "unit": "N" },
+          "enabledWhen": { "setting": "activeRagdoll", "equals": true },
+          "storage": { "path": ["ActiveRagdoll", "RagdollMuscleForce"] }
+        },
+        {
+          "type": "section",
+          "text": "Hit Reactions",
+          "enabledWhen": { "setting": "activeRagdoll", "equals": true },
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "id": "shotImpacts",
+              "text": "Shot Impacts",
+              "help": "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off: hits push nothing.",
+              "default": true,
+              "storage": { "path": ["ActiveRagdoll", "ActiveRagdollShotImpacts"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Shot Stumbles",
+              "help": "A hit also pushes the NPC off balance, so he steps back along it until he catches himself, never falling. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off: only the struck limb is pushed.",
+              "default": true,
+              "enabledWhen": { "setting": "shotImpacts", "equals": true },
+              "storage": { "path": ["ActiveRagdoll", "ActiveRagdollShotStumbles"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Reaction Strength",
+              "help": "Every reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 10.0, "step": 0.1 },
+              "enabledWhen": { "setting": "shotImpacts", "equals": true },
+              "storage": { "path": ["RagdollReactions", "RagdollReactionStrength"] }
+            }
+          ]
+        },
+        {
+          "type": "section",
+          "text": "Deaths",
+          "enabledWhen": { "setting": "activeRagdoll", "equals": true },
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "id": "deathFalls",
+              "text": "Death Falls",
+              "help": "A dying NPC fights the fall for about a second: his knees give way, a hand may go to the wound or reach out toward the fall, and he may struggle once down. Needs Shot Impacts. Off: the game's own dead ragdoll.",
+              "default": true,
+              "enabledWhen": { "setting": "shotImpacts", "equals": true },
+              "storage": { "path": ["ActiveRagdoll", "ActiveRagdollDeathFalls"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Death Struggle Chance",
+              "help": "The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still. Never after a head shot.",
+              "default": 0.75,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
+              "enabledWhen": { "setting": "deathFalls", "equals": true },
+              "storage": { "path": ["RagdollReactions", "RagdollDeathSpasmChance"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Death Throw",
+              "help": "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it.",
+              "default": 0.2,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
+              "enabledWhen": { "setting": "deathFalls", "equals": true },
+              "storage": { "path": ["RagdollReactions", "RagdollDeathThrow"] }
+            }
+          ]
+        },
+        {
+          "type": "section",
+          "text": "Held NPCs",
+          "enabledWhen": { "setting": "activeRagdoll", "equals": true },
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Held NPC Faces You",
+              "help": "A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off: he turns toward where he walks.",
+              "default": false,
+              "storage": { "path": ["ActiveRagdoll", "HeldNpcFacesPlayer"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Holding Costs Action Points",
+              "help": "Holding a living NPC drains your Action Points, more while he is hostile and less when he is hurt; at zero your hand lets go. Off: holding is free.",
+              "default": false,
+              "storage": { "path": ["NpcInteractions", "HeldNpcCostsActionPoints"] }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Developer",
+      "id": "developer",
+      "help": "SCISSORS' developer options: debug drawing, tuning and test modes.",
+      "defaultFile": "developer",
+      "visibleWhen": { "setting": "showDeveloperPages", "equals": true },
+      "content": [
+        {
+          "type": "text",
+          "text": "Developer options tune SCISSORS and turn on its debug drawing and test modes. SCISSORS_Developer.toml keeps only the options you change: Reset removes one. Changes show in the game as you make them."
+        }
+      ],
+      "pages": [
+        {
+          "pageDisplayName": "Visualization",
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "id": "debugShowColliders",
+              "text": "Show NPC Colliders",
+              "help": "Master switch for SCISSORS' NPC collider drawing, separate from ROCK's. With physical melee it also marks submitted hits and shows a supported blade's test shapes. Needs RPS UI Framework.",
+              "default": false,
+              "storage": { "path": ["Visualization", "DebugShowColliders"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Native Limbs",
+              "help": "Draws the NPCs' native limbs: cyan with collision, blue without. Works with NPC Collision off.",
+              "default": false,
+              "enabledWhen": { "setting": "debugShowColliders", "equals": true },
+              "storage": { "path": ["Visualization", "DebugDrawNpcNativeColliders"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Supplemental Bodies",
+              "help": "Draws SCISSORS' own copies of limbs: magenta with collision, grey in the disabled pool.",
+              "default": false,
+              "enabledWhen": { "setting": "debugShowColliders", "equals": true },
+              "storage": { "path": ["Visualization", "DebugDrawNpcSupplementColliders"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Collider Labels",
+              "help": "Adds NPC, bone and body labels with their dimensions in game units: sphere radius, capsule radius and length, box extents.",
+              "default": false,
+              "enabledWhen": { "setting": "debugShowColliders", "equals": true },
+              "storage": { "path": ["Visualization", "DebugDrawNpcColliderLabels"] }
+            }
+          ]
+        },
+        {
+          "pageDisplayName": "Physical Melee",
+          "content": [
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Blade Stab Mode",
+              "help": "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it; a limb the game does not simulate is held as in 0. Applies to the next stab.",
+              "default": 0.0,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 1.0 },
+              "storage": { "path": ["PhysicalMelee", "BladeStabMode"] }
+            }
+          ]
+        },
+        {
+          "pageDisplayName": "Ragdoll Reactions",
+          "content": [
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Stumble Force",
+              "help": "How hard a hit pushes an NPC off his balance, as a share of what its damage gives.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
+              "storage": { "path": ["RagdollReactions", "RagdollStumbleForce"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Flinch",
+              "help": "How far the rest of the body gives way when one limb is hit; 0 leaves it to its animation. Feet never give way.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
+              "storage": { "path": ["RagdollReactions", "RagdollFlinch"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Hunch",
+              "help": "How far a hit bends an NPC over, and how far a hit leg sinks him; 0 keeps him upright.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
+              "storage": { "path": ["RagdollReactions", "RagdollHunch"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Clutch Chance",
+              "help": "The chance that a hit NPC's free hand goes to the wound.",
+              "default": 0.7,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
+              "storage": { "path": ["RagdollReactions", "RagdollClutchChance"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Death Support",
+              "help": "How long and how hard a dying NPC's legs hold him up; 0 drops him at once. Applies to later deaths.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 1.5, "step": 0.1 },
+              "storage": { "path": ["RagdollReactions", "RagdollDeathSupport"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Death Clutch Chance",
+              "help": "The chance that a dying NPC's hand goes to the wound. Applies to later deaths.",
+              "default": 0.75,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
+              "storage": { "path": ["RagdollReactions", "RagdollDeathClutchChance"] }
+            }
+          ]
+        },
+        {
+          "pageDisplayName": "Wounds",
+          "content": [
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Face Wound Lift",
+              "help": "How far a face wound stands off the skin, in game units. A mark on the skin itself is drawn over by the face in angular holes; large values float visibly at the head's outline. Applies to new wounds.",
+              "default": 0.1,
+              "valueOptions": { "min": 0.0, "max": 4.0, "step": 0.05 },
+              "storage": { "path": ["Wounds", "FaceWoundLift"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Face Wound Seam",
+              "help": "How close to the neck seam, in game units, a body wound must be to run onto the head; 0 keeps it off the head. Applies to new wounds.",
+              "default": 8.0,
+              "valueOptions": { "min": 0.0, "max": 20.0, "step": 0.5 },
+              "storage": { "path": ["Wounds", "FaceWoundSeam"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Crater Mesh Cuts",
+              "help": "With Blood and Wounds: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off: the crater is a painted hole in the skin. Applies to new craters.",
+              "default": false,
+              "storage": { "path": ["Wounds", "CraterMeshCuts"] }
+            }
+          ]
+        },
+        {
+          "pageDisplayName": "Testing",
+          "content": [
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Invincible NPCs",
+              "help": "Hits on NPCs deal no health or limb damage, never stagger and never push them, so they cannot die or be dismembered. Wounds and blood still appear, and AI keeps running.",
+              "default": false,
+              "storage": { "path": ["Testing", "DebugInvincibleNpcs"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Passive NPCs",
+              "help": "No NPC notices you, starts a fight or attacks, even when you hit them: the game's AI detection and combat AI are off. They keep walking and doing their routines. Off turns detection and combat AI back on.",
+              "default": false,
+              "storage": { "path": ["Testing", "DebugPassiveNpcs"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Profile",
+              "help": "Logs once per second how long each SCISSORS system took per frame, with the number of active ragdolls and NPC collision limbs. No gameplay effect.",
+              "default": false,
+              "storage": { "path": ["Testing", "DebugProfile"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Test Bench Telemetry",
+              "help": "Publishes every melee contact, strike and blade entry into the test bench's shared-memory ring for recordings and replays. No gameplay effect.",
+              "default": false,
+              "storage": { "path": ["Testing", "DebugTestbenchTelemetry"] }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

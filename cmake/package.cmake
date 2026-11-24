@@ -1,11 +1,11 @@
 # Post-build script: writes the two files of a release into PACKAGE_DIR, a .zip
 # of the mod that installs as it is and the readme beside it.
 # The zip holds only what the game uses: F4SE/Plugins/SCISSORS.dll,
-# SCISSORS.esp with its wound texture sets, their DDS textures, and the
-# blood pool's template mesh and material. No PDB,
-# license, readme or other development file goes in it: mod authors take
-# include/SCISSORS from the repository at the release tag, and SCISSORS creates
-# its runtime INI from compiled defaults.
+# SCISSORS.esp with its wound texture sets, their DDS textures, the
+# blood pool's template mesh and material, and the Mods Config FO4 VR page
+# (ModsConfigFO4/Config/SCISSORS/spec.json). No PDB,
+# license, readme, example settings or other development file goes in it:
+# SCISSORS creates its settings files from compiled defaults.
 
 string(TOLOWER "${CONFIG}" CONFIG_LOWER)
 if(NOT CONFIG_LOWER STREQUAL "release")
@@ -31,11 +31,12 @@ file(COPY "${ROOT_DIR}/data/SCISSORS.esp" DESTINATION "${STAGE_DIR}")
 file(COPY "${ROOT_DIR}/data/Textures/SCISSORS" DESTINATION "${STAGE_DIR}/Textures")
 file(COPY "${ROOT_DIR}/data/Meshes/SCISSORS" DESTINATION "${STAGE_DIR}/Meshes")
 file(COPY "${ROOT_DIR}/data/Materials/SCISSORS" DESTINATION "${STAGE_DIR}/Materials")
+file(COPY "${ROOT_DIR}/data/mod/" DESTINATION "${STAGE_DIR}")
 
 file(GLOB_RECURSE STAGED_FILES LIST_DIRECTORIES false RELATIVE "${STAGE_DIR}" "${STAGE_DIR}/*")
 foreach(STAGED IN LISTS STAGED_FILES)
-  if(NOT STAGED MATCHES "^(F4SE/Plugins/SCISSORS\\.dll|SCISSORS\\.esp|Textures/SCISSORS/.+\\.dds|Meshes/SCISSORS/.+\\.nif|Materials/SCISSORS/.+\\.bgsm)$")
-    message(FATAL_ERROR "package.cmake: the zip must hold only the DLL, the plugin, its DDS textures and the blood pool mesh and material; staged: ${STAGED}")
+  if(NOT STAGED MATCHES "^(F4SE/Plugins/SCISSORS\\.dll|SCISSORS\\.esp|Textures/SCISSORS/.+\\.dds|Meshes/SCISSORS/.+\\.nif|Materials/SCISSORS/.+\\.bgsm|ModsConfigFO4/Config/SCISSORS/spec\\.json)$")
+    message(FATAL_ERROR "package.cmake: the zip must hold only the DLL, the plugin, its DDS textures, the blood pool mesh and material and the Mods Config page; staged: ${STAGED}")
   endif()
 endforeach()
 
