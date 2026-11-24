@@ -69,7 +69,7 @@ namespace scissors {
         std::vector<std::string> _lastProblems; // Guarded by _mutex; suppress repeated reports.
         std::mutex _previewMutex;
         // Guarded by _previewMutex: the files' values from the last read, the
-        // previews over them, and whether the next good read ends the previews.
+        // previews over them, and whether the next read ends the previews.
         std::uint32_t _fileBits{};
         std::array<float, config::kNumbers.size()> _fileNumbers{};
         std::array<std::optional<bool>, config::kSettings.size()> _previewSettings{};

@@ -306,7 +306,8 @@ namespace scissors {
             if(numbers[index]!=_fileNumbers[index])spdlog::info("SCISSORS tuning: {} = {:.2f}",metadata.key,numbers[index]);
         }
         _fileBits=bits;_fileNumbers=numbers;
-        if(_endPreviews&&problems.empty()) {
+        // The Save's values are in the files now, whatever else a file reports.
+        if(_endPreviews) {
             _previewSettings={};_previewNumbers={};_endPreviews=false;
         }
         publishLocked();
