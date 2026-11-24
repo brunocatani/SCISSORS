@@ -31,12 +31,12 @@ What it provides:
 
 ## Install
 
-SCISSORS has no release yet. This README describes current source.
+Install the zip from [Releases](https://github.com/brunocatani/SCISSORS/releases/latest) with your mod manager.
 
 ### Requirements
 
 - Fallout 4 VR `1.2.72.0` and [F4SEVR](https://f4se.silverlock.org/). SCISSORS refuses any other game version.
-- [ROCK](https://github.com/brunocatani/ROCK) 1.0 with its requirements. Without it the NPC features stay off.
+- [ROCK](https://github.com/brunocatani/ROCK) 1.0.4 or newer with its requirements. Without it the NPC features stay off.
 - `SCISSORS.esp`, included with the mod, active in your load order. Without it wounds and stains stay off and the game's own blood remains.
 - Optional: Mods Config FO4 VR, for SCISSORS' in-game settings page.
 - Optional: [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework), only for SCISSORS' diagnostic drawing.
@@ -132,7 +132,7 @@ The log is `Documents/My Games/Fallout4VR/F4SE/SCISSORS.log`. When reporting a p
 - Windows x64 with Visual Studio 2022 (v143 toolset and a Windows SDK), with Desktop development with C++.
 - CMake 4.2 or newer, which RPS Framework's build requires.
 - [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable pointing to it.
-- Checkouts of [CommonLibF4VR](https://github.com/ArthurHub/CommonLibF4VR), [ROCK](https://github.com/brunocatani/ROCK) (branch `1.0`), [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework) and [RPS Framework](https://github.com/brunocatani/RPS_Framework).
+- Checkouts of [CommonLibF4VR](https://github.com/ArthurHub/CommonLibF4VR), [ROCK](https://github.com/brunocatani/ROCK), [RPS UI Framework](https://github.com/brunocatani/RPS_UI_Framework) and [RPS Framework](https://github.com/brunocatani/RPS_Framework).
 
 SCISSORS uses C++23. vcpkg installs the other libraries from `vcpkg.json`.
 
