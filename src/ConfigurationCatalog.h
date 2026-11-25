@@ -30,9 +30,8 @@ namespace scissors::configuration {
         DeathFalls = 16,
         HeldNpcFacesPlayer = 17,
         CaliberForce = 18,
-        HideVanillaBloodSpray = 19,
-        CraterMeshCuts = 20,
-        ShowDeveloperPages = 21,
+        CraterMeshCuts = 19,
+        ShowDeveloperPages = 20,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -106,8 +105,6 @@ namespace scissors::configuration {
             "A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. Applies live."},
         Metadata{Setting::CaliberForce, Group::Consumer, "CaliberBulletForce", true,
             "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
-        Metadata{Setting::HideVanillaBloodSpray, Group::Consumer, "HideVanillaBloodSpray", true,
-            "With BloodEffects: the game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where they are seen. The game's blood marks on his body and on the wall behind him stay. Off plays the game's spray as well. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
             "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
         Metadata{Setting::ShowDeveloperPages, Group::Consumer, "ShowDeveloperPages", false,

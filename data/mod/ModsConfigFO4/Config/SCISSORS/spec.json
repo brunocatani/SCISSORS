@@ -111,15 +111,6 @@
               "help": "Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood.",
               "default": true,
               "storage": { "path": ["NpcInteractions", "BloodEffects"] }
-            },
-            {
-              "type": "switcher",
-              "valueType": "bool",
-              "text": "Hide the Game's Blood Spray",
-              "help": "The game's own blood spray effect on an NPC hit is not played, so the only blood flying from a wound is SCISSORS' drops, which land where you see them. The game's blood marks on the body and on the wall behind stay. Off: the game's spray plays as well.",
-              "default": true,
-              "enabledWhen": { "setting": "bloodEffects", "equals": true },
-              "storage": { "path": ["Wounds", "HideVanillaBloodSpray"] }
             }
           ]
         },

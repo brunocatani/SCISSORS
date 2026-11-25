@@ -14,7 +14,7 @@
 namespace scissors {
     namespace config = scissors::configuration;
     struct Settings {
-        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{}, heldNpcFacesPlayer{}, caliberForce{}, hideVanillaSpray{}, craterMeshCuts{};
+        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{}, heldNpcFacesPlayer{}, caliberForce{}, craterMeshCuts{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // SCISSORS.toml and SCISSORS_Developer.toml through RPS Framework's settings

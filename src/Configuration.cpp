@@ -79,7 +79,6 @@ namespace scissors {
             number(N::DeathThrow,"RagdollReactions",kReactions,"fRagdollDeathThrow"),
             number(N::FaceWoundLift,"Wounds",kWounds,"fFaceWoundLift"),
             number(N::FaceWoundSeam,"Wounds",kWounds,"fFaceWoundSeam"),
-            setting(S::HideVanillaBloodSpray,"Wounds",kWounds,"bHideVanillaBloodSpray"),
             setting(S::CraterMeshCuts,"Wounds",kWounds,"bCraterMeshCuts"),
             setting(S::CaliberForce,"Bullets",kBullets,"bCaliberBulletForce"),
             setting(S::TestbenchTelemetry,"Testing",kTesting,"bDebugTestbenchTelemetry"),
@@ -242,7 +241,7 @@ namespace scissors {
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.deathFalls=on(S::DeathFalls);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
         s.caliberForce=on(S::CaliberForce);
-        s.hideVanillaSpray=on(S::HideVanillaBloodSpray);s.craterMeshCuts=on(S::CraterMeshCuts);
+        s.craterMeshCuts=on(S::CraterMeshCuts);
         return s;
     }
     Configuration::Configuration() {

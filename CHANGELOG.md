@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The game's own blood effects on NPC hits play again, the red flesh spray
+  included; the setting that hid them is gone.
+- Blood drops land where they are seen fall: in crowded places they hung in the
+  air for up to a second and their stains appeared late.
+- The game's blood spray now leaves its stains where its squirts land.
+
 ## 1.0.0
 
 First release. This SCISSORS replaces the NPC features that used to live inside
