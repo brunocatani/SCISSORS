@@ -2,7 +2,10 @@
 #include "SurfacePaint.h"
 #include <RE/Bethesda/PlayerCharacter.h>
 #include <RE/Bethesda/TESForms.h>
+#include <RE/Bethesda/TESDataHandler.h>
+#include <RE/Bethesda/TESFile.h>
 #include <F4SE/Interfaces.h>
+#include <RPS/Runtime/SavedForm.h>
 #include <Windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -13,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #include <spdlog/spdlog.h>
@@ -659,41 +663,92 @@ Out main(VOut v) {
         }catch(...){}
     }
 
+    // WPNT version 2: a u32 count of spaces, each a saved form (plugin and
+    // local ID, RPS SavedForm), then a u32 count of stains, each a Saved whose
+    // `space` is an index into that table. Version 1 held each stain's raw
+    // space form ID, which F4SE cannot remap for light plugins.
+    namespace {
+        namespace saved_forms=RPS::Runtime::SavedForms;
+        using SavedFormDirectory=saved_forms::EngineFormDirectory<RE::TESDataHandler,RE::TESForm>;
+        constexpr std::uint32_t kRecordVersion=2,kRecordVersionRawSpaces=1;
+    }
     void save(const F4SE::SerializationInterface& io) noexcept {
         try {
             const float now=clockNow();
-            if(!io.OpenRecord('WPNT',1)){spdlog::error("World paint: the co-save refused its record; world blood is not saved");return;}
+            auto* handler=RE::TESDataHandler::GetSingleton();
+            if(!handler){spdlog::error("World paint: no data handler; world blood is not saved");return;}
+            const SavedFormDirectory directory{*handler};
+            // The spaces in first-seen order; a stain whose space names no loaded plugin is not saved.
+            std::vector<std::uint32_t> spaceIds;std::vector<saved_forms::SavedForm> spaces;std::vector<std::uint32_t> unsavable;
+            const auto indexOf=[&](std::uint32_t space)->std::optional<std::uint32_t> {
+                for(std::size_t i=0;i<spaceIds.size();++i)if(spaceIds[i]==space)return static_cast<std::uint32_t>(i);
+                if(std::find(unsavable.begin(),unsavable.end(),space)!=unsavable.end())return std::nullopt;
+                auto saved=saved_forms::save(space,directory);
+                if(!saved){unsavable.push_back(space);spdlog::warn("World paint: space {:08X} names no loaded plugin; its stains are not saved",space);return std::nullopt;}
+                spaceIds.push_back(space);spaces.push_back(std::move(*saved));
+                return static_cast<std::uint32_t>(spaceIds.size()-1);
+            };
             // Oldest first, so a load that overflows keeps the newest.
-            const auto count=static_cast<std::uint32_t>(kept.size());
-            io.WriteRecordData(count);
+            std::vector<Saved> stains;stains.reserve(kept.size());
             for(std::size_t n=0;n<kept.size();++n) {
                 const auto& k=kept[(keptNext+n)%kept.size()];
-                const Saved s{{k.point.x,k.point.y,k.point.z},{k.normal.x,k.normal.y,k.normal.z},{k.along.x,k.along.y,k.along.z},
-                    k.halfWidth,k.halfLength,k.layer,now-k.made,k.space};
-                io.WriteRecordData(s);
+                const auto index=indexOf(k.space);
+                if(!index)continue;
+                stains.push_back({{k.point.x,k.point.y,k.point.z},{k.normal.x,k.normal.y,k.normal.z},{k.along.x,k.along.y,k.along.z},
+                    k.halfWidth,k.halfLength,k.layer,now-k.made,*index});
             }
-            spdlog::info("World paint: saved {} stains",count);
+            if(!io.OpenRecord('WPNT',kRecordVersion)){spdlog::error("World paint: the co-save refused its record; world blood is not saved");return;}
+            const auto write=[&](const void* data,std::uint32_t bytes){return io.WriteRecordData(data,bytes);};
+            const auto spaceCount=static_cast<std::uint32_t>(spaces.size()),count=static_cast<std::uint32_t>(stains.size());
+            bool written=io.WriteRecordData(spaceCount);
+            for(const auto& space:spaces)written=written&&saved_forms::write(space,write);
+            written=written&&io.WriteRecordData(count)&&(stains.empty()||io.WriteRecordData(stains.data(),count*static_cast<std::uint32_t>(sizeof(Saved))));
+            if(!written){spdlog::error("World paint: the co-save refused the stains; world blood is not saved");return;}
+            spdlog::info("World paint: saved {} stains in {} spaces (version {})",count,spaceCount,kRecordVersion);
         }catch(...){spdlog::error("World paint: saving the stains failed");}
     }
-    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept {
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t remaining) noexcept {
         try {
             staged.clear();
-            if(version!=1){spdlog::warn("World paint: stain record version {} is not read",version);return;}
+            if(version!=kRecordVersionRawSpaces&&version!=kRecordVersion){spdlog::warn("World paint: stain record version {} is not read",version);return;}
             const float now=clockNow();
+            // Every read stays within the record.
+            const auto get=[&](auto& value) {
+                if(sizeof(value)>remaining)return false;
+                const auto got=io.ReadRecordData(&value,static_cast<std::uint32_t>(sizeof(value)));remaining-=got;return got==sizeof(value);
+            };
+            // Version 2's space table, resolved once per space; empty where it did not resolve.
+            std::vector<std::optional<std::uint32_t>> spaces;
+            if(version==kRecordVersion) {
+                auto* handler=RE::TESDataHandler::GetSingleton();
+                std::uint32_t spaceCount{};
+                if(!handler||!get(spaceCount)||spaceCount>kMaxStains){spdlog::warn("World paint: stain record unreadable");return;}
+                const SavedFormDirectory directory{*handler};
+                const auto raw=[&](void* data,std::uint32_t bytes){return io.ReadRecordData(data,bytes);};
+                spaces.reserve(spaceCount);
+                for(std::uint32_t i=0;i<spaceCount;++i) {
+                    const auto space=saved_forms::read(raw,remaining);
+                    if(!space){spdlog::warn("World paint: stain record cut short in its spaces");return;}
+                    const auto resolved=saved_forms::resolve(*space,directory);
+                    if(resolved||resolved.status==saved_forms::Status::None) {spaces.push_back(resolved.formID);continue;}
+                    spdlog::info("World paint: stains in {} {:06X} dropped: {}",space->file,space->id,saved_forms::statusName(resolved.status));
+                    spaces.push_back(std::nullopt);
+                }
+            }
             std::uint32_t count{};
-            if(io.ReadRecordData(count)!=sizeof(count))return;
+            if(!get(count))return;
             staged.reserve(std::min<std::size_t>(count,kMaxStains));
             std::size_t gone{};
             for(std::uint32_t i=0;i<count;++i) {
                 Saved s{};
-                if(io.ReadRecordData(s)!=sizeof(s))break;
-                const auto space=io.ResolveFormID(s.space);
+                if(!get(s))break;
+                const auto space=version==kRecordVersion?(s.space<spaces.size()?spaces[s.space]:std::nullopt):io.ResolveFormID(s.space);
                 if(!space){++gone;continue;}
                 staged.push_back({{s.point[0],s.point[1],s.point[2]},{s.normal[0],s.normal[1],s.normal[2]},{s.along[0],s.along[1],s.along[2]},
                     s.halfWidth,s.halfLength,static_cast<std::uint16_t>(s.layer),now-s.age,*space});
             }
             if(staged.size()>kMaxStains)staged.erase(staged.begin(),staged.end()-static_cast<std::ptrdiff_t>(kMaxStains));
-            spdlog::info("World paint: loaded {} stains ({} in spaces no longer in the game)",staged.size(),gone);
+            spdlog::info("World paint: loaded {} stains (version {}; {} in spaces no longer in the game)",staged.size(),version,gone);
         }catch(...){staged.clear();spdlog::error("World paint: loading the stains failed");}
     }
     void revert() noexcept {staged.clear();}

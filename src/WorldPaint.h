@@ -61,9 +61,9 @@ namespace scissors::world_paint {
     bool pending() noexcept;          // anything to draw this frame
     void render(const Frame& frame) noexcept;
     // Co-save (game thread): every kept stain with its space and age; load
-    // stages them (record version), adopted by the next publish after the
-    // session's clear, so a restarted game keeps its floors' blood.
+    // stages them (record version and length), adopted by the next publish
+    // after the session's clear, so a restarted game keeps its floors' blood.
     void save(const F4SE::SerializationInterface& io) noexcept;
-    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept;
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t length) noexcept;
     void revert() noexcept;
 }

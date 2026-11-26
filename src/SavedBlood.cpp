@@ -22,8 +22,8 @@ namespace scissors::saved_blood {
             if(!io)return;
             std::uint32_t type{},version{},length{};
             while(io->GetNextRecordInfo(type,version,length)) {
-                if(type==kBodyPaint)surface_paint::load(*io,version);
-                else if(type==kWorldStains)world_paint::load(*io,version);
+                if(type==kBodyPaint)surface_paint::load(*io,version,length);
+                else if(type==kWorldStains)world_paint::load(*io,version,length);
                 else spdlog::warn("Saved blood: unknown co-save record {:08X} skipped",type);
             }
         }

@@ -144,9 +144,9 @@ namespace scissors::surface_paint {
     // Game thread, each update before publish: kept paint back onto shapes in the scene again.
     void restore() noexcept;
     // Co-save (game thread): every shape's paint, ages in seconds; load stages
-    // it (record version), and the next restore after the session's clear adopts it.
+    // it (record version and length), and the next restore after the session's clear adopts it.
     void save(const F4SE::SerializationInterface& io) noexcept;
-    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept;
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t length) noexcept;
     void revert() noexcept;
 
     // How blood ages, the one HLSL definition every blood surface compiles in

@@ -10,11 +10,14 @@
 #include <RE/Bethesda/TESObjectREFRs.h>
 #include <RE/Bethesda/BGSTextureSet.h>
 #include <RE/Bethesda/TESDataHandler.h>
+#include <RE/Bethesda/TESFile.h>
+#include <RE/Bethesda/TESForms.h>
 #include <RE/NetImmerse/NiTexture.h>
 #include <RE/NetImmerse/NiAVObject.h>
 #include <RE/Bethesda/BSGeometry.h>
 #include <F4SE/Interfaces.h>
 #include <REL/Relocation.h>
+#include <RPS/Runtime/SavedForm.h>
 #include <Windows.h>
 #include <psapi.h>
 #include <d3d11.h>
@@ -2458,6 +2461,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     }
 
     namespace {
+        namespace saved_forms=RPS::Runtime::SavedForms;
+        using SavedFormDirectory=saved_forms::EngineFormDirectory<RE::TESDataHandler,RE::TESForm>;
         constexpr std::uint32_t kNameMax=255;
         // BPNT version 2 stores marks and holes as they are. Version 1 stored
         // a hole without its profile and with a collar in radii where the
@@ -2466,8 +2471,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // the energy profiles (LaserBurn, PlasmaBurn), new values in the same
         // fields, which no earlier save holds. A kind or profile a save holds
         // that names none (a corrupted value) is read as blood or a bullet's
-        // entry (readable).
-        constexpr std::uint32_t kRecordVersion=2;
+        // entry (readable). Version 3 stores the actor as a saved form (plugin
+        // and local ID, RPS SavedForm) instead of a raw form ID, which F4SE
+        // cannot remap for light plugins; the rest of an entry is version 2's.
+        constexpr std::uint32_t kRecordVersion=3,kRecordVersionRawActor=2;
+        // Entries dropped on a load are named one by one up to this many.
+        constexpr std::size_t kDroppedLogLines=8;
         struct HoleV1 {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
         static_assert(sizeof(Capsule)==40&&sizeof(Hole)==64&&sizeof(HoleV1)==60,"the co-save stores marks and holes as they are");
         // A version 1 hole's profile, from the collar and ragged edge its
@@ -2494,13 +2503,28 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 all.push_back({p.actor,p.name,p.triangles,{p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count)},
                     {p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount)}});
             for(const auto& s:archive)all.push_back(s);
+            auto* handler=RE::TESDataHandler::GetSingleton();
+            if(!handler){spdlog::error("Surface paint: no data handler; body paint is not saved");return;}
+            const SavedFormDirectory directory{*handler};
+            std::vector<saved_forms::SavedForm> actors;actors.reserve(all.size());
+            std::size_t unsaved{};
+            for(std::size_t i=0;i<all.size();) {
+                if(auto actor=saved_forms::save(all[i].actor,directory)) {actors.push_back(std::move(*actor));++i;continue;}
+                if(unsaved++<kDroppedLogLines)spdlog::warn("Surface paint: actor {:08X} names no loaded plugin; its paint is not saved",all[i].actor);
+                all.erase(all.begin()+static_cast<std::ptrdiff_t>(i));
+            }
             if(!io.OpenRecord('BPNT',kRecordVersion)){spdlog::error("Surface paint: the co-save refused its record; body paint is not saved");return;}
+            const auto write=[&](const void* data,std::uint32_t bytes){return io.WriteRecordData(data,bytes);};
             const auto count=static_cast<std::uint32_t>(all.size());
             io.WriteRecordData(count);
-            for(auto& s:all) {
+            std::size_t marksSaved{},holesSaved{};
+            for(std::size_t i=0;i<all.size();++i) {
+                auto& s=all[i];
                 const auto length=static_cast<std::uint32_t>(std::min<std::size_t>(s.name.size(),kNameMax));
-                io.WriteRecordData(s.actor);io.WriteRecordData(s.triangles);io.WriteRecordData(length);
+                if(!saved_forms::write(actors[i],write)){spdlog::error("Surface paint: the co-save refused an actor; body paint is not saved");return;}
+                io.WriteRecordData(s.triangles);io.WriteRecordData(length);
                 io.WriteRecordData(s.name.data(),length);
+                marksSaved+=s.marks.size();holesSaved+=s.holes.size();
                 // Ages, not times on this session's clock.
                 for(auto& m:s.marks)m.made=now-m.made;
                 for(auto& h:s.holes)h.made=now-h.made;
@@ -2508,43 +2532,69 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 io.WriteRecordData(marks);io.WriteRecordData(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)));
                 io.WriteRecordData(holes);io.WriteRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)));
             }
-            spdlog::info("Surface paint: saved the paint of {} shapes",count);
+            spdlog::info("Surface paint: saved the paint of {} shapes ({} marks, {} holes, version {})",count,marksSaved,holesSaved,kRecordVersion);
         }catch(...){spdlog::error("Surface paint: saving body paint failed");}
     }
-    void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept {
+    void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t remaining) noexcept {
         try {
             staged.clear();
-            if(version!=1&&version!=kRecordVersion){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
+            if(version!=1&&version!=kRecordVersionRawActor&&version!=kRecordVersion){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
+            auto* handler=RE::TESDataHandler::GetSingleton();
+            if(version==kRecordVersion&&!handler){spdlog::error("Surface paint: no data handler; body paint is not loaded");return;}
             const float now=paintClockNow();
+            // Every read stays within the record.
+            const auto read=[&](void* data,std::uint32_t bytes)->std::uint32_t {
+                if(bytes>remaining)return 0;
+                const auto got=io.ReadRecordData(data,bytes);remaining-=got;return got;
+            };
+            const auto get=[&](auto& value){return read(&value,sizeof(value))==sizeof(value);};
+            // SavedForm's reader keeps `remaining` itself.
+            const auto raw=[&](void* data,std::uint32_t bytes){return io.ReadRecordData(data,bytes);};
             std::uint32_t count{};
-            if(io.ReadRecordData(count)!=sizeof(count))return;
-            std::size_t dropped{};
+            if(!get(count))return;
+            std::size_t dropped{},marksLoaded{},holesLoaded{};
             for(std::uint32_t i=0;i<count;++i) {
                 Stored s{};std::uint32_t length{},marks{},holes{};
-                if(io.ReadRecordData(s.actor)!=4||io.ReadRecordData(s.triangles)!=4||io.ReadRecordData(length)!=4||length>kNameMax)break;
+                std::optional<saved_forms::SavedForm> actor;
+                if(version==kRecordVersion) {
+                    actor=saved_forms::read(raw,remaining);
+                    if(!actor)break;
+                }else if(!get(s.actor))break;
+                if(!get(s.triangles)||!get(length)||length>kNameMax)break;
                 s.name.resize(length);
-                if(io.ReadRecordData(s.name.data(),length)!=length||io.ReadRecordData(marks)!=4||marks>kMaxMarks)break;
+                if(read(s.name.data(),length)!=length||!get(marks)||marks>kMaxMarks)break;
                 s.marks.resize(marks);
-                if(io.ReadRecordData(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)))!=marks*sizeof(Capsule))break;
-                if(io.ReadRecordData(holes)!=4||holes>kMaxHoles)break;
+                if(read(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)))!=marks*sizeof(Capsule))break;
+                if(!get(holes)||holes>kMaxHoles)break;
                 if(version==1) {
                     std::vector<HoleV1> old(holes);
-                    if(io.ReadRecordData(old.data(),holes*static_cast<std::uint32_t>(sizeof(HoleV1)))!=holes*sizeof(HoleV1))break;
+                    if(read(old.data(),holes*static_cast<std::uint32_t>(sizeof(HoleV1)))!=holes*sizeof(HoleV1))break;
                     s.holes.reserve(holes);
                     for(const auto& h:old)s.holes.push_back(fromV1(h));
                 }else {
                     s.holes.resize(holes);
-                    if(io.ReadRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                    if(read(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
                 }
-                const auto actor=io.ResolveFormID(s.actor);
-                if(!actor){++dropped;continue;}
-                s.actor=*actor;
+                if(actor) {
+                    const auto resolved=saved_forms::resolve(*actor,SavedFormDirectory{*handler});
+                    if(!resolved) {
+                        if(dropped++<kDroppedLogLines)spdlog::info("Surface paint: paint of {} {:06X} dropped: {}",actor->file,actor->id,saved_forms::statusName(resolved.status));
+                        continue;
+                    }
+                    s.actor=resolved.formID;
+                }else {
+                    const auto remapped=io.ResolveFormID(s.actor);
+                    if(!remapped){++dropped;continue;}
+                    s.actor=*remapped;
+                }
                 readable(s);
                 for(auto& m:s.marks)m.made=now-m.made;
                 for(auto& h:s.holes)h.made=now-h.made;
+                marksLoaded+=s.marks.size();holesLoaded+=s.holes.size();
                 staged.push_back(std::move(s));
             }
-            spdlog::info("Surface paint: loaded the paint of {} shapes ({} of actors no longer in the game)",staged.size(),dropped);
+            spdlog::info("Surface paint: loaded the paint of {} shapes ({} marks, {} holes, version {}; {} of actors no longer in the game)",
+                staged.size(),marksLoaded,holesLoaded,version,dropped);
         }catch(...){staged.clear();spdlog::error("Surface paint: loading body paint failed");}
     }
     void revert() noexcept {staged.clear();}
