@@ -16,6 +16,10 @@ SCISSORS sets the value on an NPC from the blow that killed him
 console) keeps the mod's random choice. BURNT DEATH lines stay as the mod
 made them: its fire perk picks them.
 
+The patch is flagged ESL (light), as Brutal Death is: its one new record,
+the actor value, has a local ID in the light range (0x800), so it takes no
+full plugin slot.
+
 usage: build_brutal_death_patch.py <BrutalDeath.esp> <output .esp>
 """
 import struct
@@ -34,6 +38,7 @@ GROUPS = {
 }
 GET_VALUE = 14  # condition function GetValue
 AVIF_LOCAL = 0x800
+ESL = 0x200  # TES4 record flag: light plugin
 AVIF_EDITOR_ID = "SCISSORS_DeathVoice"
 
 
@@ -175,7 +180,7 @@ def main():
             ("SNAM", b"Brutal Death's death lines follow how SCISSORS read the killing blow. Requires AnotherOne Brutal Death.\0")]
     for name in masters:
         tes4 += [("MAST", name.encode() + b"\0"), ("DATA", struct.pack("<Q", 0))]
-    plugin = Record("TES4", 0, 0, header.vc, header.version, tes4).pack() + b"".join(group.pack() for group in top)
+    plugin = Record("TES4", ESL, 0, header.vc, header.version, tes4).pack() + b"".join(group.pack() for group in top)
     with open(output, "wb") as handle:
         handle.write(plugin)
     names = {SILENT: "silent", QUIET: "quiet", LOUD: "loud"}

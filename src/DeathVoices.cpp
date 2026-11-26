@@ -62,15 +62,18 @@ namespace scissors::death_voices {
         constexpr std::uintptr_t kSourceGetter=0x42C690,kSourceGuard=0x5A3A248,kSource=0x5A3A1F0;
 
         // Logs which line a dying NPC actually says, so a test can tell the
-        // patch did its job. Lives for the process; the source never outlives it.
+        // patch did its job. Only a dead speaker's lines: one hit and still
+        // standing carries a verdict while the hit is handled, and his barks
+        // then (a grunt, a combat line) are no death lines. Lives for the
+        // process; the source never outlives it.
         class LineLog final:public RE::BSTEventSink<TopicInfoEvent> {
         public:
             RE::BSEventNotifyControl ProcessEvent(const TopicInfoEvent& event,RE::BSTEventSource<TopicInfoEvent>*) override {
                 if(event.type!=0||!value)return RE::BSEventNotifyControl::kContinue;
                 auto* actor=event.speaker?event.speaker->As<RE::Actor>():nullptr;
                 if(!actor)return RE::BSEventNotifyControl::kContinue;
+                if(!actor->IsDead(false))return RE::BSEventNotifyControl::kContinue;
                 const float voice=actor->GetActorValue(*value);
-                if(voice==0.0f&&!actor->IsDead(false))return RE::BSEventNotifyControl::kContinue;
                 const auto index=static_cast<std::size_t>(voice);
                 spdlog::info("Death voice line: actor={:08X} line={:08X} value={}",actor->GetFormID(),event.info,index<4?kVoices[index]:"?");
                 return RE::BSEventNotifyControl::kContinue;

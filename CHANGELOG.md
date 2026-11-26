@@ -10,6 +10,11 @@
   air for up to a second and their stains appeared late.
 - The game's blood spray now leaves its stains where its squirts land.
 
+### Changed
+
+- The patch for AnotherOne Brutal Death is its own download, the SCISSORS
+  Brutal Death Patch, and is now an ESL, so it takes no full plugin slot.
+
 ## 1.0.0
 
 First release. This SCISSORS replaces the NPC features that used to live inside
