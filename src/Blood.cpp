@@ -166,8 +166,12 @@ namespace scissors::blood {
         // prior: blows this target took shortly before this one (melee only), which deepen it.
         // humanHead: his race wears the human head (humans and ghouls, not
         // feral ghouls), the only head whose face blunt blows injure (faceBlow).
+        // line, lineDirection, lineToSkin: the stroke's line onSkin searched
+        // (its start, unit direction) and how far along it the skin begins (the
+        // whole search for a line through hair alone): the hair it crossed
+        // first bleeds where it did (surface_paint::throughHair).
         struct Hit {
-            Vec point,outward,velocity,exit,exitOutward,edge;
+            Vec point,outward,velocity,exit,exitOutward,edge,line,lineDirection;float lineToSkin{};
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
             bool skin{},exits{},grazes{},ghoul{},humanHead{};
@@ -597,8 +601,9 @@ namespace scissors::blood {
             decals::Crossing c{};
             if(!crossing(target,hit.point,direction,search,search,c))return;
             hit.skin=true;
-            if(!c.found){hit.point=c.nearPoint;hit.outward=c.nearNormal;return;}
             const Vec start=sub(hit.point,mul(direction,search));
+            hit.line=start;hit.lineDirection=direction;hit.lineToSkin=c.found?c.entry:2.0f*search;
+            if(!c.found){hit.point=c.nearPoint;hit.outward=c.nearNormal;return;}
             hit.point=add(start,mul(direction,c.entry));hit.outward=c.entryNormal;
             if(hit.cause!=Cause::Ballistic)return;
             hit.exits=c.exit-c.entry>=kThroughBody;
@@ -2008,6 +2013,11 @@ namespace scissors::blood {
             shellSurrounds[nextShellSurround++%shellSurrounds.size()]={hit.target,now,point};
             return true;
         }
+        // Hair the stroke's line crossed before the skin, or past an exit,
+        // takes a matted soak there as large as the skin's (startSite), and
+        // a shot's speckle; the wound itself stays on the skin under it.
+        constexpr float kHairSoakStrength=0.85f;
+        float hairSoakOf(float size){return kSoakRadius+kSoakPerSize*size;}
         void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size,double now) {
             if(opening==Opening::None)return;
             Vec into=mul(outward,-1.0f),travel{};
@@ -2016,6 +2026,7 @@ namespace scissors::blood {
             if(opening==Opening::Stab) {
                 const Slit slit=slitOf(hit);
                 surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,surface_paint::HoleProfile::Slit);
+                surface_paint::throughHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,hairSoakOf(size),kHairSoakStrength,0.0f,0.0f);
                 surface_paint::halo(actor,point,std::clamp(kStabHaloEnds*slit.halfLength+kStabHaloBase,kStabHaloMin,kStabHaloMax),kStabHalo);
                 return;
             }
@@ -2026,6 +2037,8 @@ namespace scissors::blood {
             const float entry=(bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size)*kHoleShown;
             if(opening==Opening::Entry) {
                 surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,surface_paint::HoleProfile::BulletEntry);
+                const float speckled=hit.cause==Cause::Shotgun?kShellSpeckle*0.5f:std::clamp(entry*(kEntrySpeckleRadii+kEntrySpecklePerEnergy*e),kEntrySpeckleMin,kEntrySpeckleMax);
+                surface_paint::throughHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,hairSoakOf(size),kHairSoakStrength,speckled,kEntrySpeckle);
                 if(hit.cause==Cause::Shotgun) {
                     if(!shellSurround(hit,point,now))return;
                     surface_paint::halo(actor,point,kShellHalo,kShellHaloStrength);
@@ -2040,6 +2053,8 @@ namespace scissors::blood {
             const float ragged=kEntryRagged+(kExitRagged-kEntryRagged)*(bore.known?std::clamp(bore.energy/kExitRaggedEnergy,0.0f,1.0f):0.3f);
             const float exit=entry*growth;
             surface_paint::hole(actor,point,into,Vec{},exit,exit,kExitDepth,ragged,surface_paint::HoleProfile::BulletExit);
+            surface_paint::throughHair(actor,point,hit.lineDirection,kUnderHair,hairSoakOf(size),kHairSoakStrength,
+                std::clamp(exit*(kExitSpeckleRadii+kExitSpecklePerEnergy*e),kExitSpeckleMin,kExitSpeckleMax),kExitSpeckle);
             surface_paint::halo(actor,point,std::clamp(exit*(kExitHaloRadii+kExitHaloPerEnergy*e),kExitHaloMin,kExitHaloMax),std::clamp(0.35f+0.1f*e,0.35f,0.65f));
             surface_paint::speckle(actor,point,std::clamp(exit*(kExitSpeckleRadii+kExitSpecklePerEnergy*e),kExitSpeckleMin,kExitSpeckleMax),kExitSpeckle);
         }

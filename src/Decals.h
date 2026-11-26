@@ -76,17 +76,34 @@ namespace scissors::decals {
     // drawn index list / 3) and the point's barycentric weights on it.
     struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};std::uint32_t triangle{};RE::NiPoint3 weights{};};
     // Skin: opaque shapes only (bodies, clothing, armour). SkinAndHair: also
-    // the hair overlays lying on the skin (hairOverlay), which are drawn after
-    // the paint and take their own copy of it. BareSkin: only the opaque
-    // shapes that are bare skin (bareSkin).
+    // hair (hair: overlays and strands), which takes its own copy of the
+    // paint where it lies. BareSkin: only the opaque shapes that are bare
+    // skin (bareSkin).
     enum class Surfaces : std::uint8_t {Skin,SkinAndHair,BareSkin};
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept;
-    // A hair, stubble or hairline layer: skinned geometry whose lighting
-    // shader tints it from the hair palette (shader flag bit 4 or 18) and
-    // whose alpha property blends (flags bit 0). The engine draws it blended
-    // over the lit scene, after surface paint has written the G-buffer, so
-    // it hides the paint on the skin below it. Same threads as bindPoints.
+    // Hair: skinned geometry whose lighting shader tints it from the hair
+    // palette (shader flag bit 4) or the hair tint (bit 18), with an alpha
+    // property, no eye data. Vanilla FaceGen heads carry it as separate
+    // BSDynamicTriShapes (HairFemale31, HairMale15_Hairline, BigBeard12...),
+    // chargen heads as BSSubIndexTriShapes. Two kinds, by the alpha
+    // property's flags:
+    // - an overlay (hairOverlay: blends, bit 0; the hairlines, alpha 10ED):
+    //   drawn blended over the lit scene, after surface paint has written the
+    //   G-buffer, so it hides the paint on the skin below it;
+    // - strands (hairStrands: tests, bit 9, and does not blend; the hair and
+    //   beards themselves, alpha 12EC, threshold 90): drawn alpha tested into
+    //   the G-buffer.
+    // Same threads as bindPoints.
     bool hairOverlay(const RE::NiAVObject* shape) noexcept;
+    bool hairStrands(const RE::NiAVObject* shape) noexcept;
+    bool hair(const RE::NiAVObject* shape) noexcept;
+    // Where a line from `start` along `direction`, within `length`, crosses
+    // the actor's hair as posed now: per hair shape it crosses, the first and
+    // last crossing's distance and bind point (a full head of hair is layered
+    // cards a few units deep). Same threads as crossSkin; returns how many
+    // were written.
+    struct HairCrossing {RE::NiAVObject* shape{};float first{},last{};RE::NiPoint3 firstBind{},lastBind{};};
+    std::size_t crossHair(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairCrossing* out,std::size_t capacity) noexcept;
     // Bare skin: a skinned shape whose lighting shader renders it with the
     // engine's skin-tint or face material (the race's skin colour), which the
     // engine picks from the skin-tint and face shader flags; clothing, armour

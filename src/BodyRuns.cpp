@@ -119,9 +119,10 @@ namespace scissors::body_runs {
             std::uint32_t triangle{};P weights{};int entryEdge{-1};
             float volume{},full{},age{},life{},seed{};
             surface_paint::Mark open{};P openStart{},openDirection{},head{};bool directed{};
-            // On a FaceGen part a hair overlay can lie over the trail: the
-            // trail's copy on it (surface_paint::hairTrail) and the head in world space.
-            bool onHead{};surface_paint::Mark hairOpen{};P world{};
+            // On a FaceGen part hair can lie over the trail: the trail's copy
+            // on it (surface_paint::hairTrail), the head in world space and the
+            // skin's outward normal there.
+            bool onHead{};surface_paint::HairTrail hairOpen{};P world{},outward{};
         };
         std::array<Run,kMaxRuns> runs{};
         std::uint64_t started{},refused{},walked{},crossings{};
@@ -144,9 +145,17 @@ namespace scissors::body_runs {
             const std::uint16_t* v=&posed.indices[r.triangle*3];
             return blend(posed.world[v[0]],posed.world[v[1]],posed.world[v[2]],r.weights);
         }
+        // The skin's outward normal at the run's triangle, as posed now.
+        P outwardOf(const Run& r,const decals::PosedShape& posed,const Topology& topology) {
+            const std::uint16_t* v=&posed.indices[r.triangle*3];
+            if(v[0]>=posed.world.size()||v[1]>=posed.world.size()||v[2]>=posed.world.size())return {};
+            const P n=cross(sub(posed.world[v[1]],posed.world[v[0]]),sub(posed.world[v[2]],posed.world[v[0]]));
+            const float l=length(n);
+            return l>1e-6f?mul(n,(topology.flip[r.triangle]?-1.0f:1.0f)/l):P{};
+        }
         // The trail: the open mark stretches to the head until it is long or
         // the run bends, then a new mark starts where the head was.
-        void paintTrail(Run& r,RE::Actor& actor,const P& next,const P& worldNext) {
+        void paintTrail(Run& r,RE::Actor& actor,const P& next,const P& worldNext,const P& outward) {
             const P span=sub(next,r.openStart);const float reach=length(span);
             if(!r.directed&&reach>0.3f){r.openDirection=mul(span,1.0f/reach);r.directed=true;}
             const bool bent=r.directed&&reach>0.3f&&dot(mul(span,1.0f/reach),r.openDirection)<kMarkBendCos;
@@ -156,13 +165,16 @@ namespace scissors::body_runs {
                 r.openStart=r.head;r.directed=false;
             }
             else surface_paint::extend(r.open,next,strengthOf(r));
-            if(r.onHead)r.hairOpen=surface_paint::hairTrail(actor,fresh?surface_paint::Mark{}:r.hairOpen,r.world,worldNext,radiusOf(r),strengthOf(r));
-            r.head=next;r.world=worldNext;
+            if(r.onHead) {
+                if(fresh)r.hairOpen={};
+                surface_paint::hairTrail(actor,r.hairOpen,r.world,worldNext,outward,radiusOf(r),strengthOf(r));
+            }
+            r.head=next;r.world=worldNext;r.outward=outward;
         }
         void finish(Run& r,End why,RE::Actor* actor) {
             if(actor&&(why==End::Level||why==End::Hollow)) {
                 surface_paint::mark(*actor,r.shape.get(),r.head,r.head,radiusOf(r)*kPoolGrowth,strengthOf(r));
-                if(r.onHead)(void)surface_paint::hairTrail(*actor,{},r.world,r.world,radiusOf(r)*kPoolGrowth,strengthOf(r));
+                if(r.onHead){surface_paint::HairTrail pool{};surface_paint::hairTrail(*actor,pool,r.world,r.world,r.outward,radiusOf(r)*kPoolGrowth,strengthOf(r));}
             }
             ++ended[static_cast<std::size_t>(why)];
             r=Run{};
@@ -279,7 +291,12 @@ namespace scissors::body_runs {
             r.head=r.openStart=nearest->bind;
             r.open=surface_paint::mark(actor,nearest->shape,r.head,r.head,radiusOf(r),strengthOf(r));
             r.onHead=decals::faceGenShape(nearest->shape);r.world=point;
-            if(r.onHead)r.hairOpen=surface_paint::hairTrail(actor,{},point,point,radiusOf(r),strengthOf(r));
+            if(r.onHead) {
+                decals::PosedShape posed{};
+                if(decals::posedShape(nearest->shape,posed)&&static_cast<std::size_t>(r.triangle)*3+2<posed.indices.size())
+                    r.outward=outwardOf(r,posed,topologyFor(nearest->shape,posed));
+                surface_paint::hairTrail(actor,r.hairOpen,point,point,r.outward,radiusOf(r),strengthOf(r));
+            }
             *slot=std::move(r);
             ++started;
             return true;
@@ -302,7 +319,7 @@ namespace scissors::body_runs {
                 P fellAt{};
                 End why=walk(r,posed,topology,dt,fellAt);
                 ++walked;
-                if(r.triangle<posed.indices.size()/3)paintTrail(r,*actor,bindHead(r,posed),worldHead(r,posed));
+                if(r.triangle<posed.indices.size()/3)paintTrail(r,*actor,bindHead(r,posed),worldHead(r,posed),outwardOf(r,posed,topology));
                 if(why==End::Count&&r.volume<=0.0f)why=End::Spent;
                 if(why==End::Fell&&fallen<capacity)falls[fallen++]={fellAt,r.victim};
                 if(why!=End::Count)finish(r,why,actor);

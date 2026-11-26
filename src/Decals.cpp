@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <spdlog/spdlog.h>
 #include <unordered_map>
 #include <utility>
@@ -1122,7 +1123,7 @@ namespace scissors::decals {
                 return;
             }
             if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return;
-            if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hairOverlay(static_cast<const RE::NiAVObject*>(object))))return;
+            if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hair(static_cast<const RE::NiAVObject*>(object))))return;
             if(out.surfaces==Surfaces::BareSkin&&!bareSkin(static_cast<const RE::NiAVObject*>(object)))return;
             // FaceGen parts (dynamic, positions in their dynamic block) count too.
             const auto desc=engine.vertexDesc(object);
@@ -1202,7 +1203,7 @@ namespace scissors::decals {
             }
             if(at<std::uint64_t>(object,0x108)&1)note.outcome=ShapeOutcome::Culled;
             else if(!at<void*>(object,kSkin))note.outcome=ShapeOutcome::NotSkinned;
-            else if(alpha&&!hairOverlay(note.shape))note.outcome=ShapeOutcome::Alpha;
+            else if(alpha&&!hair(note.shape))note.outcome=ShapeOutcome::Alpha;
             else if(desc&kEyeData)note.outcome=ShapeOutcome::EyeData;
             else if(!(desc&kHasPosition)&&!vcall<void*>(object,0x58))note.outcome=ShapeOutcome::NoPositions;
             else {
@@ -1251,18 +1252,108 @@ namespace scissors::decals {
         try {bindTree(skin,point,reach,result,0);}catch(...) {return 0;}
         return result.count;
     }
+    namespace {
+        // A hair shape's alpha property flags (NiAlphaProperty +0x28: bit 0
+        // blends, bit 9 tests), or nullopt when the shape is not hair: skinned,
+        // drawn by the lighting shader with the hair palette or hair tint, an
+        // alpha property, no eye data.
+        constexpr std::uint16_t kAlphaBlends=1,kAlphaTests=1u<<9;
+        std::optional<std::uint16_t> hairAlpha(const RE::NiAVObject* shape) {
+            if(!faces||!shape)return std::nullopt;
+            try {
+                auto* object=const_cast<RE::NiAVObject*>(shape);
+                if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return std::nullopt;
+                void* alpha=at<void*>(object,kAlpha);void* shader=at<void*>(object,kShader);
+                const auto vtable=lightingShaderVtable();
+                if(!alpha||!shader||!vtable||at<std::uintptr_t>(shader,0)!=vtable)return std::nullopt;
+                if(engine.vertexDesc(object)&kEyeData)return std::nullopt;
+                if(!(at<std::uint64_t>(shader,kShaderFlags)&(kPaletteTint|kHairTint)))return std::nullopt;
+                return at<std::uint16_t>(alpha,kAlphaFlags);
+            }catch(...){return std::nullopt;}
+        }
+    }
     bool hairOverlay(const RE::NiAVObject* shape) noexcept {
-        if(!faces||!shape)return false;
-        try {
-            auto* object=const_cast<RE::NiAVObject*>(shape);
-            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return false;
-            void* alpha=at<void*>(object,kAlpha);void* shader=at<void*>(object,kShader);
-            const auto vtable=lightingShaderVtable();
-            if(!alpha||!shader||!vtable||at<std::uintptr_t>(shader,0)!=vtable)return false;
-            if(!(at<std::uint16_t>(alpha,kAlphaFlags)&1))return false;
-            if(engine.vertexDesc(object)&kEyeData)return false;
-            return (at<std::uint64_t>(shader,kShaderFlags)&(kPaletteTint|kHairTint))!=0;
-        }catch(...){return false;}
+        const auto flags=hairAlpha(shape);
+        return flags&&(*flags&kAlphaBlends);
+    }
+    bool hairStrands(const RE::NiAVObject* shape) noexcept {
+        const auto flags=hairAlpha(shape);
+        return flags&&!(*flags&kAlphaBlends)&&(*flags&kAlphaTests);
+    }
+    bool hair(const RE::NiAVObject* shape) noexcept {
+        const auto flags=hairAlpha(shape);
+        return flags&&(*flags&(kAlphaBlends|kAlphaTests));
+    }
+    namespace {
+        struct HairOut {HairCrossing* crossings{};std::size_t capacity{},count{};};
+        // One hair shape's first and last crossing of the line, posed as now,
+        // each carried into its bind space by the triangle's barycentrics.
+        void crossHairMesh(void* object,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairOut& out) {
+            const auto* mesh=skinnedMesh(object);
+            if(!mesh||mesh->bind.size()!=mesh->world.size())return;
+            const auto& world=mesh->world;
+            const std::uint32_t vertices=mesh->vertices,triangles=mesh->triangles;
+            const auto* indices=mesh->indices.data();
+            thread_local std::vector<std::uint8_t> byLine;
+            byLine.resize(vertices);
+            const float edge=longestEdgeOf(*mesh),edge2=edge*edge;
+            for(std::uint32_t i=0;i<vertices;++i) {
+                const auto rel=difference(world[i],start);
+                const float along=std::clamp(dot(rel,direction),0.0f,length);
+                const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
+                byLine[i]=dot(aside,aside)<=edge2;
+            }
+            struct Hit {float distance{};std::uint32_t triangle{};float u{},v{};};
+            Hit first{},last{};bool found=false;
+            for(std::uint32_t t=0;t<triangles;++t) {
+                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
+                if(i0>=vertices||i1>=vertices||i2>=vertices||!(byLine[i0]|byLine[i1]|byLine[i2]))continue;
+                const auto& p0=world[i0];const auto e1=difference(world[i1],p0),e2=difference(world[i2],p0);
+                // Moller-Trumbore, both faces: hair cards are two-sided.
+                const auto pv=cross(direction,e2);const float det=dot(e1,pv);
+                if(std::abs(det)<1.0e-8f)continue;
+                const float inverse=1.0f/det;const auto s=difference(start,p0);
+                const float u=dot(s,pv)*inverse;if(u<0.0f||u>1.0f)continue;
+                const auto q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
+                const float distance=dot(e2,q)*inverse;if(distance<0.0f||distance>length)continue;
+                if(!found||distance<first.distance)first={distance,t,u,v};
+                if(!found||distance>last.distance)last={distance,t,u,v};
+                found=true;
+            }
+            if(!found)return;
+            const auto bindOf=[&](const Hit& h) {
+                const auto &a=mesh->bind[indices[h.triangle*3]],&b=mesh->bind[indices[h.triangle*3+1]],&c=mesh->bind[indices[h.triangle*3+2]];
+                const float w=1.0f-h.u-h.v;
+                return RE::NiPoint3{a.x*w+b.x*h.u+c.x*h.v,a.y*w+b.y*h.u+c.y*h.v,a.z*w+b.z*h.u+c.z*h.v};
+            };
+            out.crossings[out.count++]={static_cast<RE::NiAVObject*>(object),first.distance,last.distance,bindOf(first),bindOf(last)};
+        }
+        void crossHairTree(void* object,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairOut& out,int depth) {
+            if(!object||depth>16||out.count==out.capacity||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
+            if(at<std::uint64_t>(object,0x108)&1)return; // app culled
+            if(void* node=vcall<void*>(object,0x20)) {
+                auto** children=at<void**>(node,0x168);
+                const auto count=at<std::uint16_t>(node,0x172);
+                for(std::uint16_t i=0;children&&i<count;++i)crossHairTree(children[i],start,direction,length,out,depth+1);
+                return;
+            }
+            if(!hair(static_cast<const RE::NiAVObject*>(object)))return;
+            const auto desc=engine.vertexDesc(object);
+            if(!(desc&kHasPosition)&&!vcall<void*>(object,0x58))return;
+            const auto& bound=at<std::array<float,4>>(object,kWorldBound);
+            const RE::NiPoint3 offset{bound[0]-start.x,bound[1]-start.y,bound[2]-start.z};
+            const float along=dot(offset,direction);
+            const RE::NiPoint3 aside{offset.x-direction.x*along,offset.y-direction.y*along,offset.z-direction.z*along};
+            if(!std::isfinite(bound[3])||dot(aside,aside)>bound[3]*bound[3])return;
+            crossHairMesh(object,start,direction,length,out);
+        }
+    }
+    std::size_t crossHair(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairCrossing* out,std::size_t capacity) noexcept {
+        RE::NiPoint3 along{};
+        if(!faces||!skin||!out||!capacity||!unit(direction,along)||!(length>0.0f))return 0;
+        HairOut result{out,capacity,0};
+        try {crossHairTree(skin,start,along,length,result,0);}catch(...) {return 0;}
+        return result.count;
     }
     bool bareSkin(const RE::NiAVObject* shape) noexcept {
         if(!faces||!shape)return false;

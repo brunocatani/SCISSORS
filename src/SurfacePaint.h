@@ -1,5 +1,8 @@
 #pragma once
 #include <RE/NetImmerse/NiPoint.h>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace RE { class Actor; }
 namespace F4SE { class SerializationInterface; }
@@ -41,7 +44,9 @@ namespace scissors::surface_paint {
     // cavities; without them the cavities keep flat colours.
     void loadFlesh() noexcept;
     // Game thread. Blood soaks into the skin around point (world), radius in
-    // game units, strength 0..1, on every body shape of the actor it reaches.
+    // game units, strength 0..1, on every body shape of the actor it reaches,
+    // and outward into the hair over it: on each hair shape the skin's
+    // outward normal there crosses, from its innermost layer to its outermost.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
     // Game thread. A bruise under the skin around point, as soak lays blood
     // (a red flush that spreads and darkens to blue-purple over minutes, never
@@ -77,11 +82,22 @@ namespace scissors::surface_paint {
     void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,HoleProfile profile) noexcept;
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
-    // Game thread. A run's trail carried onto the hair overlay lying over the
-    // skin at `to` (world), which would hide it: extends `open` while it is
-    // still on that overlay, else starts a new mark there from `from`. An
-    // empty handle where no overlay lies.
-    Mark hairTrail(RE::Actor& actor,const Mark& open,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
+    // Game thread. A run's trail carried onto the hair over the skin at `to`
+    // (world), outward the skin's outward normal there: on each hair shape the
+    // normal crosses (decals::crossHair), at that shape's outermost crossing,
+    // its visible top, or else on an overlay within reach of the skin point.
+    // `open` holds the trail's mark on each shape: one still on its shape is
+    // extended, any other shape takes a new mark from `from`; shapes no longer
+    // over the run drop out. Empty where no hair lies.
+    inline constexpr std::size_t kHairLayers=4;
+    using HairTrail=std::array<Mark,kHairLayers>;
+    void hairTrail(RE::Actor& actor,HairTrail& open,const RE::NiPoint3& from,const RE::NiPoint3& to,const RE::NiPoint3& outward,float radius,float strength) noexcept;
+    // Game thread. A stroke's line through the actor's hair before it reaches
+    // the skin (or past an exit): on each hair shape it crosses within
+    // `length` of start, a matted soak from its first crossing to its last
+    // (radius as the wound's soak takes, strength 0..1), and where
+    // speckleRadius is above zero a shot's speckle at the first crossing.
+    void throughHair(RE::Actor& actor,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float radius,float strength,float speckleRadius,float speckleStrength) noexcept;
     // Game thread, every frame: what the next world render paints.
     void publish() noexcept;
     // Game thread, first frame after a save load or new game.
