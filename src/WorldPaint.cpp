@@ -123,6 +123,7 @@ Out main(VOut v) {
     }
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
+    uint traceStage = 0;
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -138,21 +139,26 @@ Out main(VOut v) {
         uint3 nd = nodes[node];
         if (nd.z >= newer || nd.z < table.w) break;
         newer = nd.z; node = nd.y;
+        traceStage = max(traceStage, 1u);
         Stain s = stains[nd.x];
         float3 d = p - s.centre.xyz;
         float halfWidth = s.centre.w, halfLength = s.normal.w;
         // The same surface: near the stain's plane and facing as it does.
         if (abs(dot(d, s.normal.xyz)) > max(1.0, 0.35 * max(halfWidth, halfLength))) continue;
+        traceStage = max(traceStage, 2u);
         if (abs(dot(n, s.normal.xyz)) < 0.6) continue;
+        traceStage = max(traceStage, 3u);
         float3 across = cross(s.normal.xyz, s.along.xyz);
         float2 uv = float2(dot(d, across) / halfWidth, dot(d, s.along.xyz) / halfLength);
         if (any(abs(uv) > 1.0)) continue;
+        traceStage = max(traceStage, 4u);
         float2 st = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5);
         float2 gx = float2(dot(pdx, across) / halfWidth, -dot(pdx, s.along.xyz) / halfLength) * 0.5;
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
         float edge = clamp(max(length(gx), length(gy)) * 256.0 * 0.05, 0.04, 0.3);
         float a = smoothstep(0.67 - edge, 0.67 + edge, texel.a) * s.look.y;
+        if (a > 0.01) traceStage = 5u;
         float w = wetness(s.look.x);
         colour += keep * a * pow(saturate(texel.rgb), 2.2) * lerp(0.55, 1.0, w);
         wet = max(wet, a * w);
@@ -190,13 +196,16 @@ Out main(VOut v) {
     float cover = 1.0 - keep;
     // TEMPORARY TRACE: every pixel tinted by the world cube its rebuilt
     // position falls in (grey checker), green where that cube has stains
-    // filed, red where a stain matches.
+    // filed; past that the furthest test any of its stains passed: yellow
+    // walked, orange its plane, magenta facing, cyan inside, red covered.
     float3 traceWorld = p + anchor.xyz;
     int3 traceCube = int3(floor(traceWorld / anchor.w));
     float traceCheck = ((traceCube.x + traceCube.y + traceCube.z) & 1) != 0 ? 0.15 : 0.6;
     float3 traceBase = found ? float3(0.0, traceCheck, 0.0) : float3(traceCheck, traceCheck, traceCheck);
+    static const float3 traceStages[6] = { float3(0, 0, 0), float3(1, 1, 0), float3(1, 0.5, 0), float3(1, 0, 1), float3(0, 1, 1), float3(1, 0, 0) };
+    if (traceStage > 0) traceBase = traceStages[traceStage];
     Out o;
-    o.albedo = float4(lerp(traceBase, float3(1.0, 0.0, 0.0), saturate(cover * 4.0)), 0.6);
+    o.albedo = float4(traceBase, 0.8);
     o.material = float4(0.0, 0.0, 0.0, 0.0);
     o.specular = float4(0.0, 0.0, 0.0, 0.0);
     return o;
