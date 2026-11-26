@@ -166,7 +166,8 @@ Out main(In v) {
         // count.x marks, count.y holes; clock: now, wet and dry seconds. Each
         // mark three rows of t5: (start, radius), (end, strength), (made,
         // kind); each hole four rows of t6: (centre, radius across), (axis
-        // into the body, depth), (across, radius to the side), (made, ragged).
+        // into the body, depth), (across, radius to the side), (made, ragged,
+        // band, profile).
         // A pixel tests only the marks and holes that can reach it: t7 is a
         // grid over the paint's bind-space bounds (grid: origin, cell size;
         // cells: dims, cell count), each cell's mark range (offset, count) at
@@ -224,10 +225,33 @@ float3 bruiseTint(float age) {
     float3 c = lerp(float3(0.80, 0.45, 0.42), float3(0.55, 0.30, 0.42), smoothstep(10.0, 60.0, age));
     return lerp(c, float3(0.42, 0.30, 0.48), smoothstep(60.0, 180.0, age));
 }
+// One droplet of a blood speckle (mark kind 2) at p, from a lattice of
+// bind-space cells of `size`: a cell holds a droplet when its hash falls
+// under `density`, of radius up to `largest`, centred where it stays inside
+// its cell, so a point tests its own cell only and the speckle is a function
+// of the bind position alone. footprint, the pixel's size in bind space,
+// softens a droplet's edge and fades one smaller than a pixel to its share
+// of it, so far droplets do not sparkle.
+float droplet(float3 p, float size, float largest, float density, float footprint) {
+    float3 c = floor(p / size);
+    // One hash decides whether the cell has a droplet and, below density, how big it is.
+    float roll = hash(c + 93.1);
+    if (roll >= density) return 0.0;
+    float r = largest * (0.35 + 0.65 * roll / density);
+    float margin = largest / size;
+    float3 centre = (c + margin + float3(hash(c), hash(c + 17.3), hash(c + 41.7)) * (1.0 - 2.0 * margin)) * size;
+    float d = distance(p, centre);
+    return saturate((r - d) / max(footprint, r * 0.35) + 0.5) * saturate(r / max(footprint, 1e-4));
+}
+// The fine droplets (5 mm cells, up to 1.3 mm across) and the few larger ones
+// (19 mm cells, up to 4 mm) that a speckle of this density lays here.
+float speckleAt(float3 p, float density, float footprint) {
+    return max(droplet(p, 0.35, 0.09, density * 0.8, footprint), droplet(p, 1.3, 0.28, density * 0.25, footprint));
+}
 // The marks covering a point: blood cover and how much of it is wet, and the
-// strongest bruise with its age.
+// strongest bruise with its age. footprint: the pixel's size in bind space.
 struct Marks { float cover, wet, bruise, bruiseAge; };
-Marks marksAt(float3 p, uint cell) {
+Marks marksAt(float3 p, uint cell, float footprint) {
     Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
     float rim = (noise(p * 0.7) - 0.5) * 0.6;
@@ -237,6 +261,14 @@ Marks marksAt(float3 p, uint cell) {
         float3 a = head.xyz, ab = tail.xyz - a;
         float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
         float d = distance(p, a + ab * t) / head.w;
+        if (made.y > 1.5) {
+            // A speckle: blood like any mark, but in droplets that thin to none at its radius.
+            if (d >= 1.0) continue;
+            float c = speckleAt(p, tail.w * (1.0 - d) * (1.0 - d), footprint);
+            k.cover = max(k.cover, c);
+            k.wet = max(k.wet, c * wetness(made.x));
+            continue;
+        }
         if (made.y > 0.5) {
             // A bruise: soft and mottled, it spreads and deepens over two minutes.
             float age = clock.x - made.x;
@@ -264,14 +296,60 @@ float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, fl
     float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
     return sqrt(x * x + y * y) / (1.0 - 0.45 * saturate(dot(q, axis) / depth));
 }
+// How far past an opening's edge a point lies, in game units: its normalised
+// radius past the edge (open - 1, ragged included) times the opening's own
+// radius in the point's direction round the axis. A band measured in radii
+// would be a hair across a slit and long past its ends; this is as wide
+// everywhere round it.
+float edgeGap(float3 q, float3 major, float3 minor, float rMajor, float rMinor, float open) {
+    float x = dot(q, major), y = dot(q, minor);
+    return (open - 1.0) * length(float2(x, y)) / max(length(float2(x / rMajor, y / rMinor)), 1e-3);
+}
+// The damaged skin round an opening, by what made it (row 3 .w,
+// HoleProfile: bullet entry, bullet exit, crater, slit, split): a torn lip
+// at the edge, kLipShare of the band wide and wandering by kLipUneven,
+// darkest and wet; past it the band (row 3 .z, game units) from its inner to
+// its outer colour, fading into the skin with a mottled edge torn by
+// kBandTear. Nothing shows past kBandReach bands (buildGrid's reach). Linear
+// colours. The entry is the reference: a tight collar nearly black at the
+// edge. Exits and craters are everted and torn: a wide, uneven raw red lip.
+// A slit has a thin wet dark-red lip and almost no band; a split's edges are
+// bruised and swollen, dull red-purple.
+static const float kBandReach = 1.5;
+static const float kLipShare[5] = { 0.35, 0.55, 0.5, 0.5, 0.3 };
+static const float kLipUneven[5] = { 0.3, 0.9, 1.0, 0.4, 0.5 };
+static const float kBandTear[5] = { 0.0, 0.45, 0.6, 0.1, 0.2 };
+static const float kBandOpacity[5] = { 0.95, 0.8, 0.85, 0.35, 0.65 };
+static const float3 kLipColour[5] = { float3(0.010, 0.0015, 0.001), float3(0.20, 0.012, 0.010), float3(0.17, 0.010, 0.008), float3(0.085, 0.006, 0.005), float3(0.07, 0.010, 0.012) };
+static const float3 kBandInner[5] = { float3(0.020, 0.004, 0.003), float3(0.24, 0.035, 0.028), float3(0.22, 0.030, 0.024), float3(0.20, 0.05, 0.04), float3(0.16, 0.040, 0.070) };
+static const float3 kBandOuter[5] = { float3(0.050, 0.012, 0.009), float3(0.30, 0.09, 0.07), float3(0.28, 0.08, 0.065), float3(0.30, 0.12, 0.10), float3(0.26, 0.10, 0.14) };
+struct Surround { float3 colour; float alpha, wet; };
+Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, float fresh) {
+    Surround s;
+    profile = min(profile, 4u);
+    // Two noises: the band's mottle, which also sets the lip's width, and a finer one that tears both.
+    float mottle = noise(p * 6.0 + k * 3.1) - 0.5;
+    float tear = (noise(p * 9.0 + k * 1.7) - 0.5) * kBandTear[profile];
+    float t = saturate(gap / band + mottle * 0.3 + tear);
+    float lip = band * kLipShare[profile] * (1.0 + mottle * kLipUneven[profile]);
+    float lipped = 1.0 - smoothstep(0.6, 1.0, gap / max(lip, 1e-3) + tear);
+    float banded = (1.0 - smoothstep(0.35, 1.0, t)) * kBandOpacity[profile];
+    s.colour = lerp(lerp(kBandInner[profile], kBandOuter[profile], smoothstep(0.0, 0.7, t)), kLipColour[profile], lipped);
+    s.alpha = max(lipped * 0.97, banded);
+    // The lip is wet; the band keeps a dull sheen (a wet gloss lit abraded skin orange).
+    s.wet = fresh * max(lipped * 0.55, banded * 0.25);
+    return s;
+}
 )";
         constexpr char kPixelShader[]=R"(
 Out main(In i) {
+    // The pixel's size in bind space, taken before any discard (speckleAt).
+    float footprint = max(length(ddx(i.bind)), length(ddy(i.bind)));
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
     if (gridList[2 * cell + 1] == 0) discard;
     if (sceneBehind(i) > kSceneTolerance) discard;
-    Marks k = marksAt(i.bind, cell);
+    Marks k = marksAt(i.bind, cell, footprint);
     if (k.cover <= 0.01 && k.bruise <= 0.01) discard;
     float wet = k.wet;
     Out o;
@@ -289,11 +367,10 @@ Out main(In i) {
         // 14 steps until it meets the wall or the bottom, and shows the wall
         // at that depth: torn skin, fat, muscle, then dark, darker the deeper
         // (1 - 0.85 depth / max), so the opening reads as a hole. Around it
-        // lies its collar (row 3 .z, in radii past the opening): the abraded,
-        // bruised skin a bullet's entry leaves, nearly black at the opening and
-        // dark red-brown as it fades into the skin; an exit's and a blade's
-        // are narrow. The colour, gloss and specular replace the skin's (alpha
-        // blend): the cavity is matte, the fresh collar keeps a little sheen.
+        // lies its surround (surroundOf, by the hole's profile): the torn lip
+        // and the abraded or bruised band past it, measured in game units
+        // from the edge (edgeGap). The colour, gloss and specular replace the
+        // skin's (alpha blend): the cavity is matte, the fresh lip wet.
         // The walls take the game's own flesh where it loaded (count.z bit 0):
         // the meat cap's texture below the fat, the collar's (the fat and
         // torn edge of a stump) in the fat layer, wrapped round the cavity
@@ -338,19 +415,14 @@ Out main(In i) {
         // of a shot, on the same line) the hole's cone does not reach.
         if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
-        float ragged = (noise(i.bind * 2.5 + k * 7.31) - 0.5) * hole[k * 4 + 3].y;
-        open += ragged;
-        float collar = hole[k * 4 + 3].z;
-        if (open > 1.0 + collar) continue;
-        float fresh = wetness(hole[k * 4 + 3].x);
+        float4 lay = hole[k * 4 + 3];
+        open += (noise(i.bind * 2.5 + k * 7.31) - 0.5) * lay.y;
+        float fresh = wetness(lay.x);
         if (open >= 1.0) {
-            // The collar: darkest at the opening, fading into the skin with a
-            // mottled edge.
-            float t = saturate((open - 1.0) / collar + (noise(i.bind * 6.0 + k * 3.1) - 0.5) * 0.3);
-            float rim = (1.0 - smoothstep(0.35, 1.0, t)) * 0.95;
-            float3 shade = lerp(float3(0.010, 0.0015, 0.001), float3(0.050, 0.012, 0.009), smoothstep(0.0, 0.7, t));
-            // A dull sheen: the abraded skin is drying, and a wet gloss lit it orange.
-            if (rim > alpha) { alpha = rim; colour = shade; wet = max(wet, fresh * rim * 0.35); }
+            float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
+            if (gap > lay.z * kBandReach) continue;
+            Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, k, fresh);
+            if (s.alpha > alpha) { alpha = s.alpha; colour = s.colour; wet = max(wet, s.wet); }
             continue;
         }
         float along = dot(v, axis);
@@ -402,28 +474,36 @@ SamplerState hairSampler : register(s0);
 // The vertex outputs in their order up to texcoord, so the registers match.
 struct HairIn { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; };
 float4 main(HairIn i) : SV_Target0 {
+    float footprint = max(length(ddx(i.bind)), length(ddy(i.bind)));
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
     float coverage = hairTexture.Sample(hairSampler, i.texcoord).a;
     if (coverage <= 0.01) discard;
-    Marks k = marksAt(i.bind, cell);
-    // A wound's opening and its dark collar, as the hole pass shapes them.
+    // Blood, speckles and bruises (kinds 0-2) as on the skin; the trauma
+    // halo is laid on bare skin only, so it reaches no overlay.
+    Marks k = marksAt(i.bind, cell, footprint);
+    // A wound's opening and its surround, as the hole pass shapes them: the
+    // strongest one here, as a tint of the lit colour (the surround's albedo
+    // over a skin albedo of about a third).
     float dark = 0.0;
+    float3 shade = float3(1.0, 1.0, 1.0);
     uint first = gridList[2 * (cells.w + cell)], listed = gridList[2 * (cells.w + cell) + 1];
     for (uint m = 0; m < listed; ++m) {
         uint h = gridList[first + m];
         float3 centre = hole[h * 4].xyz, axis = hole[h * 4 + 1].xyz, major = hole[h * 4 + 2].xyz;
         float rMajor = hole[h * 4].w, depth = hole[h * 4 + 1].w, rMinor = hole[h * 4 + 2].w;
-        float3 q0 = i.bind - centre;
+        float3 q0 = i.bind - centre, minor = cross(axis, major);
         if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
-        float open = across(q0, axis, major, cross(axis, major), rMajor, rMinor, depth) + (noise(i.bind * 2.5 + h * 7.31) - 0.5) * hole[h * 4 + 3].y;
-        float collar = hole[h * 4 + 3].z;
-        if (open > 1.0 + collar) continue;
-        float t = saturate((open - 1.0) / collar + (noise(i.bind * 6.0 + h * 3.1) - 0.5) * 0.3);
-        dark = max(dark, open < 1.0 ? 1.0 : (1.0 - smoothstep(0.35, 1.0, t)) * 0.95);
+        float4 lay = hole[h * 4 + 3];
+        float open = across(q0, axis, major, minor, rMajor, rMinor, depth) + (noise(i.bind * 2.5 + h * 7.31) - 0.5) * lay.y;
+        if (open < 1.0) { dark = 1.0; shade = float3(0.06, 0.012, 0.01); continue; }
+        float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
+        if (gap > lay.z * kBandReach) continue;
+        Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, h, 0.0);
+        if (s.alpha > dark) { dark = s.alpha; shade = saturate(s.colour * 3.0); }
     }
     if (k.cover <= 0.01 && k.bruise <= 0.01 && dark <= 0.01) discard;
-    float3 f = tintOf(k) * lerp(float3(1.0, 1.0, 1.0), float3(0.06, 0.012, 0.01), dark);
+    float3 f = tintOf(k) * lerp(float3(1.0, 1.0, 1.0), shade, dark);
     return float4(lerp(float3(1.0, 1.0, 1.0), f, coverage), 1.0);
 }
 )";
@@ -476,7 +556,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // a mark that was replaced (or a shape that was cleared) does nothing.
         constexpr std::size_t kMaxShapes=64,kMaxMarks=1024;
         // made: seconds on the paint clock when the blood was laid (or last fed).
-        // kind: 0 blood, 1 a bruise (develops with age, never wet).
+        // kind (MarkKind, stored as a float as the shader reads it): 0 blood;
+        // 1 a bruise (develops with age, never wet); 2 a speckle (blood in
+        // fine droplets, thinning to none at its radius).
+        enum class MarkKind : std::uint32_t {Blood,Bruise,Speckle};
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         const std::uint64_t clockStart=GetTickCount64();
@@ -493,8 +576,28 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // Every shape whose skin lies within this of the nearest one's takes the
         // hole too: at the neck the head's seam overlaps the body's.
         constexpr float kHoleSeam=1.5f;
-        // ragged: how far the opening's edge wanders, in radii (torn exits more).
-        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
+        // ragged: how far the opening's edge wanders, in radii (torn exits
+        // more); band: how far its surround reaches past the edge, game units
+        // (bandOf); profile: what made it (surroundOf).
+        struct Hole {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,band;HoleProfile profile;};
+        // The surround's band, in game units from the opening's edge (the lip
+        // is a share of it, kLipShare). An entry's abrasion collar is one
+        // radius wide, the look it always had; an exit's and a crater's torn
+        // rim a third of the radius; a slit's and a split's follow the blade's
+        // or the split's width (radiusSide), never its length, since their
+        // edge is measured across them as past their ends (edgeGap).
+        float bandOf(HoleProfile profile,float rAcross,float rSide) {
+            const float big=std::max(rAcross,rSide),narrow=std::min(rAcross,rSide);
+            switch(profile) {
+            case HoleProfile::BulletEntry:return big;
+            case HoleProfile::BulletExit:return 0.3f*big+0.15f;
+            case HoleProfile::Crater:return 0.3f*big;
+            case HoleProfile::Slit:return 0.12f+0.6f*narrow;
+            case HoleProfile::Split:return 0.3f+1.5f*narrow;
+            }
+            return big;
+        }
+        constexpr float kBandReach=1.5f; // kPaintCommon's: nothing of a surround shows past this many bands
         struct Painted {
             RE::NiPointer<RE::NiAVObject> shape;std::uint32_t actor{};std::string name;std::uint32_t triangles{};
             std::array<Capsule,kMaxMarks> marks{};std::array<std::uint32_t,kMaxMarks> generation{};
@@ -825,9 +928,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
 
         // The cell grid of a slot's paint (kPaintCommon), built when its paint
         // changes. A mark reaches 1.3 radii past its capsule (the blood's noisy
-        // rim; a bruise 1.12), a hole the sphere round its centre holding the
-        // shader's depth test (largest radius + 0.3) and its opening, collar
-        // and ragged edge (largest radius * (1 + collar + ragged / 2)). Cells
+        // rim), a bruise 1.15 (1.12) and a speckle its radius; a hole the
+        // sphere round its centre holding the shader's depth test (largest
+        // radius + 0.3) and its ragged opening and surround (largest radius *
+        // (1 + ragged / 2) + band * kBandReach). Cells
         // start at kGridCellsPerAxis along the longest side, no smaller than
         // kGridCellMin, and grow until the lists fit kGridEntries.
         struct PaintBox {float lo[3]{},hi[3]{};};
@@ -836,11 +940,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             auto& boxes=gridScratch.boxes;auto& list=gridScratch.list;
             boxes.clear();list.clear();
             for(const auto& k:paint.marks) {
-                const float r=1.3f*k.radius;
+                const float r=(k.kind>1.5f?1.0f:k.kind>0.5f?1.15f:1.3f)*k.radius;
                 boxes.push_back({{std::min(k.ax,k.bx)-r,std::min(k.ay,k.by)-r,std::min(k.az,k.bz)-r},{std::max(k.ax,k.bx)+r,std::max(k.ay,k.by)+r,std::max(k.az,k.bz)+r}});
             }
             for(const auto& h:paint.holes) {
-                const float big=std::max(h.rAcross,h.rSide),deep=big+0.3f,wide=big*(1.0f+h.collar+0.5f*std::fabs(h.ragged));
+                const float big=std::max(h.rAcross,h.rSide),deep=big+0.3f,wide=big*(1.0f+0.5f*std::fabs(h.ragged))+h.band*kBandReach;
                 const float r=std::sqrt(deep*deep+wide*wide)+0.1f;
                 boxes.push_back({{h.cx-r,h.cy-r,h.cz-r},{h.cx+r,h.cy+r,h.cz+r}});
             }
@@ -941,7 +1045,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
                 auto* h=static_cast<float*>(mapped.pData);
                 for(const auto& k:paint.holes) {
-                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.collar,0.0f};
+                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.band,static_cast<float>(k.profile)};
                     std::memcpy(h,row,sizeof(row));h+=16;
                 }
                 c->Unmap(slotGpu.holes,0);
@@ -1400,7 +1504,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
     }
 
-    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,float collar) noexcept {
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,HoleProfile profile) noexcept {
         if(!gbufferEnd||!(radiusAcross>0.0f)||!(radiusSide>0.0f)||!(depth>0.0f))return;
         try {
             auto* root=actor.Get3D();
@@ -1432,31 +1536,32 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const std::size_t index=slot->holeCount<kMaxHoles?slot->holeCount++:slot->holeNext%kMaxHoles;
                 ++slot->holeNext;
                 const auto& c=one.bind;
-                slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged,std::max(collar,0.05f)};
+                slot->holes[index]={c.x,c.y,c.z,radiusAcross,axis.x,axis.y,axis.z,depth,major.x,major.y,major.z,radiusSide,paintClockNow(),ragged,
+                    bandOf(profile,radiusAcross,radiusSide),profile};
             }
         }catch(...){spdlog::error("Surface paint: opening a wound failed");}
     }
 
     namespace {
-        Mark markOf(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,float kind) {
+        Mark markOf(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,MarkKind kind) {
             if(!gbufferEnd||!shape||!(radius>0.0f))return {};
             Painted* slot=slotFor(actor,shape);
             const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
             ++slot->next;
-            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),kind};
+            slot->marks[index]={from.x,from.y,from.z,radius,to.x,to.y,to.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),static_cast<float>(kind)};
             if(++markClock==0)++markClock;
             slot->generation[index]=markClock;
             return {static_cast<std::uint32_t>(slot-painted.data()),static_cast<std::uint32_t>(index),markClock};
         }
-        // Marks on every body shape within radius of point, thinning away from the skin.
-        void spread(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength,float kind) {
+        // Marks on every body shape of `surfaces` within radius of point, thinning away from the skin.
+        void spread(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength,MarkKind kind,decals::Surfaces surfaces) {
             auto* root=actor.Get3D();
             if(!root)return;
             std::array<decals::BindPoint,16> found{};
             std::size_t count{};
             {
                 const decals::SkinSession posedOnce;
-                count=decals::bindPoints(root,point,radius,decals::Surfaces::SkinAndHair,found.data(),found.size());
+                count=decals::bindPoints(root,point,radius,surfaces,found.data(),found.size());
             }
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
@@ -1467,7 +1572,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     }
 
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
-        try{return markOf(actor,shape,from,to,radius,strength,0.0f);}catch(...){return {};}
+        try{return markOf(actor,shape,from,to,radius,strength,MarkKind::Blood);}catch(...){return {};}
     }
 
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept {
@@ -1504,18 +1609,43 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             decals::BindPoint tail=head;
             (void)nearestHair(from,head.shape,tail);
-            return markOf(actor,head.shape,tail.bind,head.bind,radius,strength,0.0f);
+            return markOf(actor,head.shape,tail.bind,head.bind,radius,strength,MarkKind::Blood);
         }catch(...){return {};}
     }
 
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
-        try{spread(actor,point,radius,strength,0.0f);}catch(...){spdlog::error("Surface paint: soaking a wound failed");}
+        try{spread(actor,point,radius,strength,MarkKind::Blood,decals::Surfaces::SkinAndHair);}catch(...){spdlog::error("Surface paint: soaking a wound failed");}
     }
 
     void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
-        try{spread(actor,point,radius,strength,1.0f);}catch(...){spdlog::error("Surface paint: bruising failed");}
+        try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::SkinAndHair);}catch(...){spdlog::error("Surface paint: bruising failed");}
+    }
+
+    void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::BareSkin);}catch(...){spdlog::error("Surface paint: laying a trauma halo failed");}
+    }
+
+    void haloAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        if(!gbufferEnd||!(radius>0.0f))return;
+        try {
+            auto* root=actor.Get3D();
+            if(!root)return;
+            const decals::SkinSession posedOnce;
+            std::array<decals::BindPoint,16> starts{},ends{};
+            const std::size_t first=decals::bindPoints(root,from,radius,decals::Surfaces::BareSkin,starts.data(),starts.size());
+            const std::size_t last=decals::bindPoints(root,to,radius,decals::Surfaces::BareSkin,ends.data(),ends.size());
+            for(std::size_t i=0;i<first;++i)
+                for(std::size_t j=0;j<last;++j)
+                    if(ends[j].shape==starts[i].shape){markOf(actor,starts[i].shape,starts[i].bind,ends[j].bind,radius,strength,MarkKind::Bruise);break;}
+        }catch(...){spdlog::error("Surface paint: laying a trauma halo failed");}
+    }
+
+    void speckle(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try{spread(actor,point,radius,strength,MarkKind::Speckle,decals::Surfaces::SkinAndHair);}catch(...){spdlog::error("Surface paint: laying a blood speckle failed");}
     }
 
     void publish() noexcept {
@@ -1593,7 +1723,21 @@ Interior main(In i, bool front : SV_IsFrontFace) {
 
     namespace {
         constexpr std::uint32_t kNameMax=255;
-        static_assert(sizeof(Capsule)==40&&sizeof(Hole)==60,"the co-save stores marks and holes as they are");
+        // BPNT version 2 stores marks and holes as they are. Version 1 stored
+        // a hole without its profile and with a collar in radii where the
+        // band is now (HoleV1); a speckle (mark kind 2) is new in version 2
+        // but leaves the mark's layout as it was.
+        constexpr std::uint32_t kRecordVersion=2;
+        struct HoleV1 {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
+        static_assert(sizeof(Capsule)==40&&sizeof(Hole)==64&&sizeof(HoleV1)==60,"the co-save stores marks and holes as they are");
+        // A version 1 hole's profile, from the collar and ragged edge its
+        // caller gave each kind: entries a collar of 1, exits 0.3, crater
+        // rims 0.3 with a ragged edge of 0.9; slits, cut links and blunt
+        // splits all 0.2, which cannot be told apart and become slits.
+        Hole fromV1(const HoleV1& h) {
+            const HoleProfile profile=h.collar>0.6f?HoleProfile::BulletEntry:h.collar>0.25f?(h.ragged>0.85f?HoleProfile::Crater:HoleProfile::BulletExit):HoleProfile::Slit;
+            return {h.cx,h.cy,h.cz,h.rAcross,h.ax,h.ay,h.az,h.depth,h.mx,h.my,h.mz,h.rSide,h.made,h.ragged,bandOf(profile,h.rAcross,h.rSide),profile};
+        }
     }
     void save(const F4SE::SerializationInterface& io) noexcept {
         try {
@@ -1603,7 +1747,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 all.push_back({p.actor,p.name,p.triangles,{p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count)},
                     {p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount)}});
             for(const auto& s:archive)all.push_back(s);
-            if(!io.OpenRecord('BPNT',1)){spdlog::error("Surface paint: the co-save refused its record; body paint is not saved");return;}
+            if(!io.OpenRecord('BPNT',kRecordVersion)){spdlog::error("Surface paint: the co-save refused its record; body paint is not saved");return;}
             const auto count=static_cast<std::uint32_t>(all.size());
             io.WriteRecordData(count);
             for(auto& s:all) {
@@ -1623,7 +1767,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept {
         try {
             staged.clear();
-            if(version!=1){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
+            if(version!=1&&version!=kRecordVersion){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
             const float now=paintClockNow();
             std::uint32_t count{};
             if(io.ReadRecordData(count)!=sizeof(count))return;
@@ -1636,8 +1780,15 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 s.marks.resize(marks);
                 if(io.ReadRecordData(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)))!=marks*sizeof(Capsule))break;
                 if(io.ReadRecordData(holes)!=4||holes>kMaxHoles)break;
-                s.holes.resize(holes);
-                if(io.ReadRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                if(version==1) {
+                    std::vector<HoleV1> old(holes);
+                    if(io.ReadRecordData(old.data(),holes*static_cast<std::uint32_t>(sizeof(HoleV1)))!=holes*sizeof(HoleV1))break;
+                    s.holes.reserve(holes);
+                    for(const auto& h:old)s.holes.push_back(fromV1(h));
+                }else {
+                    s.holes.resize(holes);
+                    if(io.ReadRecordData(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                }
                 const auto actor=io.ResolveFormID(s.actor);
                 if(!actor){++dropped;continue;}
                 s.actor=*actor;

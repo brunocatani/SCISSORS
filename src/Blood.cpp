@@ -1516,15 +1516,31 @@ namespace scissors::blood {
             default:return {0.12f,0.8f,0.5f,3.0f}; // claws, bites and other edges
             }
         }
-        // The bruised, abraded collar round an opening, in its radii: a bullet's
-        // entry wears a wide one, an exit and a blade's slit narrow ones.
-        constexpr float kEntryCollar=1.0f,kExitCollar=0.3f,kSlitCollar=0.2f;
         constexpr std::size_t kMaxGroovePoints=13;
         constexpr float kGrooveStep=2.0f,kGrooveGap=2.5f,kGrooveOverlap=0.25f,kGrooveEnd=0.35f;
+        // A cut's trauma halo (surface_paint::haloAlong): a weak, thin bruise
+        // along the whole cut, its radius kGrooveHaloRadius plus
+        // kGrooveHaloPerWidth times the cut's half width (0.8-2.1 units). It
+        // is one capsule per cut while the cut stays within half that radius
+        // of a straight line, so the bruise never leaves the skin where the
+        // cut bends round a limb; past that it takes another, and the
+        // kGrooveHaloPieces-th runs to the cut's end, widened by how far the
+        // cut leaves its line.
+        constexpr float kGrooveHaloRadius=0.6f,kGrooveHaloPerWidth=3.0f,kGrooveHaloStrength=0.25f;
+        constexpr int kGrooveHaloPieces=3;
         std::uint64_t groovesCut{},grooveLinks{};
         float grooveStrength(const Hit& hit){return 0.7f+0.6f*std::clamp(hit.plan.t,0.0f,1.0f);}
-        // Carves a groove g, scaled by strength, from `from` to `to` (world, on or near the skin), read along -outward.
-        void carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward) {
+        // How far point p lies from the segment a-b.
+        float offLine(const Vec& p,const Vec& a,const Vec& b) {
+            const Vec ab=sub(b,a);const float span=dot(ab,ab);
+            const float t=span>1e-6f?std::clamp(dot(sub(p,a),ab)/span,0.0f,1.0f):0.0f;
+            return length(sub(p,add(a,mul(ab,t))));
+        }
+        // Carves a groove g, scaled by strength, from `from` to `to` (world, on
+        // or near the skin), read along -outward, each link a hole of profile:
+        // a cut's slit links take a trauma halo along each cut, a blunt
+        // split's none (blunt bruises the blow already).
+        void carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward,surface_paint::HoleProfile profile) {
             Vec normal{};
             if(!unit(outward,normal))return;
             const float span=length(sub(to,from));
@@ -1543,9 +1559,28 @@ namespace scissors::blood {
                         if(!unit(mul(add(normals[i],normals[i+1]),-1.0f),into))continue;
                         const Vec middle=mul(add(a,b),0.5f);
                         surface_paint::hole(target,middle,into,link,length(link)*0.5f+kGrooveOverlap,g.halfWidth*strength*shape,
-                            g.depth*strength*shape,g.ragged,kSlitCollar);
+                            g.depth*strength*shape,g.ragged,profile);
                         surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
                         ++grooveLinks;
+                    }
+                    if(profile==surface_paint::HoleProfile::Slit) {
+                        const float radius=kGrooveHaloRadius+kGrooveHaloPerWidth*g.halfWidth*strength;
+                        const auto straight=[&](std::size_t a,std::size_t b) {
+                            for(std::size_t i=a+1;i<b;++i)if(offLine(points[i],points[a],points[b])>radius*0.5f)return false;
+                            return true;
+                        };
+                        std::size_t start=0;
+                        for(int piece=1;start+1<count;++piece) {
+                            std::size_t end=start+1;
+                            float wide=radius;
+                            if(piece<kGrooveHaloPieces)while(end+1<count&&straight(start,end+1))++end;
+                            else {
+                                end=count-1;
+                                for(std::size_t i=start+1;i<end;++i)wide=std::max(wide,radius*0.5f+offLine(points[i],points[start],points[end]));
+                            }
+                            surface_paint::haloAlong(target,points[start],points[end],wide,kGrooveHaloStrength);
+                            start=end;
+                        }
                     }
                 }
                 count=0;
@@ -1568,7 +1603,7 @@ namespace scissors::blood {
             Vec along{};
             if(!onSurface(motion(hit).tangent,hit.outward,along))return;
             const float half=grooveOf(hit.cause).halfLength*grooveStrength(hit);
-            carve(target,grooveOf(hit.cause),grooveStrength(hit),sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward);
+            carve(target,grooveOf(hit.cause),grooveStrength(hit),sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward,surface_paint::HoleProfile::Slit);
         }
         // Blunt blows (TTWVR doc 07, blunt: cracks and bruises). Every blunt
         // blow bruises; every blunt weapon but bare fists and boxing gloves
@@ -1601,7 +1636,7 @@ namespace scissors::blood {
             const float length=(0.45f*spatter.next()+0.8f)*(severity*4.0f+2.5f)*0.7f;
             const Groove g{0.08f+0.06f*severity,0.5f+0.6f*severity,0.5f,0.0f};
             const float shape=spatter.next();
-            const auto line=[&](const Vec& a,const Vec& b){carve(target,g,1.0f,a,b,hit.outward);};
+            const auto line=[&](const Vec& a,const Vec& b){carve(target,g,1.0f,a,b,hit.outward,surface_paint::HoleProfile::Split);};
             if(shape<0.82f) {
                 const Vec start=sub(hit.point,mul(across,length*0.5f)),end=add(hit.point,mul(across,length*0.5f));
                 line(start,end);
@@ -1666,7 +1701,7 @@ namespace scissors::blood {
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
             // The groove follows the swing itself, start to end, read onto the skin.
-            if(plan.spray==Spray::Cut&&cut.skin)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward);
+            if(plan.spray==Spray::Cut&&cut.skin)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward,surface_paint::HoleProfile::Slit);
         }
         RE::Actor* woundable(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
@@ -1753,27 +1788,82 @@ namespace scissors::blood {
             const float width=hit.bladeWidth*std::clamp(reached/hit.bladeWidth,kStabNarrowest,1.0f);
             return {width*0.5f,std::max(0.05f,hit.bladeThickness*0.5f*kStabSkinClose),reached};
         }
-        void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size) {
+        // The trauma halo (surface_paint::halo: a red flush on bare skin that
+        // bruises over minutes) and blood speckle (surface_paint::speckle,
+        // fine droplets on every surface) round an opening, sized from the
+        // opening's own radius and the round's energy e (energyOf: 0.6-4, a
+        // 10mm about 1.2, a .308 2.5):
+        // - entry: halo kEntryHaloRadii + kEntryHaloPerEnergy e radii (about
+        //   2-6 units), strength rising with e; a light speckle a little wider;
+        // - exit: halo and speckle wider and stronger, in the exit's radii;
+        // - crater: the widest, in the torn rim's radius;
+        // - stab: a small, weak halo past the slit's ends, no speckle.
+        // A blade's cut takes a thin halo along it (carve), a blunt split
+        // none: its blow's bruise is there already (blunt). Radii are capped
+        // (kSurroundLargest) so one mark reaches a bounded share of the
+        // shape's paint grid.
+        constexpr float kEntryHaloRadii=2.5f,kEntryHaloPerEnergy=1.5f,kEntryHaloMin=1.0f,kEntryHaloMax=6.0f;
+        constexpr float kEntrySpeckleRadii=4.0f,kEntrySpecklePerEnergy=2.0f,kEntrySpeckleMin=1.5f,kEntrySpeckleMax=6.0f,kEntrySpeckle=0.3f;
+        constexpr float kExitHaloRadii=2.0f,kExitHaloPerEnergy=0.5f,kExitHaloMin=1.5f,kExitHaloMax=8.0f;
+        constexpr float kExitSpeckleRadii=3.0f,kExitSpecklePerEnergy=1.0f,kExitSpeckleMin=3.0f,kExitSpeckleMax=10.0f,kExitSpeckle=0.7f;
+        constexpr float kCraterHaloRadii=1.6f,kCraterSpeckleRadii=2.0f,kCraterHalo=0.7f,kCraterSpeckle=0.9f;
+        constexpr float kStabHaloEnds=1.8f,kStabHaloBase=0.5f,kStabHaloMin=0.8f,kStabHaloMax=3.0f,kStabHalo=0.3f;
+        constexpr float kSurroundLargest=12.0f;
+        // A shotgun shell's pellets share a surround: the first pellet of a
+        // shell on a target lays one sized for the shell (kShellHalo,
+        // kShellSpeckle units), and a pellet lays another only farther than
+        // kShellSurroundSpread from every one that shell laid, at most
+        // kShellSurrounds a shell, so a shell's 8-12 pellets add at most six marks a shape.
+        constexpr double kShellSeconds=0.08;     // a shell's pellets land within this
+        constexpr float kShellHalo=4.0f,kShellHaloStrength=0.45f,kShellSpeckle=6.0f,kShellSpeckleStrength=0.5f,kShellSurroundSpread=10.0f;
+        constexpr int kShellSurrounds=3;
+        struct ShellSurround {std::uint32_t target{};double at{};Vec point{};};
+        std::array<ShellSurround,16> shellSurrounds{};std::size_t nextShellSurround{};
+        bool shellSurround(const Hit& hit,const Vec& point,double now) {
+            int laid=0;
+            for(const auto& s:shellSurrounds) {
+                if(s.target!=hit.target||now-s.at>=kShellSeconds)continue;
+                if(length(sub(s.point,point))<kShellSurroundSpread)return false;
+                ++laid;
+            }
+            if(laid>=kShellSurrounds)return false;
+            shellSurrounds[nextShellSurround++%shellSurrounds.size()]={hit.target,now,point};
+            return true;
+        }
+        void openHole(RE::Actor& actor,const Hit& hit,Opening opening,const Vec& point,const Vec& outward,float size,double now) {
             if(opening==Opening::None)return;
             Vec into=mul(outward,-1.0f),travel{};
             // A shot or stab goes in along its travel unless it runs nearly along the skin.
             if(opening!=Opening::Exit&&unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
             if(opening==Opening::Stab) {
                 const Slit slit=slitOf(hit);
-                surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,kSlitCollar);
+                surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,surface_paint::HoleProfile::Slit);
+                surface_paint::halo(actor,point,std::clamp(kStabHaloEnds*slit.halfLength+kStabHaloBase,kStabHaloMin,kStabHaloMax),kStabHalo);
                 return;
             }
             const Bore bore=boreOf(hit);
+            const float e=energyOf(hit);
             // A round's own width is a few millimetres, too small to read as a hole
             // at arm's length in the headset: the opening is shown kHoleShown times wider.
             const float entry=(bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*size)*kHoleShown;
             if(opening==Opening::Entry) {
-                surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,kEntryCollar);
+                surface_paint::hole(actor,point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,surface_paint::HoleProfile::BulletEntry);
+                if(hit.cause==Cause::Shotgun) {
+                    if(!shellSurround(hit,point,now))return;
+                    surface_paint::halo(actor,point,kShellHalo,kShellHaloStrength);
+                    surface_paint::speckle(actor,point,kShellSpeckle,kShellSpeckleStrength);
+                    return;
+                }
+                surface_paint::halo(actor,point,std::clamp(entry*(kEntryHaloRadii+kEntryHaloPerEnergy*e),kEntryHaloMin,kEntryHaloMax),std::clamp(0.25f+0.1f*e,0.25f,0.55f));
+                surface_paint::speckle(actor,point,std::clamp(entry*(kEntrySpeckleRadii+kEntrySpecklePerEnergy*e),kEntrySpeckleMin,kEntrySpeckleMax),kEntrySpeckle);
                 return;
             }
             const float growth=bore.known?std::clamp(kExitGrowthBase+bore.energy*kExitGrowthPerEnergy,kExitGrowthBase,kExitGrowthMax):kExitGrowthUnknown;
             const float ragged=kEntryRagged+(kExitRagged-kEntryRagged)*(bore.known?std::clamp(bore.energy/kExitRaggedEnergy,0.0f,1.0f):0.3f);
-            surface_paint::hole(actor,point,into,Vec{},entry*growth,entry*growth,kExitDepth,ragged,kExitCollar);
+            const float exit=entry*growth;
+            surface_paint::hole(actor,point,into,Vec{},exit,exit,kExitDepth,ragged,surface_paint::HoleProfile::BulletExit);
+            surface_paint::halo(actor,point,std::clamp(exit*(kExitHaloRadii+kExitHaloPerEnergy*e),kExitHaloMin,kExitHaloMax),std::clamp(0.35f+0.1f*e,0.35f,0.65f));
+            surface_paint::speckle(actor,point,std::clamp(exit*(kExitSpeckleRadii+kExitSpecklePerEnergy*e),kExitSpeckleMin,kExitSpeckleMax),kExitSpeckle);
         }
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now,Opening opening) {
             auto* actor=woundable(hit.target);
@@ -1783,7 +1873,7 @@ namespace scissors::blood {
             // The opening is the wound's shape, which took no decal for it
             // (paints), so it opens whether or not a bleeding site can start:
             // a body without wound bones or with every site taken still has it.
-            openHole(*actor,hit,opening,point,normal,size);
+            openHole(*actor,hit,opening,point,normal,size,now);
             wound_bones::Bones bones{};
             if(!wound_bones::of(*actor,bones))return;
             if(siteCount==sites.size()){++sitesLost;return;}
@@ -1846,8 +1936,7 @@ namespace scissors::blood {
         // the gap (gore_insides).
         constexpr float kCraterEnergy=1800.0f,kBlastRange=105.0f;
         bool craterCuts{};
-        constexpr double kShellSeconds=0.08;     // a shell's pellets land within this
-        constexpr float kShellSpread=8.0f;       // and within this of each other
+        constexpr float kShellSpread=8.0f;       // a shell's pellets land within kShellSeconds and this of each other
         constexpr float kRimReach=1.25f;         // the torn rim painted past the cut
         struct Crater {std::uint32_t target{};double at{};Vec point{};};
         std::array<Crater,8> recentCraters{};std::size_t nextCrater{};
@@ -1874,8 +1963,10 @@ namespace scissors::blood {
             const RE::NiPoint3 at{point.x,point.y,point.z},into{-outward.x,-outward.y,-outward.z};
             const float rim=cut*kRimReach;
             // The rim is painted before the cut, while the skin at its centre is still there to key it to.
-            surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f,kExitCollar);
+            surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f,surface_paint::HoleProfile::Crater);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
+            surface_paint::halo(*actor,at,std::min(rim*kCraterHaloRadii,kSurroundLargest),kCraterHalo);
+            surface_paint::speckle(*actor,at,std::min(rim*kCraterSpeckleRadii,kSurroundLargest),kCraterSpeckle);
             if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
             ++craters;
         }

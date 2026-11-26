@@ -46,19 +46,36 @@ namespace scissors::surface_paint {
     // Game thread. A bruise under the skin around point, as soak lays blood:
     // a red flush that spreads and darkens to blue-purple over minutes, never wet.
     void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    // Game thread. The trauma halo round an opening: a bruise as above, but
+    // only on bare skin (decals::Surfaces::BareSkin), never on clothing,
+    // armour or hair. haloAlong lays one capsule from `from` to `to` (world,
+    // on the skin) on every bare-skin shape both ends reach.
+    void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    void haloAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
+    // Game thread. Fine blood droplets round a shot wound on every surface
+    // within radius (skin, clothing and hair alike), densest at point and
+    // thinning to none at radius; strength 0..1 is how many there are.
+    void speckle(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
     // Game thread. One mark on a shape: a capsule from `from` to `to` in the
-    // shape's bind space (decals::PosedShape::bind). A shape keeps its last 192
+    // shape's bind space (decals::PosedShape::bind). A shape keeps its last 1024
     // marks. The handle lets the caller move the mark's end while it is the
     // same mark; once replaced, extend does nothing.
     struct Mark {std::uint32_t slot{},index{},generation{};};
+    // What made an opening, which decides the damaged skin round it: its
+    // torn lip at the edge and the band past it (kHoleShader).
+    // BulletEntry: a tight abrasion collar, nearly black at the edge.
+    // BulletExit, Crater: everted and torn, a wide irregular raw red lip.
+    // Slit (a stab, a cut's link): a thin wet dark-red lip, almost no band.
+    // Split (a blunt blow's split): bruised, swollen-looking red-purple edges.
+    enum class HoleProfile : std::uint32_t {BulletEntry,BulletExit,Crater,Slit,Split};
     // Game thread. A wound's opening on the skin nearest point (world): a
     // cavity along `into` (world, into the body), elliptical with
     // radiusAcross along `across` and radiusSide perpendicular to it,
     // narrowing toward depth (game units); ragged: how far its edge wanders,
-    // in radii (0.25 a clean puncture, more for a torn exit); collar: how far
-    // past the opening its bruised, abraded rim reaches, in radii (a bullet's
-    // entry 0.7, an exit 0.3, a blade's slit 0.2). A shape keeps its last 256.
-    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,float collar) noexcept;
+    // in radii (0.25 a clean puncture, more for a torn exit). The profile
+    // shapes its surround, whose width paint takes from the profile and the
+    // radii in game units. A shape keeps its last 256.
+    void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,HoleProfile profile) noexcept;
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept;
     // Game thread. A run's trail carried onto the hair overlay lying over the

@@ -75,10 +75,11 @@ namespace scissors::decals {
     // triangle and weights: the nearest posed triangle (index into the shape's
     // drawn index list / 3) and the point's barycentric weights on it.
     struct BindPoint {RE::NiAVObject* shape{};RE::NiPoint3 bind{};float distance{};std::uint32_t triangle{};RE::NiPoint3 weights{};};
-    // Skin: opaque shapes only. SkinAndHair: also the hair overlays lying on
-    // the skin (hairOverlay), which are drawn after the paint and take their
-    // own copy of it.
-    enum class Surfaces : std::uint8_t {Skin,SkinAndHair};
+    // Skin: opaque shapes only (bodies, clothing, armour). SkinAndHair: also
+    // the hair overlays lying on the skin (hairOverlay), which are drawn after
+    // the paint and take their own copy of it. BareSkin: only the opaque
+    // shapes that are bare skin (bareSkin).
+    enum class Surfaces : std::uint8_t {Skin,SkinAndHair,BareSkin};
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept;
     // A hair, stubble or hairline layer: skinned geometry whose lighting
     // shader tints it from the hair palette (shader flag bit 4 or 18) and
@@ -86,6 +87,12 @@ namespace scissors::decals {
     // over the lit scene, after surface paint has written the G-buffer, so
     // it hides the paint on the skin below it. Same threads as bindPoints.
     bool hairOverlay(const RE::NiAVObject* shape) noexcept;
+    // Bare skin: a skinned shape whose lighting shader renders it with the
+    // engine's skin-tint or face material (the race's skin colour), which the
+    // engine picks from the skin-tint and face shader flags; clothing, armour
+    // and hair never take it. Skin that keeps another material (a super
+    // mutant's body: the creature template) is not bare skin. Same threads as bindPoints.
+    bool bareSkin(const RE::NiAVObject* shape) noexcept;
     // A FaceGen part (positions in its dynamic block): heads, mouths, eyes, hair. Same threads as bindPoints.
     bool faceGenShape(const RE::NiAVObject* shape) noexcept;
     // Trace (scalp wounds): every geometry of the subtree whose bound reaches

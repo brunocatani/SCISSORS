@@ -160,6 +160,34 @@ namespace scissors::decals {
             }();
             return verified;
         }
+        // The lighting shader's material (property +0x58: SetMaterial 14278EF20
+        // releases the old one there and stores the new) is built from the
+        // property's flags (142792CC0): face (bit 10) takes
+        // BSLightingShaderMaterialFace, else skin tint (bit 21) takes
+        // BSLightingShaderMaterialSkinTint. Their vtables, stored by each
+        // constructor and destructor (Face 14280F140 / 14280F190, SkinTint
+        // 14280F650 / 14280F690), report features 4 and 5 (14280F410,
+        // 14280F7D0). In the vanilla BGSMs human, child and ghoul bodies and
+        // hands set skin tint, their heads and super mutants' FaceGen heads
+        // face; outfits, armour and the super mutant body (the creature
+        // template) set neither.
+        constexpr std::size_t kShaderMaterial=0x58;
+        constexpr std::uintptr_t kFaceMaterialVtable=0x30B62B8,kFaceMaterialStore=0x280F14E;
+        constexpr std::uintptr_t kSkinTintMaterialVtable=0x30B6358,kSkinTintMaterialStore=0x280F65E;
+        struct SkinMaterials {std::uintptr_t face{},skinTint{};};
+        SkinMaterials skinMaterials() noexcept {
+            static const SkinMaterials verified=[]()->SkinMaterials {
+                const auto base=REL::Module::get().base();
+                const auto stores=[&](std::uintptr_t site,std::uintptr_t vtable) {
+                    std::int32_t offset{};std::memcpy(&offset,reinterpret_cast<const void*>(base+site+3),4);
+                    return prefix(base,site,std::array<std::uint8_t,3>{0x48,0x8d,0x05})&&base+site+7+offset==base+vtable;
+                };
+                const bool valid=stores(kFaceMaterialStore,kFaceMaterialVtable)&&stores(kSkinTintMaterialStore,kSkinTintMaterialVtable);
+                if(!valid){spdlog::error("Skin material identity preflight failed; wounds lay no trauma halo");return {};}
+                return {base+kFaceMaterialVtable,base+kSkinTintMaterialVtable};
+            }();
+            return verified;
+        }
 
         // Faces. FaceGen heads, mouths and eyes are BSDynamicTriShape: their
         // positions live in a separate block the facial animation rewrites
@@ -1095,6 +1123,7 @@ namespace scissors::decals {
             }
             if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return;
             if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hairOverlay(static_cast<const RE::NiAVObject*>(object))))return;
+            if(out.surfaces==Surfaces::BareSkin&&!bareSkin(static_cast<const RE::NiAVObject*>(object)))return;
             // FaceGen parts (dynamic, positions in their dynamic block) count too.
             const auto desc=engine.vertexDesc(object);
             if(desc&kEyeData||(!(desc&kHasPosition)&&!vcall<void*>(object,0x58)))return;
@@ -1233,6 +1262,20 @@ namespace scissors::decals {
             if(!(at<std::uint16_t>(alpha,kAlphaFlags)&1))return false;
             if(engine.vertexDesc(object)&kEyeData)return false;
             return (at<std::uint64_t>(shader,kShaderFlags)&(kPaletteTint|kHairTint))!=0;
+        }catch(...){return false;}
+    }
+    bool bareSkin(const RE::NiAVObject* shape) noexcept {
+        if(!faces||!shape)return false;
+        try {
+            auto* object=const_cast<RE::NiAVObject*>(shape);
+            if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return false;
+            void* shader=at<void*>(object,kShader);
+            const auto vtable=lightingShaderVtable();const auto materials=skinMaterials();
+            if(!shader||!vtable||!materials.face||at<std::uintptr_t>(shader,0)!=vtable)return false;
+            void* material=at<void*>(shader,kShaderMaterial);
+            if(!material)return false;
+            const auto kind=at<std::uintptr_t>(material,0);
+            return kind==materials.face||kind==materials.skinTint;
         }catch(...){return false;}
     }
     bool faceGenShape(const RE::NiAVObject* shape) noexcept {
