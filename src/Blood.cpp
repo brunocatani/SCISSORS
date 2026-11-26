@@ -765,8 +765,12 @@ namespace scissors::blood {
         // the air flies on unseen, because the game drew it.
         constexpr std::uint32_t kSceneUnassigned=0,kNoScene=0xFFFFFFFFu;
         struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};bool shown{true};std::uint32_t jetTrace{};};
+        // bone: a drop that lands on the body it came from (kOnWorld for the
+        // world), kept as a point in that wound bone's frame, so it paints his
+        // skin where that part of him is when it lands.
+        constexpr std::uint8_t kOnWorld=0xFF;
         struct Stain {Vec point,normal,velocity;double due{};float size{};std::uint32_t victim{};bool cluster{};
-            std::uint32_t scene{0xFFFFFFFFu},triangle{};bool shown{true};};
+            std::uint32_t scene{0xFFFFFFFFu},triangle{};bool shown{true};std::uint8_t bone{kOnWorld};Vec local{};};
         std::array<Drop,1024> drops{};std::size_t dropCount{};
         std::array<Stain,1536> stains{};std::size_t stainCount{};
         Random spatter{};
@@ -1025,6 +1029,73 @@ namespace scissors::blood {
                 ++spawned;++splashes;
             }
         }
+        // Blood lands on the body it came from as on the world (TTWVR doc 05:
+        // a body takes the drop into its paint and may start a run on it, doc
+        // 06): a jet whose beat weakens falls onto his chest and legs, a gush
+        // onto the skin below the wound. His body is a generous capsule round
+        // each limb, from this frame's wound bones, so only a chord passing
+        // near a limb is tested against his posed skin (decals::crossSkin).
+        // Radii in game units, bones in wound_bones::kBones order; a limb from
+        // a bone to itself is a sphere (head, hands, feet).
+        struct Limb {std::uint8_t from,to;float radius;};
+        constexpr std::array<Limb,22> kLimbs{{
+            {0,0,16.0f},{1,0,9.0f},                                     // skull and face, neck
+            {2,1,12.0f},{3,2,15.0f},{4,3,15.0f},{5,4,15.0f},            // chest to pelvis
+            {2,6,10.0f},{6,7,8.0f},{7,8,6.0f},{8,8,9.0f},               // left shoulder, upper arm, forearm, hand
+            {2,9,10.0f},{9,10,8.0f},{10,11,6.0f},{11,11,9.0f},
+            {5,12,12.0f},{12,13,10.0f},{13,14,8.0f},{14,14,14.0f},      // left hip, thigh, calf, foot
+            {5,15,12.0f},{15,16,10.0f},{16,17,8.0f},{17,17,14.0f}}};
+        // A victim's body this frame: looked up once per frame, never kept past it.
+        struct BodyProxy {std::uint32_t victim{};RE::Actor* actor{};RE::NiAVObject* root{};wound_bones::Bones bones{};bool valid{};};
+        std::array<BodyProxy,8> proxies{};std::size_t proxyCount{};std::uint64_t proxyFrame{},frameNumber{};
+        RE::Actor* woundable(std::uint32_t form);
+        const BodyProxy* proxyOf(std::uint32_t victim) {
+            if(proxyFrame!=frameNumber){proxyCount=0;proxyFrame=frameNumber;}
+            for(std::size_t i=0;i<proxyCount;++i)if(proxies[i].victim==victim)return proxies[i].valid?&proxies[i]:nullptr;
+            if(proxyCount==proxies.size())return nullptr;
+            BodyProxy& p=proxies[proxyCount++];p=BodyProxy{};p.victim=victim;
+            p.actor=woundable(victim);
+            p.root=p.actor?p.actor->Get3D():nullptr;
+            p.valid=p.root&&wound_bones::of(*p.actor,p.bones);
+            return p.valid?&p:nullptr;
+        }
+        // Squared distance between the segments p1-q1 and p2-q2 (Ericson,
+        // Real-Time Collision Detection 5.1.9).
+        float segmentGap(const Vec& p1,const Vec& q1,const Vec& p2,const Vec& q2) {
+            const Vec d1=sub(q1,p1),d2=sub(q2,p2),r=sub(p1,p2);
+            const float a=dot(d1,d1),e=dot(d2,d2),f=dot(d2,r);
+            float s=0.0f,t=0.0f;
+            if(a<=1e-8f){if(e>1e-8f)t=std::clamp(f/e,0.0f,1.0f);}
+            else {
+                const float c=dot(d1,r);
+                if(e<=1e-8f)s=std::clamp(-c/a,0.0f,1.0f);
+                else {
+                    const float b=dot(d1,d2),denominator=a*e-b*b;
+                    s=denominator>1e-8f?std::clamp((b*f-c*e)/denominator,0.0f,1.0f):0.0f;
+                    t=(b*s+f)/e;
+                    if(t<0.0f){t=0.0f;s=std::clamp(-c/a,0.0f,1.0f);}
+                    else if(t>1.0f){t=1.0f;s=std::clamp((b-c)/a,0.0f,1.0f);}
+                }
+            }
+            const Vec gap=sub(add(p1,mul(d1,s)),add(p2,mul(d2,t)));
+            return dot(gap,gap);
+        }
+        bool nearBody(const BodyProxy& body,const Vec& a,const Vec& b) {
+            for(const auto& limb:kLimbs) {
+                const RE::NiAVObject* from=body.bones[limb.from];const RE::NiAVObject* to=body.bones[limb.to];
+                if(from&&to&&segmentGap(a,b,from->world.translate,to->world.translate)<=limb.radius*limb.radius)return true;
+            }
+            return false;
+        }
+        // Where the chord from a along direction first meets his posed skin within reach.
+        bool crossBody(const BodyProxy& body,const Vec& a,const Vec& direction,float reach,float& hit,Vec& normal) {
+            if(!(reach>0.0f)||!nearBody(body,a,add(a,mul(direction,reach))))return false;
+            decals::Crossing crossing{};
+            if(!decals::crossSkin(body.root,a,direction,reach,0.0f,crossing)||!crossing.found)return false;
+            hit=crossing.entry;normal=crossing.entryNormal;
+            return true;
+        }
+        std::uint64_t bodyLandings{},bodyStains{},bodyRuns{},bodyGone{};
         constexpr double kUnseenLagSeconds=0.25;
         std::uint64_t unseenLate{};
         void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
@@ -1059,7 +1130,7 @@ namespace scissors::blood {
                         hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;landedScene=scene->id;
                     }
                 }else {
-                    // Drops pass actors, the victim included, and land only on the scene.
+                    // The rays pass actors; the body the drop came from is tested below.
                     if(budget==0||raysRefused){++i;continue;} // waits for a later frame's casts
                     auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
                     collision::WorldRaycastResult result{};
@@ -1071,6 +1142,22 @@ namespace scissors::blood {
                         normal={result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z};
                     }
                 }
+                // His own body, where the chord meets it before the world. The
+                // game's squirts (unseen) fly as the game threw them.
+                float onBody{};Vec bodyNormal{};
+                if(d.shown&&d.victim)
+                    if(const BodyProxy* body=proxyOf(d.victim);body&&crossBody(*body,a,direction,hit?fraction*distance:distance,onBody,bodyNormal)) {
+                        const float landing=t0+onBody/distance*kChordSeconds;
+                        const Vec where=add(a,mul(direction,onBody));
+                        const std::size_t bone=wound_bones::nearest(body->bones,where);
+                        if(stainCount<stains.size()&&body->bones[bone]) {
+                            Stain& s=stains[stainCount++];
+                            s={where,bodyNormal,velocityAt(d,landing),d.spawn+landing,d.size,d.victim,false,kNoScene,0,true};
+                            s.bone=static_cast<std::uint8_t>(bone);s.local=wound_bones::toLocal(body->bones[bone]->world,where);
+                            ++bodyLandings;
+                        }else ++lost;
+                        d=drops[--dropCount];continue;
+                    }
                 if(hit) {
                     const float landing=t0+fraction*kChordSeconds;
                     const Vec impact=velocityAt(d,landing);
@@ -1319,6 +1406,20 @@ namespace scissors::blood {
                 r.alive=false;
             }
         }
+        // A drop on his body soaks into the skin where it lands, as big as its
+        // stain on the world would be, and one big enough runs on down him
+        // (body_runs), dripping to the ground where his skin faces down.
+        constexpr float kBodyDropRadiusPerSize=0.45f,kBodyDropRadiusMin=0.35f,kBodyDropStrength=0.9f;
+        constexpr float kBodyRunSize=1.0f,kBodyRunPerSize=5.0f;
+        void paintBody(const Stain& s) {
+            auto* actor=woundable(s.victim);
+            wound_bones::Bones bones{};
+            if(!actor||!wound_bones::of(*actor,bones)||s.bone>=bones.size()||!bones[s.bone]){++bodyGone;return;}
+            const Vec point=wound_bones::toWorld(bones[s.bone]->world,s.local);
+            surface_paint::soak(*actor,point,std::max(kBodyDropRadiusMin,kBodyDropRadiusPerSize*s.size),kBodyDropStrength);
+            ++bodyStains;
+            if(s.size>=kBodyRunSize&&body_runs::start(*actor,point,kBodyRunPerSize*s.size,static_cast<std::uint32_t>(spatter.next()*1e6f)))++bodyRuns;
+        }
         // The stain is painted by the world pass (world_paint), as TTWVR paints
         // its world blood map, in the family's art chosen as before.
         void placeStains(double now) {
@@ -1328,6 +1429,7 @@ namespace scissors::blood {
                 const Stain s=stains[i];
                 if(s.due>now){++i;continue;}
                 stains[i]=stains[--stainCount];--budget;
+                if(s.bone!=kOnWorld){paintBody(s);continue;}
                 Vec normal{},incoming{};
                 if(!unit(s.normal,normal)||!unit(s.velocity,incoming)){++refusedStains;continue;}
                 const float sine=std::clamp(std::abs(dot(incoming,normal)),0.05f,1.0f);
@@ -1806,7 +1908,8 @@ namespace scissors::blood {
         }
         // Where a jet's stream lands this beat: its arc at the beat's slowest,
         // middle and peak speed (TTWVR's jet speed) along the nozzle, chord by
-        // chord against the scene around the wound. A jet whose scene this
+        // chord against his own body and the scene around the wound, so a
+        // weakening stream ends on him as its drops do. A jet whose scene this
         // frame's queries could not gather asks again next frame.
         void predictStreams(Services& services,const rock::api::core::Snapshot& frame,double now) {
             for(std::size_t i=0;i<siteCount;++i) {
@@ -1823,17 +1926,23 @@ namespace scissors::blood {
                 if(id==kSceneUnassigned)continue;
                 s.predict=false;s.planeCount=0;
                 const Scene* scene=id!=kNoScene?sceneOf(id,now):nullptr;
-                if(!scene)continue;
+                const BodyProxy* body=proxyOf(s.victim);
+                if(!scene&&!body)continue;
                 const float age=static_cast<float>(now-s.start);
                 const float fade=age<kJetFullSeconds?1.0f:std::max(0.0f,(kJetEndSeconds-age)/(kJetEndSeconds-kJetFullSeconds));
                 for(const float beat:{0.0f,0.5f,1.0f}) {
                     const Drop arc{origin,mul(aim,std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter)};
                     for(float t=0.0f;t<kStreamSeconds;t+=kStreamChord) {
                         const Vec a=at(arc,t),b=at(arc,t+kStreamChord);
-                        Vec direction{};float hit{};Vec n{};std::uint32_t triangle{};
+                        Vec direction{};Vec n{};std::uint32_t triangle{};
                         if(!unit(sub(b,a),direction))break;
-                        if(length(sub(b,scene->centre))>=scene->radius)break;
-                        if(crossScene(*scene,a,direction,length(sub(b,a)),hit,n,triangle)){s.planes[s.planeCount++]={add(a,mul(direction,hit)),n};break;}
+                        if(scene&&length(sub(b,scene->centre))>=scene->radius)break;
+                        const float span=length(sub(b,a));
+                        float hit=span;
+                        bool ends=scene&&crossScene(*scene,a,direction,span,hit,n,triangle);
+                        float onBody{};Vec bodyNormal{};
+                        if(body&&crossBody(*body,a,direction,hit,onBody,bodyNormal)){hit=onBody;n=bodyNormal;ends=true;}
+                        if(ends){s.planes[s.planeCount++]={add(a,mul(direction,hit)),n};break;}
                     }
                 }
                 ++streamPredictions;
@@ -1950,11 +2059,11 @@ namespace scissors::blood {
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
                 spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
-                    "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} lost={} queueOverflow={} failures={} "
+                    "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
                     h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
-                    spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,lost,o,f,
+                    spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
             }
@@ -1963,7 +2072,7 @@ namespace scissors::blood {
                 spdlog::info("BLOOD skinning: meshes={} vertices={} readBack={:.1f}us skin={:.1f}us decode={:.1f}us (5 s, every thread)",
                     skin.meshes,skin.vertices,ticksToMicroseconds(skin.readBack),ticksToMicroseconds(skin.skin),ticksToMicroseconds(skin.decode));
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
         }
     }
     bool install() {
@@ -2055,15 +2164,16 @@ namespace scissors::blood {
         try {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
             const double now=seconds();
+            ++frameNumber;
+            // Every mesh is skinned once for this frame, not once for each wound,
+            // hole, soak, run, bleeding site and drop near a body that reads it:
+            // the pose cannot change inside one update.
+            const decals::SkinSession posedOnce;
             std::array<Hit,32> batch{};std::size_t count{};
             {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
             std::uint32_t budget=services.collision?collision::kMaxRaycastsPerOwnerPerFrame:0u;
             if(enabled.load(std::memory_order_acquire)) {
                 const PartTimer timing{Part::Hits};
-                // Every mesh is skinned once for this frame's hits, not once for each
-                // wound, hole, soak, run and bleeding site that reads it: the pose
-                // cannot change inside one update.
-                const decals::SkinSession posedOnce;
                 for(std::size_t i=0;i<count;++i) {
                     {const PartTimer t{Part::Spawn};spawn(batch[i],now);}
                     {const PartTimer t{Part::Pools};bleed(batch[i]);}
@@ -2073,13 +2183,15 @@ namespace scissors::blood {
                 {std::scoped_lock lock(stumpLock);cuts=severedCount;std::copy_n(severedLimbs.begin(),cuts,cut.begin());severedCount=0;}
                 for(std::size_t i=0;i<cuts;++i)startStump(cut[i].first,cut[i].second,now);
                 {const PartTimer sitesTiming{Part::Sites};bleedSites(now);}
-                // Runs that fall off the skin where it faces down drip into the world.
+                // Runs that fall off the skin where it faces down drip into the
+                // world, from just below it, so the drop does not land at once
+                // where it left.
                 std::array<body_runs::Fall,8> falls{};
                 const float runStep=static_cast<float>(std::clamp(now-lastRunStep,0.0,kLongestSiteStep));
                 lastRunStep=now;
                 std::size_t fell{};
                 {const PartTimer runsTiming{Part::Runs};fell=body_runs::update(runStep,falls.data(),falls.size());}
-                for(std::size_t i=0;i<fell;++i)emitDrop(falls[i].point,Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
+                for(std::size_t i=0;i<fell;++i)emitDrop(add(falls[i].point,Vec{0.0f,0.0f,-kSiteLift}),Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
             else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;for(auto& table:squirtTables)for(auto& e:table)e={};surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
             {

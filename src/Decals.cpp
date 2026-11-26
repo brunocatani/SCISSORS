@@ -697,7 +697,7 @@ namespace scissors::decals {
                 }
                 // The vertex nearest the line, for a line that crosses no skin.
                 std::uint32_t nearest=vertices;float best=crossing.nearby?crossing.nearDistance*crossing.nearDistance:reach*reach;
-                for(std::uint32_t i=0;!crossing.found&&i<vertices;++i) {
+                for(std::uint32_t i=0;!crossing.found&&best>0.0f&&i<vertices;++i) {
                     const auto rel=minus(point(static_cast<std::uint16_t>(i)),start);const float along=dot(rel,direction);
                     if(along<0.0f||along>length)continue;
                     const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
