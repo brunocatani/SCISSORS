@@ -43,9 +43,10 @@ namespace scissors::weapon_blood {
         // The packet 420360 builds (DIAMOND's layout).
         struct IdentityEvent {std::uint32_t oldOwner{},newOwner{},weapon{};std::uint16_t oldId{},newId{};};
         static_assert(sizeof(IdentityEvent)==16&&offsetof(IdentityEvent,oldId)==12);
-        // A ContainerChanged that may move a weapon into a container (the item, its
-        // reference, the containers and the count), filtered on the game thread.
-        struct Pickup {std::uint32_t weapon{},reference{},container{},unique{},from{},count{};};
+        // A ContainerChanged that may move a weapon into a container: a single
+        // dropped reference taken into one, or an item the player took without
+        // its reference named.
+        struct Pickup {std::uint32_t weapon{},reference{},container{},unique{};};
         struct Touch {std::uint32_t target{},hand{};Vec point{};};
 
         // ---- Queues: values only, filled on any thread ----
@@ -63,10 +64,10 @@ namespace scissors::weapon_blood {
                 return RE::BSEventNotifyControl::kContinue;
             }
             RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent& value,RE::BSTEventSource<RE::TESContainerChangedEvent>*) noexcept override {
-                if(!value.newContainerFormID||(value.newContainerFormID!=kPlayer&&!value.referenceFormID))return RE::BSEventNotifyControl::kContinue;
+                if(!value.newContainerFormID)return RE::BSEventNotifyControl::kContinue;
+                if(value.referenceFormID?value.oldContainerFormID||value.itemCount!=1:value.newContainerFormID!=kPlayer)return RE::BSEventNotifyControl::kContinue;
                 std::scoped_lock guard(lock);
-                if(pickupCount<pickups.size())pickups[pickupCount++]={value.baseObjectFormID,value.referenceFormID,value.newContainerFormID,value.uniqueID,
-                    value.oldContainerFormID,static_cast<std::uint32_t>(value.itemCount)};else ++queueFull;
+                if(pickupCount<pickups.size())pickups[pickupCount++]={value.baseObjectFormID,value.referenceFormID,value.newContainerFormID,value.uniqueID};else ++queueFull;
                 return RE::BSEventNotifyControl::kContinue;
             }
         };
@@ -293,12 +294,6 @@ namespace scissors::weapon_blood {
                 grab::HandInteractionState state{};
                 if(services.grab->getHandInteractionState(services.owner,h==0?rock::api::Hand::Right:rock::api::Hand::Left,&state)!=Status::Ok)continue;
                 const auto has=[&](grab::HandInteractionFlag f){return (state.flags&static_cast<std::uint32_t>(f))!=0;};
-                static std::array<std::uint64_t,2> traced{};
-                if(has(grab::HandInteractionFlag::Valid)&&state.phase!=grab::HandInteractionPhase::Idle&&now-traced[h]>=2000) {
-                    // Trace (hand blood): what ROCK reports while a hand interacts.
-                    traced[h]=now;
-                    spdlog::info("HAND_TRACE hold: hand={} phase={} flags={:08X} target={:08X} actor={}",h,static_cast<int>(state.phase),state.flags,state.targetFormId,actorOf(state.targetFormId)!=nullptr);
-                }
                 if(!has(grab::HandInteractionFlag::Valid)||state.phase!=grab::HandInteractionPhase::Holding||!has(grab::HandInteractionFlag::SurfaceAnchorValid))continue;
                 auto* target=actorOf(state.targetFormId);
                 if(!target)continue;
@@ -319,8 +314,6 @@ namespace scissors::weapon_blood {
             for(std::size_t i=0;i<movedCount;++i) {
                 const auto& e=moved[i];
                 const Key from{e.weapon,e.oldOwner,e.oldId},to{e.weapon,e.newOwner,e.newId};
-                if(isWeapon(e.weapon))spdlog::info("WEAPON_TRACE identity: weapon {:08X} {:08X}/{} -> {:08X}/{} painted={}",e.weapon,e.oldOwner,e.oldId,e.newOwner,e.newId,
-                    surface_paint::itemPainted(from));
                 if(!from.valid()||!to.valid()||from==to||!surface_paint::itemPainted(from))continue;
                 surface_paint::rekeyItem(from,to);++counts.rekeyed;
                 spdlog::info("Weapon blood: weapon {:08X} moved from {:08X}/{} to {:08X}/{}",e.weapon,e.oldOwner,e.oldId,e.newOwner,e.newId);
@@ -328,22 +321,19 @@ namespace scissors::weapon_blood {
             }
             for(std::size_t i=0;i<pickedCount;++i) {
                 const auto& p=picked[i];
-                if(!isWeapon(p.weapon))continue;
-                std::array<Key,4> left{};
-                const auto leftCount=surface_paint::droppedItems(p.weapon,left.data(),left.size());
-                spdlog::info("WEAPON_TRACE container: weapon {:08X} from {:08X} to {:08X} count={} reference={:08X} unique={} droppedPaint={}",
-                    p.weapon,p.from,p.container,p.count,p.reference,p.unique,leftCount);
                 if(!p.reference) {
                     // A weapon came into the player's inventory without its reference
                     // named: which dropped copy it was cannot be told, so its blood stays.
-                    if(p.container==kPlayer&&leftCount) {
+                    if(!isWeapon(p.weapon))continue;
+                    std::array<Key,4> left{};
+                    const auto leftCount=surface_paint::droppedItems(p.weapon,left.data(),left.size());
+                    if(leftCount) {
                         ++counts.pickupRefused;
                         spdlog::info("Weapon blood: weapon {:08X} came into the player's inventory but the event names no reference; the blood of {} dropped cop{} stays with {:08X}{}",
                             p.weapon,leftCount,leftCount==1?"y":"ies",left[0].owner,leftCount>1?" and the others":"");
                     }
                     continue;
                 }
-                if(p.from||p.count!=1)continue;
                 const Key dropped{p.weapon,p.reference,0};
                 if(!surface_paint::itemPainted(dropped))continue;
                 Key to{};
@@ -430,13 +420,6 @@ namespace scissors::weapon_blood {
                 if(!held.key.valid()){++counts.noIdentity;continue;}
                 const auto laid=lay(w,held.key,node);
                 counts.marks+=laid;surface_paint::countWeaponMarks(static_cast<std::uint32_t>(laid));
-                {
-                    const auto& m=w.mark;
-                    constexpr const char* kKinds[]{"stab","cut","blunt"};
-                    spdlog::info("WEAPON_TRACE wound: kind={} phase={} blade={} depth={:.1f} contact=({:.2f},{:.2f},{:.2f}) tip=({:.2f},{:.2f},{:.2f}) axis=({:.2f},{:.2f},{:.2f}) length={:.1f} width={:.2f} laid={}",
-                        kKinds[static_cast<std::size_t>(w.kind)],static_cast<int>(w.phase),m.blade,w.depth,m.contact.x,m.contact.y,m.contact.z,m.tip.x,m.tip.y,m.tip.z,
-                        m.axis.x,m.axis.y,m.axis.z,m.length,m.width,laid);
-                }
             }
             report();
         }catch(...){spdlog::error("Weapon blood: update failed");}

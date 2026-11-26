@@ -323,7 +323,11 @@ namespace scissors::native_melee {
             const auto atFirst=weapon(player,equipIndex);
             while(equipIndex<=kUnarmedEquipIndexLast&&weapon(player,equipIndex))++equipIndex;
             if(equipIndex>kUnarmedEquipIndexLast)return refuse("no-free-unarmed-equip-index");
-            if(atFirst)spdlog::info("PHYSICAL_MELEE unarmed: equip index {} carries {:08X}; striking through index {}",kUnarmedEquipIndex,atFirst,equipIndex);
+            static std::uint32_t reported{};
+            if(atFirst&&atFirst!=reported) {
+                reported=atFirst;
+                spdlog::info("PHYSICAL_MELEE unarmed: equip index {} carries {:08X}; striking through index {}",kUnarmedEquipIndex,atFirst,equipIndex);
+            }
         }
         if(weapon(player,equipIndex)!=(strike.unarmed?0u:strike.weaponForm))return refuse("equipped-weapon-mismatch");
         if(isWeaponContact(strike.target,strike.node))return refuse("weapon-contact");

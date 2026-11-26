@@ -128,11 +128,7 @@ namespace scissors {
         std::array<float,physical_melee::kStrikerSpeedFrames> _speeds{};
         std::size_t _speedCount{},_speedNext{};
         float _strikerSpeed{};
-        std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};
-        // Trace (hand strikes): hand contacts ROCK delivered, and where contact() left them.
-        std::atomic<std::uint64_t> _handReceived{},_handNotArmed{},_handOtherWorld{},_handNotStrikable{},_handNoNormal{},_handUnread{},_handNoMotion{};
-        std::atomic<std::uint32_t> _handLastLayer{};
-        // The latest weapon clash, for the per-second report (game thread).
+        std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};        // The latest weapon clash, for the per-second report (game thread).
         std::array<char,32> _clashBone{};std::uint32_t _clashLayer{},_clashActor{};
         std::uint64_t _lastReport{};
         [[nodiscard]] const char* label() const {return _striker==Striker::Weapon?"slot":"hand";}
