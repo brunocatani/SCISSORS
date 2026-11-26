@@ -41,6 +41,8 @@ namespace scissors {
             // Where it landed in the blade source frame, inside the blade test's
             // box or not (NaN for other strikers); for the blade overlay.
             RE::NiPoint3 bladeLocal{std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f};
+            // Weapon strikers: the contact in weapon space (NaN otherwise), for the blood it leaves on the weapon.
+            RE::NiPoint3 weaponPoint{std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f};
         };
         struct Pending {
             RE::ActorHandle actor{};
@@ -58,6 +60,7 @@ namespace scissors {
             RE::NiPoint3 localEdge{},localAxis{}; // In the struck node's frame, as localNormal.
             std::uint32_t swing{}; // The swing it belongs to; 0 for insertions.
             float along{std::numeric_limits<float>::quiet_NaN()},tipGap{std::numeric_limits<float>::quiet_NaN()}; // As Contact's.
+            RE::NiPoint3 weaponPoint{std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f}; // As Contact's.
         };
         // One swing across one actor, for Blood to lay a single cut from where
         // it met him to where it left: opened by a strike, extended by every

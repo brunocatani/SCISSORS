@@ -27,6 +27,7 @@
 #include "ActorMovement.h"
 #include "Profile.h"
 #include "SurfacePaint.h"
+#include "WeaponBlood.h"
 #include "WorldPaint.h"
 #include "ModsConfigClient.h"
 #include <F4SE/F4SE.h>
@@ -283,7 +284,7 @@ namespace scissors {
         // Every plugin's DLL is loaded: Mods Config FO4 VR, when installed, takes SCISSORS' client.
         case F4SE::MessagingInterface::kPostLoad:mods_config_client::connect();break;
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();weapon_blood::install();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;

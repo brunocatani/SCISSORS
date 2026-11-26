@@ -181,6 +181,7 @@ namespace scissors {
         sample.lead=std::isfinite(lead)?lead:0.0f;sample.axis=axis;sample.surface=surface;sample.layer=layer;sample.stroke=stroke;
         sample.rejected=rejected;sample.reason=reason;sample.strikerSpeed=_strikerSpeed;sample.edge=edge;
         if(bladePoint)sample.bladeLocal=*bladePoint;
+        if(_striker==Striker::Weapon)sample.weaponPoint=pointInRequest;
         if(bladeWorld&&bladePoint) {
             const float bladeSpeed=std::sqrt(blade::dot(bladeVelocity,bladeVelocity));
             sample.along=bladeSpeed>1.0e-3f?bladeVelocity.y/bladeSpeed:0.0f;sample.tipGap=_maximum.y-bladePoint->y;
@@ -319,7 +320,7 @@ namespace scissors {
                     contact.time,_generation,_striker==Striker::Weapon?_form:0u,math::worldPointToLocal(node->world,contact.point),
                     math::worldVectorToLocal(node->world,contact.normal),contact.velocity,contact.speed,closing,contact.body.body,contact.layer,
                     contact.surface,stroke,damageScale,phase,0.0f,math::worldVectorToLocal(node->world,contact.edge),
-                    math::worldVectorToLocal(node->world,contact.axis),_swing.id,contact.along,contact.tipGap};
+                    math::worldVectorToLocal(node->world,contact.axis),_swing.id,contact.along,contact.tipGap,contact.weaponPoint};
             };
             if(!_episodes.visit(actor->GetFormID(),contact.time,qualified)) {
                 // An edge drawn far enough along him cuts once, however slowly.
@@ -381,6 +382,8 @@ namespace scissors {
             math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
             target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,phase,depth,math::worldVectorToLocal(node->world,edge),
             math::worldVectorToLocal(node->world,axis)};
+        // The entry in weapon space, through the requested weapon as the slit's edge is.
+        _pending[_pendingCount-1].weaponPoint=math::worldPointToLocal(_request,point);
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
@@ -490,6 +493,22 @@ namespace scissors {
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
             // The blade's bounds (profile or measured): X across the edges, Z through the flats.
             if(pending.surface==telemetry::Surface::Blade&&pending.weapon==_form){strike.bladeWidth=_maximum.x-_minimum.x;strike.bladeThickness=_maximum.z-_minimum.z;}
+            // Where the weapon met him, in weapon space, and its blade's centre
+            // line there, for the blood the wound leaves on it.
+            if(_striker==Striker::Weapon&&pending.weapon==_form&&physics_math::isFinitePoint(pending.weaponPoint)) {
+                auto& mark=strike.mark;
+                mark.weapon=true;mark.contact=pending.weaponPoint;
+                RE::NiPoint3 axis{},edge{};
+                if(_surface==Surface::Blade&&physics_math::isFiniteTransform(_sourceInWeapon)&&
+                    blade::normalized(math::localVectorToWorld(_sourceInWeapon,RE::NiPoint3{0.0f,1.0f,0.0f}),axis)&&
+                    blade::normalized(math::localVectorToWorld(_sourceInWeapon,RE::NiPoint3{1.0f,0.0f,0.0f}),edge)) {
+                    const float midX=0.5f*(_minimum.x+_maximum.x),midZ=0.5f*(_minimum.z+_maximum.z);
+                    mark.blade=true;mark.axis=axis;mark.edge=edge;
+                    mark.tip=math::localPointToWorld(_sourceInWeapon,RE::NiPoint3{midX,_maximum.y,midZ});
+                    const float scale=_sourceInWeapon.scale;
+                    mark.length=(_maximum.y-_minimum.y)*scale;mark.width=(_maximum.x-_minimum.x)*scale;mark.thickness=(_maximum.z-_minimum.z)*scale;
+                }
+            }
             // A slash fast enough to sever is rare: log how the cut lay across the bone.
             if(const auto rule=blade::sliceRule(pending.weapon==_form?_family:blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
                 pending.stroke==blade::Stroke::Slash&&rule.speedMeters>0.0f&&pending.closing>=rule.speedMeters)

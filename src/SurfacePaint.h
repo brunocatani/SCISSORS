@@ -21,12 +21,15 @@ namespace F4SE { class SerializationInterface; }
 // skinned from the shape's own bone palette exactly as the engine's skinned
 // vertex shader does it (both eyes in one instanced draw), and its stains are
 // evaluated per pixel in the shape's bind space, so they stay on the skin
-// however he moves. Only the albedo is written for now.
+// however he moves. Only the albedo is written for now. Items (the player's
+// weapon) are rigid shapes drawn after the bodies from their world transform
+// (below).
 //
-// Thread model: soak, publish and clearSession run on the game thread. The
-// hook runs on the engine's render submission thread with the renderer lock
-// held, once per world frame, while the game thread waits for the queue; it
-// reads only the snapshot publish made for that frame.
+// Thread model: soak, publish, clearSession and every item call run on the
+// game thread. The hook runs on the engine's render submission thread with
+// the renderer lock held, once per world frame, while the game thread waits
+// for the queue; it reads only the snapshot publish made for that frame, and
+// a rigid shape's world transform as the engine's own draw of it does.
 // Paint outlives its shape: when a painted shape leaves the scene (his 3D
 // rebuilt as he gets up, changes clothes or his cell reloads) its marks and
 // holes are kept by actor, shape name and triangle count, and go back onto
@@ -137,6 +140,54 @@ namespace scissors::surface_paint {
     // (radius as the wound's soak takes, strength 0..1), and where
     // speckleRadius is above zero a shot's speckle at the first crossing.
     void throughHair(RE::Actor& actor,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float radius,float strength,float speckleRadius,float speckleStrength) noexcept;
+    // ---- Paint on items: the player's weapon (weapon_blood) ----
+    // A weapon item's paint is owned by its native item identity, the key
+    // ROCK's loose item state, PAPER and DIAMOND share: its weapon form plus
+    // the inventory owner and ExtraUniqueID, or the dropped reference and 0.
+    // Its shapes are rigid (no skin instance) and drawn with the shape's own
+    // world transform, read on the render thread as the engine's own draw
+    // reads it; its marks lie in each shape's own vertex frame, so they move
+    // with it and go back onto the same NIF's shapes in any 3D of that item
+    // (the held first-person model, the dropped reference's), matched by
+    // shape name and triangle count, as body paint is.
+    // Slots: the player's paint (items and his own body) holds at most
+    // kPlayerSlots of the 64; an NPC shape never evicts it, and it never
+    // evicts an NPC's while it is under that share, so a fight's bodies
+    // cannot strip the weapon and the weapon cannot starve them.
+    struct ItemKey {
+        std::uint32_t weapon{},owner{},unique{};
+        bool operator==(const ItemKey&) const = default;
+        [[nodiscard]] bool valid() const noexcept {return weapon&&owner;}
+    };
+    inline constexpr std::size_t kPlayerSlots=16;
+    // Game thread: the item the player holds in ROCK's primary slot and its
+    // first-person 3D (the Weapon node), or an invalid key and null. Kept
+    // paint of that key goes back onto it (restore).
+    void heldItem(const ItemKey& key,RE::NiAVObject* root) noexcept;
+    // Game thread. Blood on every rigid shape under root (the item's 3D)
+    // within radius of the segment from `from` to `to` (world): one mark per
+    // shape in its own frame, radius scaled by the shape's world scale.
+    // coat: a coat (mark kind 4), round at `from`, cut off in a clean line at
+    // `to` and heavier toward `from`, as blood on a blade from its tip to
+    // where the skin stopped it; otherwise blood as a soak lies. Returns the
+    // marks laid.
+    std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat) noexcept;
+    // Game thread: the item's identity changed (a drop, a pickup, a move
+    // between containers); its paint, live and kept, follows. A zero owner is
+    // the item's end: its paint goes.
+    void rekeyItem(const ItemKey& from,const ItemKey& to) noexcept;
+    // Game thread: kept paint exists for this key (live or archived).
+    bool itemPainted(const ItemKey& key) noexcept;
+    // Game thread. How much fresh blood lies on the actor's skin within reach
+    // of point (world), 0..1: the strongest blood mark (soak, run, speckle)
+    // still wet by kBloodAgeing's fresh time, or open wound younger than its
+    // crust time, on the shapes whose skin lies nearest point.
+    float wetBloodAt(RE::Actor& actor,const RE::NiPoint3& point,float reach) noexcept;
+    // Co-save record WBLD: item paint, the weapon form and the owner as saved forms.
+    void saveItems(const F4SE::SerializationInterface& io) noexcept;
+    void loadItems(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t length) noexcept;
+    // Game thread: marks weapon_blood laid, for the 5 s SURFACE_PAINT report.
+    void countWeaponMarks(std::uint32_t marks) noexcept;
     // Game thread, every frame: what the next world render paints.
     void publish() noexcept;
     // Game thread, first frame after a save load or new game.

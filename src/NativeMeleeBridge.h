@@ -16,6 +16,16 @@ namespace scissors::native_melee {
     // depth or out through its far side, or a blade that entered without a
     // stroke (BladePenetration); a blade's edge drawn along the skin.
     enum class Phase : std::uint8_t { Contact, Deep, Skewer, Entry, Draw };
+    // Where a weapon met him, in ROCK's weapon space (the weapon root's frame,
+    // the space ROCK builds the weapon's bodies and blade sources in), for the
+    // blood his wound leaves on the weapon (weapon_blood). weapon: contact is
+    // set; blade: a profiled or measured blade's centre line (tip, unit axis
+    // toward it, unit edge axis), length, width across the edges and thickness.
+    struct WeaponMark {
+        bool weapon{},blade{};
+        RE::NiPoint3 contact{},tip{},axis{},edge{};
+        float length{},width{},thickness{};
+    };
     struct Strike {
         RE::Actor* target{}; // Borrowed for this synchronous call only.
         RE::NiAVObject* node{};
@@ -33,6 +43,7 @@ namespace scissors::native_melee {
         std::uint32_t swing{}; // PhysicalMelee's swing this strike belongs to; 0 for none.
         // A blade's full width across its edges and its thickness, game units; zero for anything else.
         float bladeWidth{},bladeThickness{};
+        WeaponMark mark{};
     };
     bool install();
     void enable(bool);
@@ -55,6 +66,9 @@ namespace scissors::native_melee {
         float depth{};
         std::uint32_t swing{};
         float bladeWidth{},bladeThickness{};
+        // The striker: a ROCK weapon slot, or the hand (0 right, 1 left) for unarmed.
+        std::uint32_t weaponSlot{},weaponForm{};
+        WeaponMark mark{};
     };
     // Any thread: the latest strike on this actor whose point is the hit's
     // impact location (the impact builder writes it from the strike), at most
