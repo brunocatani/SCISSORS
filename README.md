@@ -74,7 +74,7 @@ My Games/Fallout4VR/Mods_Config/SCISSORS/SCISSORS_Developer.toml
 
 SCISSORS creates `SCISSORS.toml` from its compiled defaults when it is missing, and at every start adds options a new version brings, with their defaults. Each option has its help above it as `##` lines, which SCISSORS rewrites; your own notes on single-`#` lines above an option stay with it. An option SCISSORS no longer reads moves to a commented block at the end of the file. The developer file is optional, holds only options changed from their defaults, and is removed when none remain. Both reload while the game runs, and changes apply on the next frame. A value of the wrong type is logged with its line, and that option keeps its last value.
 
-With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits both files in place. Each change shows in the game as you make it, before you save; Discard or closing the menu puts the files' values back. The **Developer** page, shown by **Show Developer Pages**, edits `SCISSORS_Developer.toml` and writes only the options that differ from their defaults. Without Mods Config, SCISSORS works the same and reads only its files.
+With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits both files in place. Each change shows in the game as you make it, before you save; Discard or closing the menu puts the files' values back. The **Developer** page under it edits `SCISSORS_Developer.toml` and writes only the options that differ from their defaults. Without Mods Config, SCISSORS works the same and reads only its files.
 
 `SCISSORS.toml`:
 
@@ -95,7 +95,6 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
 | `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
 | `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
-| `ShowDeveloperPages` | `false` | Shows the Developer page in Mods Config FO4 VR. No gameplay effect. |
 
 `SCISSORS_Developer.toml`:
 

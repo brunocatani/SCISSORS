@@ -31,7 +31,6 @@ namespace scissors::configuration {
         HeldNpcFacesPlayer = 17,
         CaliberForce = 18,
         CraterMeshCuts = 19,
-        ShowDeveloperPages = 20,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -107,8 +106,6 @@ namespace scissors::configuration {
             "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
             "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
-        Metadata{Setting::ShowDeveloperPages, Group::Consumer, "ShowDeveloperPages", false,
-            "Shows the Developer page in Mods Config FO4 VR, which edits SCISSORS_Developer.toml. No gameplay effect."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

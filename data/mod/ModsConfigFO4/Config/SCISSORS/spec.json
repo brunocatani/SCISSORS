@@ -41,24 +41,6 @@
           "action": { "type": "OpenURL", "url": "https://github.com/brunocatani/SCISSORS/blob/master/README.md" }
         }
       ]
-    },
-    { "type": "spacer" },
-    {
-      "type": "section",
-      "text": "Developer",
-      "isCollapsible": true,
-      "collapsed": true,
-      "content": [
-        {
-          "type": "switcher",
-          "valueType": "bool",
-          "id": "showDeveloperPages",
-          "text": "Show Developer Pages",
-          "help": "Shows the Developer page, which edits SCISSORS' developer options in SCISSORS_Developer.toml.",
-          "default": false,
-          "storage": { "path": ["ModsConfig", "ShowDeveloperPages"] }
-        }
-      ]
     }
   ],
   "pages": [
@@ -256,7 +238,6 @@
       "id": "developer",
       "help": "SCISSORS' developer options: debug drawing, tuning and test modes.",
       "defaultFile": "developer",
-      "visibleWhen": { "setting": "showDeveloperPages", "equals": true },
       "content": [
         {
           "type": "text",

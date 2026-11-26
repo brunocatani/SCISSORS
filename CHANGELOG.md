@@ -49,7 +49,6 @@ before installing.
   runs. The first start carries the options changed in earlier INI files over
   and deletes them.
 - A settings page in Mods Config FO4 VR covering every option of
-  `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` shown by
-  the `ShowDeveloperPages` option. Each change shows in the game as you make it,
+  `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` under it. Each change shows in the game as you make it,
   before you save; Discard or closing the menu puts the files' values back.
   SCISSORS works the same without Mods Config.

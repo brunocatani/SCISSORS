@@ -50,7 +50,6 @@ namespace scissors {
         constexpr const char* kWounds="05. Wounds";
         constexpr const char* kBullets="06. Bullets";
         constexpr const char* kTesting="07. Testing";
-        constexpr const char* kModsConfig="07. Mods Config";
         constexpr std::array kPlacements{
             setting(S::Collision,"NpcInteractions",kNpc,"npcDynamicCollisions"),
             setting(S::Penetration,"NpcInteractions",kNpc,"bBladePenetrationEnabled","false"),
@@ -85,7 +84,6 @@ namespace scissors {
             setting(S::InvincibleNpcs,"Testing",kTesting,"bDebugInvincibleNpcs"),
             setting(S::PassiveNpcs,"Testing",kTesting,"bDebugPassiveNpcs"),
             setting(S::Profile,"Testing",kTesting,"bDebugProfile"),
-            setting(S::ShowDeveloperPages,"ModsConfig",kModsConfig,nullptr),
         };
         static_assert(kPlacements.size()==config::kSettings.size()+config::kNumbers.size(),"every catalog entry has a place in the files");
 
