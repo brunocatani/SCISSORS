@@ -121,6 +121,7 @@ namespace scissors {
         // (identity for a profiled source, the measured axes otherwise).
         RE::NiTransform _sourceInWeapon{},_bladeInSource{},_previousRequest{},_request{};
         blade::Family _family{};
+        bool _pointed{true}; // the blade's end is a point (every profiled blade; a measured one by its taper)
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
         // The striker's tracked speed over the last kStrikerSpeedFrames frames

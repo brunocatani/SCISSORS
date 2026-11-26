@@ -45,23 +45,30 @@ namespace scissors::blade {
             const float g=(&gripSource.x)[longest];
             const float sign=(&maximum.x)[longest]-g>=g-(&minimum.x)[longest]?1.0f:-1.0f;
             const float length=(sign>0.0f?(&maximum.x)[longest]-g:g-(&minimum.x)[longest])*scale;
-            if(!(length>=kShortestBlade)||length<=result.length)continue;
+            if(!(length>=kShortestBlade))continue;
             const auto tipAxis=axis(longest,sign),edgeAxis=axis(across,1.0f);
             if(!support(tipAxis,geometry))continue;
             const auto tip=fromApi(geometry.supportPointLocal);
-            bool pointed=true;
-            for(const float side:{1.0f,-1.0f}) {
+            // The corner each probe slides to: how far to the side of the tip, and how far back along the blade.
+            const float width=(&extent.x)[across]*scale;
+            float lateral[2]{},back[2]{};bool probed=true;
+            for(int side=0;side<2&&probed;++side) {
                 ni::SourceGeometry probe{};
-                const RE::NiPoint3 direction=tipAxis*std::cos(tilt)+edgeAxis*(side*std::sin(tilt));
-                if(!support(direction,probe)){pointed=false;break;}
+                const RE::NiPoint3 direction=tipAxis*std::cos(tilt)+edgeAxis*((side?-1.0f:1.0f)*std::sin(tilt));
+                probed=support(direction,probe);
                 const auto offset=fromApi(probe.supportPointLocal)-tip;
-                if(std::abs(dot(offset,edgeAxis))*scale>kPointLateral){pointed=false;break;}
+                lateral[side]=std::abs(dot(offset,edgeAxis))*scale;back[side]=-dot(offset,tipAxis)*scale;
             }
-            spdlog::info("BLADE measured: slot={} form={:08X} source='{}' length={:.1f} width={:.1f} pointed={}",slot,frame.form,sources[i].name,length,
-                (&extent.x)[across]*scale,pointed);
-            if(!pointed)continue;
+            // Along a square end the tip's own support point is one of its corners, so the span is between the two probes'.
+            const float span=lateral[0]+lateral[1];
+            const bool narrow=span<=kPointShare*width,tapered=lateral[0]<=back[0]&&lateral[1]<=back[1];
+            const bool pointed=probed&&width>0.0f&&(narrow||tapered);
+            spdlog::info("BLADE measured: slot={} form={:08X} source='{}' length={:.1f} width={:.1f} tip span={:.2f} corners=({:.2f} side {:.2f} back, {:.2f} side {:.2f} back) pointed={}",
+                slot,frame.form,sources[i].name,length,width,span,lateral[0],back[0],lateral[1],back[1],pointed);
+            // The blade is the source reaching farthest past the grip; a pointed one wins a near tie.
+            if(result.source!=ni::kInvalidBody&&length+(pointed?kPointPreference:0.0f)<=result.length+(result.pointed?kPointPreference:0.0f))continue;
             Measured m{};
-            m.source=body;m.length=length;m.family=length<kSwordLength?Family::Knife:Family::ChineseSword;
+            m.source=body;m.length=length;m.pointed=pointed;m.family=length<kSwordLength?Family::Knife:Family::ChineseSword;
             m.tipSource=tip;m.tipAxisSource=tipAxis;
             const auto flatAxis=cross(edgeAxis,tipAxis);
             m.bladeInSource.rotate.MakeIdentity();m.bladeInSource.translate={};m.bladeInSource.scale=1.0f;

@@ -109,7 +109,7 @@ namespace scissors {
             const auto owner=native_melee::classify(frame.form);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
-            _family=family;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
+            _family=family;_pointed=true;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
             if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
                 if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
@@ -127,18 +127,19 @@ namespace scissors {
             }
             if(owner==native_melee::Owner::Blade&&_source==ni::kInvalidBody) {
                 // No profile, or a blade mesh no profile matches (a mod's
-                // replacement blade): a pointed blade measured from its sources.
+                // replacement blade): the blade measured from its sources,
+                // which slashes whatever its end and pierces only with a point.
                 blade::Measured measured{};
                 if(blade::measure(api,_index,frame,measured)) {
-                    _source=measured.source;_family=family!=blade::Family::None?family:measured.family;_bladeInSource=measured.bladeInSource;
-                    _minimum=measured.minimum;_maximum=measured.maximum;
+                    _source=measured.source;_family=family!=blade::Family::None?family:measured.family;_pointed=measured.pointed;
+                    _bladeInSource=measured.bladeInSource;_minimum=measured.minimum;_maximum=measured.maximum;
                 }
             }
-            // A blade family whose edge is not uniquely profiled, and a weapon
-            // with no measurable point, strikes with its whole body like any other.
+            // An edged weapon with no source reaching past the grip strikes
+            // with its whole body like any other.
             if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
-            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={}",_index,frame.form,_generation,
-                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source);
+            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={}",_index,frame.form,_generation,
+                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source,_pointed);
         }
         if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
@@ -217,7 +218,9 @@ namespace scissors {
         const auto requested=math::localPointToWorld(_request,pointInRequest);
         const float lead=hasNormal&&physics_math::isFinitePoint(requested)?-blade::dot(blade::difference(requested,point),unit):0.0f;
         const auto bladeVelocity=bladeWorld?math::worldVectorToLocal(*bladeWorld,velocity):RE::NiPoint3{};
-        const auto stroke=bladeWorld&&bladePoint?blade::stroke(bladeVelocity,*bladePoint,_maximum.y,substepSeconds):blade::Stroke::Unknown;
+        // A blade with no point never pierces: a thrust with its square end is a cut with that end's edge.
+        auto stroke=bladeWorld&&bladePoint?blade::stroke(bladeVelocity,*bladePoint,_maximum.y,substepSeconds):blade::Stroke::Unknown;
+        if(stroke==blade::Stroke::Pierce&&!_pointed)stroke=blade::Stroke::Slash;
         // The blade source's X axis lies across its edges (a stab's slit runs
         // along it), its Y axis toward the tip.
         RE::NiPoint3 edge{},axis{};

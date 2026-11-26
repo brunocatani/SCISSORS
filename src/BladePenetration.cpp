@@ -63,10 +63,14 @@ namespace scissors {
                 spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} supported={} source={}",_slot,frame.form,frame.generation,_source!=ni::kInvalidBody,_source);
             }
             if(_source==ni::kInvalidBody) {
-                // No profile, or a blade mesh no profile matches: a pointed
-                // blade measured from its collision sources.
+                // No profile, or a blade mesh no profile matches: the blade
+                // measured from its collision sources. Only a point enters him.
                 blade::Measured measured{};
                 if(native_melee::classify(frame.form)!=native_melee::Owner::Blade||!blade::measure(api,_slot,frame,measured))return false;
+                if(!measured.pointed) {
+                    spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} measured source={} has no point; it does not penetrate",_slot,frame.form,frame.generation,measured.source);
+                    return false;
+                }
                 _resistance=blade::resistance(family!=blade::Family::None?family:measured.family);
                 _source=measured.source;_sourceTip=measured.tipSource;_sourceAxis=measured.tipAxisSource;
                 spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} measured source={} length={:.1f}",_slot,frame.form,frame.generation,_source,measured.length);
