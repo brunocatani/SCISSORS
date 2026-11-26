@@ -111,7 +111,7 @@ cbuffer Stereo : register(b8) { float4 stereo; };
 // uv: the material's texture offset (xy) and scale (zw), as its lighting shader applies them.
 cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
 struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
-struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
+struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
     Out o;
     uint eye = v.instance & 1;
@@ -146,6 +146,11 @@ Out main(In v) {
     // world is relative to this eye, so it is the eye-to-vertex ray; the inverse of the rows' 3x3 by cofactors.
     float3 c0 = cross(r1.xyz, r2.xyz), c1 = cross(r2.xyz, r0.xyz), c2 = cross(r0.xyz, r1.xyz);
     o.view = (c0 * world.x + c1 * world.y + c2 * world.z) / dot(r0.xyz, c0);
+    // The skin point itself, unlifted, and the parts of its clip z and w (the
+    // eye's rows dotted with it, then their constants): both are linear in
+    // the point, so they interpolate exactly to the pixel's own (sceneBehind).
+    o.eye = world.xyz;
+    o.depthOf = float4(dot(camera[m + 2].xyz, world.xyz), camera[m + 2].w, dot(camera[m + 3].xyz, world.xyz), camera[m + 3].w);
     o.texcoord = v.texcoord * uv.zw + uv.xy;
     return o;
 }
@@ -181,7 +186,31 @@ bool cellAt(float3 p, out uint cell) {
     return true;
 }
 struct Out { float4 albedo : SV_Target0; float4 material : SV_Target1; float4 specular : SV_Target2; };
-struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; };
+struct In { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; };
+// Paint touches only a pixel where its shape is the surface the engine drew:
+// a shape still in the scene but no longer drawn (a destroyed head) passed the
+// depth test against whatever lay behind it and painted its outline there.
+// t2 is the scene depth (read-only DSV bound beside it). The scene's point on
+// this pixel's ray is s times the skin point (the eye is the origin): from
+// d = (s a + aw) / (s b + bw), s = (aw - d bw) / (d b - a), exact for the
+// eye's own projection whatever its depth direction, and (s - 1) |eye| is how
+// far behind the skin, in units along the ray, the drawn surface lies.
+// kSceneTolerance covers only what can tell the drawn skin from its redraw:
+// the skin point is the unlifted one, so a face's lift and the raster depth
+// bias do not enter; the engine's skinning and ours differ by float rounding;
+// what remains is the depth target's own quantisation, which grows with the
+// square of the distance and stays well under a unit wherever a mark still
+// covers a pixel. Anything nearer (the vanilla face copies, decals, whatever
+// stands in front) reads as negative and is the depth test's to judge. One
+// unit is far under the distance from a head's skin to the floor or wall
+// behind it.
+Texture2D<float> sceneDepth : register(t2);
+static const float kSceneTolerance = 1.0;
+float sceneBehind(In i) {
+    float d = sceneDepth.Load(int3(i.position.xy, 0));
+    float s = (i.depthOf.y - d * i.depthOf.w) / (d * i.depthOf.z - i.depthOf.x);
+    return (s - 1.0) * length(i.eye);
+}
 float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(float3 x) {
     float3 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f);
@@ -241,6 +270,7 @@ Out main(In i) {
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
     if (gridList[2 * cell + 1] == 0) discard;
+    if (sceneBehind(i) > kSceneTolerance) discard;
     Marks k = marksAt(i.bind, cell);
     if (k.cover <= 0.01 && k.bruise <= 0.01) discard;
     float wet = k.wet;
@@ -294,6 +324,7 @@ Out main(In i) {
     if (!cellAt(i.bind, cell)) discard;
     uint first = gridList[2 * (cells.w + cell)], listed = gridList[2 * (cells.w + cell) + 1];
     if (listed == 0) discard;
+    if (sceneBehind(i) > kSceneTolerance) discard;
     float3 v = normalize(i.view);
     float alpha = 0.0, wet = 0.0, inside = 0.0;
     float3 colour = float3(0, 0, 0);
@@ -368,7 +399,8 @@ Out main(In i) {
         constexpr char kHairShader[]=R"(
 Texture2D hairTexture : register(t0);
 SamplerState hairSampler : register(s0);
-struct HairIn { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float2 texcoord : TEXCOORD2; };
+// The vertex outputs in their order up to texcoord, so the registers match.
+struct HairIn { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; };
 float4 main(HairIn i) : SV_Target0 {
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
@@ -586,8 +618,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         constexpr std::uint32_t kNormalStereo=0x64,kNormalMono=0x1D;
         constexpr std::size_t kWritableDepth=0x08;
         // The emissive and motion vector targets (slots 4 and 5) as the engine bound them.
+        // sceneDepth: the depth's shader view, read by the marks and holes
+        // (kSceneDepthSlot) beside the read-only DSV, never beside the writable one.
         struct Pass {ID3D11RenderTargetView* targets[3]{};ID3D11RenderTargetView* normal{};ID3D11RenderTargetView* emissive{};ID3D11RenderTargetView* motion{};
-            ID3D11DepthStencilView* depth{};ID3D11DepthStencilView* readOnly{};} pass;
+            ID3D11DepthStencilView* depth{};ID3D11DepthStencilView* readOnly{};ID3D11ShaderResourceView* sceneDepth{};} pass;
+        // t2: free in every paint shader (flesh t0/t1, hair diffuse t0, paint data t5-t7) and among the views SavedState puts back (t0-t7).
+        constexpr UINT kSceneDepthSlot=2;
 
         // ---- The game's flesh textures ----
         // Fallout4.esm's human meat cap (MeatCapHumanBaseRed01, 000B3438:
@@ -939,6 +975,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const float lift=rows[180*4];
                 rows[180*4]=0.0f;
                 if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
+                    // It writes the depth the marks read: their view leaves first and comes back after.
+                    ID3D11ShaderResourceView* noDepth[1]{};
+                    c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
                     ID3D11RenderTargetView* six[6]{pass.targets[0],pass.normal,pass.targets[1],pass.targets[2],pass.emissive,pass.motion};
                     c->OMSetRenderTargets(6,six,pass.depth);
                     c->OMSetBlendState(gpu.interiorBlend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.interiorDepth,0);c->RSSetState(gpu.interiorRaster);
@@ -948,6 +987,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
                     ++interiorsDrawn;
                     c->OMSetRenderTargets(3,pass.targets,pass.readOnly);
+                    c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
                     c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                     c->PSSetShader(gpu.ps,nullptr,0);
                 }
@@ -1034,13 +1074,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!gpu.tried&&!create(device))spdlog::error("Surface paint: creating its shaders and states failed; bodies are not painted");
             auto* depth=readOnlyDepth(stereoView);
             void* depthTarget=depthRecord(stereoView);
-            pass.depth=depthTarget?at<ID3D11DepthStencilView*>(depthTarget,kWritableDepth):nullptr;pass.readOnly=depth;
+            pass.depth=depthTarget?at<ID3D11DepthStencilView*>(depthTarget,kWritableDepth):nullptr;pass.readOnly=depth;pass.sceneDepth=depthView(stereoView);
             pass.targets[0]=targets[0];pass.targets[1]=targets[1];pass.targets[2]=targets[2];
             ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
             c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);
             const bool cameraBound=camera[0]&&stereoFlag[0];
             release(camera[0]);release(stereoFlag[0]);
-            if(gpu.ready&&depth&&cameraBound) {
+            if(gpu.ready&&depth&&pass.sceneDepth&&cameraBound) {
                 ++painting;
                 SavedState saved(c);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
@@ -1071,8 +1111,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
+                // Read beside the read-only DSV bound above; taken off again before
+                // SavedState binds the engine's (writable) depth back.
+                c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
                 refreshFlesh();
                 for(std::uint32_t i=0;i<frame.count;++i)if(!frame.shapes[i].hair)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock);
+                ID3D11ShaderResourceView* noDepth[1]{};
+                c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
                 if(timing){c->End(timer.at[2]);c->End(timer.disjoint);timer.issued=true;}
                 nextTimer=(nextTimer+1)%timers.size();
             }else ++unresolved;
