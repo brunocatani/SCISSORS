@@ -60,6 +60,13 @@ namespace scissors::blade
 
     inline const SourceProfile* sourceProfile(Family weaponFamily, std::string_view name)
     {
+        // A part attached by a weapon mod can carry a numeric suffix in the
+        // scene that its NIF does not ("Blade:0-000" for RevBlade.nif's
+        // "Blade:0"): the profile is the NIF's shape.
+        if (const auto dash = name.rfind('-'); dash != std::string_view::npos && dash + 1 < name.size() &&
+            name.find_first_not_of("0123456789", dash + 1) == std::string_view::npos) {
+            name = name.substr(0, dash);
+        }
         for (const auto& source : kSources) {
             if (source.family == weaponFamily && source.name == name) return &source;
         }
