@@ -124,6 +124,7 @@ Out main(VOut v) {
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
     uint traceStage = 0;
+    float4 traceRead = float4(0, 0, 0, 0);
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -156,6 +157,7 @@ Out main(VOut v) {
         float2 gx = float2(dot(pdx, across) / halfWidth, -dot(pdx, s.along.xyz) / halfLength) * 0.5;
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
+        traceRead = float4(art.SampleLevel(artSampler, float3(0.5, 0.5, s.along.w), 0).a, texel.a, s.along.w / 72.0, 1.0);
         float edge = clamp(max(length(gx), length(gy)) * 256.0 * 0.05, 0.04, 0.3);
         float a = smoothstep(0.67 - edge, 0.67 + edge, texel.a) * s.look.y;
         if (a > 0.01) traceStage = 5u;
@@ -204,6 +206,7 @@ Out main(VOut v) {
     float3 traceBase = found ? float3(0.0, traceCheck, 0.0) : float3(traceCheck, traceCheck, traceCheck);
     static const float3 traceStages[6] = { float3(0, 0, 0), float3(1, 1, 0), float3(1, 0.5, 0), float3(1, 0, 1), float3(0, 1, 1), float3(1, 0, 0) };
     if (traceStage > 0) traceBase = traceStages[traceStage];
+    if (traceStage >= 4) traceBase = float3(traceRead.x, traceRead.y, 1.0);
     Out o;
     o.albedo = float4(traceBase, 0.8);
     o.material = float4(0.0, 0.0, 0.0, 0.0);
