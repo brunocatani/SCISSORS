@@ -64,15 +64,7 @@ namespace scissors {
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
             _family=family;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
-            if(owner==native_melee::Owner::Blade&&family==blade::Family::None) {
-                // No profile: a pointed blade measured from its collision sources.
-                blade::Measured measured{};
-                if(blade::measure(api,_index,frame,measured)) {
-                    _source=measured.source;_family=measured.family;_bladeInSource=measured.bladeInSource;
-                    _minimum=measured.minimum;_maximum=measured.maximum;
-                }
-            }
-            else if(family!=blade::Family::None) {
+            if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
                 if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
                 count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
@@ -85,6 +77,15 @@ namespace scissors {
                         !blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max)))continue;
                     if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
                     _source=sources[i].body;_minimum=fromApi(geometry.boundsLocal.min);_maximum=fromApi(geometry.boundsLocal.max);
+                }
+            }
+            if(owner==native_melee::Owner::Blade&&_source==ni::kInvalidBody) {
+                // No profile, or a blade mesh no profile matches (a mod's
+                // replacement blade): a pointed blade measured from its sources.
+                blade::Measured measured{};
+                if(blade::measure(api,_index,frame,measured)) {
+                    _source=measured.source;_family=family!=blade::Family::None?family:measured.family;_bladeInSource=measured.bladeInSource;
+                    _minimum=measured.minimum;_maximum=measured.maximum;
                 }
             }
             // A blade family whose edge is not uniquely profiled, and a weapon

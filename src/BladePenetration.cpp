@@ -39,30 +39,38 @@ namespace scissors {
         if(_generation!=frame.generation) {
             _generation=frame.generation;_source=ni::kInvalidBody;_sourceTip={};_sourceAxis={0.0f,1.0f,0.0f};_equippedAt=milliseconds();
             const auto family=blade::family(frame.form);
-            if(family==blade::Family::None) {
-                // No profile: a pointed blade measured from its collision sources.
+            if(family!=blade::Family::None) {
+                _resistance=blade::resistance(family);
+                std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count=0;
+                if(api.native->copyWeaponSources(api.owner,_slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
+                count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
+                constexpr rock::api::Point3 direction{0,1,0};
+                for(std::uint32_t i=0;i<count;++i) {
+                    const auto* profile=blade::sourceProfile(family,sources[i].name);if(!profile)continue;
+                    ni::SourceGeometry geometry{};
+                    const bool read=api.native->getSourceGeometry(api.owner,_slot,sources[i].body,&direction,&geometry)==Status::Ok&&geometry.valid&&
+                        geometry.generation==frame.generation&&geometry.triangleCount&&geometry.boundsLocal.valid;
+                    if(!read||!blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max))) {
+                        // A profiled name whose mesh is another (a mod's replacement blade).
+                        spdlog::info("BLADE profile: slot={} form={:08X} source='{}' read={} bounds=({:.3f},{:.3f},{:.3f})-({:.3f},{:.3f},{:.3f}) matches no profile",
+                            _slot,frame.form,sources[i].name,read,geometry.boundsLocal.min.x,geometry.boundsLocal.min.y,geometry.boundsLocal.min.z,
+                            geometry.boundsLocal.max.x,geometry.boundsLocal.max.y,geometry.boundsLocal.max.z);
+                        continue;
+                    }
+                    if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
+                    _source=sources[i].body;_sourceTip=fromApi(geometry.supportPointLocal);
+                }
+                spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} supported={} source={}",_slot,frame.form,frame.generation,_source!=ni::kInvalidBody,_source);
+            }
+            if(_source==ni::kInvalidBody) {
+                // No profile, or a blade mesh no profile matches: a pointed
+                // blade measured from its collision sources.
                 blade::Measured measured{};
                 if(native_melee::classify(frame.form)!=native_melee::Owner::Blade||!blade::measure(api,_slot,frame,measured))return false;
-                _resistance=blade::resistance(measured.family);
+                _resistance=blade::resistance(family!=blade::Family::None?family:measured.family);
                 _source=measured.source;_sourceTip=measured.tipSource;_sourceAxis=measured.tipAxisSource;
                 spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} measured source={} length={:.1f}",_slot,frame.form,frame.generation,_source,measured.length);
-                return resolve(api,frame,result);
             }
-            _resistance=blade::resistance(family);
-            std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count=0;
-            if(api.native->copyWeaponSources(api.owner,_slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return false;
-            count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
-            constexpr rock::api::Point3 direction{0,1,0};
-            for(std::uint32_t i=0;i<count;++i) {
-                const auto* profile=blade::sourceProfile(family,sources[i].name);if(!profile)continue;
-                ni::SourceGeometry geometry{};
-                if(api.native->getSourceGeometry(api.owner,_slot,sources[i].body,&direction,&geometry)!=Status::Ok||!geometry.valid||
-                    geometry.generation!=frame.generation||!geometry.triangleCount||!geometry.boundsLocal.valid||
-                    !blade::matchesSourceBounds(*profile,fromApi(geometry.boundsLocal.min),fromApi(geometry.boundsLocal.max)))continue;
-                if(_source!=ni::kInvalidBody){_source=ni::kInvalidBody;break;}
-                _source=sources[i].body;_sourceTip=fromApi(geometry.supportPointLocal);
-            }
-            spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} supported={} source={}",_slot,frame.form,frame.generation,_source!=ni::kInvalidBody,_source);
         }
         if(_source==ni::kInvalidBody)return false;
         ni::SourceGeometry geometry{};
