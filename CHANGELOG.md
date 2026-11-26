@@ -9,6 +9,15 @@
 - Blood drops land where they are seen fall: in crowded places they hung in the
   air for up to a second and their stains appeared late.
 - The game's blood spray now leaves its stains where its squirts land.
+- Arterial wounds jet again: no wound had jetted since the stream jets were
+  added. A jet keeps beating through its fade even when the blow kills.
+- Blood drops show on the ground: small drops were hidden wherever a floor is
+  drawn a little off its collision, and faded out with distance everywhere.
+
+### Added
+
+- Blood lands on the NPC it came from: a weakening jet, a wound's gush and
+  drips fall onto his body, soak it and run down him before dripping off.
 
 ### Changed
 
