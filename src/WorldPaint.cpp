@@ -121,7 +121,6 @@ Out main(VOut v) {
         if (entry.w == 0) break;
         if (all(asint(entry.xyz) == cube)) { found = true; break; }
     }
-    if (!found && table.z == 0) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
     if (found) {
@@ -189,8 +188,19 @@ Out main(VOut v) {
         keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
-    if (cover <= 0.004) discard;
+    // TEMPORARY TRACE: every pixel tinted by the world cube its rebuilt
+    // position falls in (grey checker), green where that cube has stains
+    // filed, red where a stain matches.
+    float3 traceWorld = p + anchor.xyz;
+    int3 traceCube = int3(floor(traceWorld / anchor.w));
+    float traceCheck = ((traceCube.x + traceCube.y + traceCube.z) & 1) != 0 ? 0.15 : 0.6;
+    float3 traceBase = found ? float3(0.0, traceCheck, 0.0) : float3(traceCheck, traceCheck, traceCheck);
     Out o;
+    o.albedo = float4(lerp(traceBase, float3(1.0, 0.0, 0.0), saturate(cover * 4.0)), 0.6);
+    o.material = float4(0.0, 0.0, 0.0, 0.0);
+    o.specular = float4(0.0, 0.0, 0.0, 0.0);
+    return o;
+    if (cover <= 0.004) discard;
     o.albedo = float4(colour / cover, cover);
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
@@ -551,6 +561,15 @@ Out main(VOut v) {
                 kept[index]=k;keptNext=(keptNext+1)%kMaxStains;
             }
             ++laid;
+            // TEMPORARY TRACE: where the first stains are filed.
+            static std::uint32_t traced{};
+            if(traced<6||k.sequence%250==0) {
+                ++traced;
+                spdlog::info("WORLD_PAINT TRACE stain seq={} at=({:.1f},{:.1f},{:.1f}) up=({:.2f},{:.2f},{:.2f}) half={:.2f}x{:.2f} cube=({},{},{}) space={:08X} gridSpace={:08X} anchor=({:.1f},{:.1f},{:.1f}) gridDue={}",
+                    k.sequence,point.x,point.y,point.z,up.x,up.y,up.z,k.halfWidth,k.halfLength,
+                    static_cast<int>(std::floor(point.x/kCube)),static_cast<int>(std::floor(point.y/kCube)),static_cast<int>(std::floor(point.z/kCube)),
+                    space,cubes.space,cubes.anchor.x,cubes.anchor.y,cubes.anchor.z,gridDue);
+            }
             if(!gridDue&&space==cubes.space) {
                 outgoing.recordAt.push_back(index);outgoing.records.push_back(recordOf(k));
                 file(index,false);
