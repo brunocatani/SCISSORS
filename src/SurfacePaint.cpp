@@ -604,7 +604,7 @@ Out main(In i) {
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
     if (gridList[2 * cell + 1] == 0) discard;
-    if (sceneBehind(i) > kSceneTolerance) discard;
+    if (clock.w < 0.5 && sceneBehind(i) > kSceneTolerance) discard;
     Marks k = marksAt(i.bind, cell, footprint);
     if (k.cover <= 0.01 && k.bruise <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01) discard;
     float wet = wetOf(k);
@@ -1087,6 +1087,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<SlotBuffers,kMaxShapes> slots{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
             ID3D11SamplerState* fleshSampler{};
+            // Trace (item pixels): redraws that write nothing, one without the depth test.
+            ID3D11BlendState* noWrite{};ID3D11DepthStencilState* noDepthTest{};
             struct Layout {std::uint64_t key{};ID3D11InputLayout* layout{};};
             std::array<Layout,24> layouts{};
         } gpu;
@@ -1110,6 +1112,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             sameCamera{};float minDepth{-1.0f},maxDepth{-1.0f},moved{};std::uint32_t flag{0xFF};char name[48]{};} heldTrace;
         std::atomic<std::uint64_t> heldOffThread{};
         ID3D11Buffer* gbufferCamera{};   // trace: b12 as bound at the last G-buffer end (compared only, never used)
+        float gbufferMinDepth{-1.0f},gbufferMaxDepth{-1.0f};   // trace: the G-buffer end's viewport depth range
         // Game thread: marks laid on the player's weapon and hands since the last report.
         std::atomic<std::uint32_t> weaponMarks{},handMarks{};
         // Game thread: marks laid on hair since the last report (soaks through
@@ -1138,22 +1141,30 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const double bodies=static_cast<double>(stamp[2]-stamp[1])*1000.0/static_cast<double>(clock.Frequency);
             worldGpu+=world;bodiesGpu+=bodies;worldGpuPeak=std::max(worldGpuPeak,world);bodiesGpuPeak=std::max(bodiesGpuPeak,bodies);++gpuSamples;
         }
-        struct PixelQuery {ID3D11Query* query{};bool issued{},held{};};
-        std::array<PixelQuery,16> pixelQueries{};std::size_t nextPixelQuery{};
+        // What a query counted: an item draw (dropped or held), and the trace's
+        // redraws of it without the depth test (cover) or without the scene
+        // depth test (noScene), which write nothing.
+        enum class Counted : std::uint8_t {Dropped,Held,DroppedCover,DroppedNoScene,HeldCover,HeldNoScene,Count};
+        std::array<std::uint64_t,static_cast<std::size_t>(Counted::Count)> tracePixels{};
+        struct PixelQuery {ID3D11Query* query{};bool issued{};Counted kind{};};
+        std::array<PixelQuery,48> pixelQueries{};std::size_t nextPixelQuery{};
         void readPixels(ID3D11DeviceContext* c,PixelQuery& q) {
             if(!q.issued)return;
             UINT64 pixels{};
             if(c->GetData(q.query,&pixels,sizeof(pixels),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)return;
-            q.issued=false;weaponPixels+=pixels;if(q.held)heldPixels+=pixels;
+            q.issued=false;
+            if(q.kind==Counted::Dropped||q.kind==Counted::Held)weaponPixels+=pixels;
+            if(q.kind==Counted::Held)heldPixels+=pixels;
+            tracePixels[static_cast<std::size_t>(q.kind)]+=pixels;
         }
         // One item draw's pixels: a free query round it, or none this time
         // (the next one still in flight).
-        PixelQuery* beginPixels(ID3D11DeviceContext* c,bool held) {
+        PixelQuery* beginPixels(ID3D11DeviceContext* c,Counted kind) {
             auto& q=pixelQueries[nextPixelQuery];
             readPixels(c,q);
             if(q.issued)return nullptr;
             nextPixelQuery=(nextPixelQuery+1)%pixelQueries.size();
-            q.held=held;c->Begin(q.query);
+            q.kind=kind;c->Begin(q.query);
             return &q;
         }
         void endPixels(ID3D11DeviceContext* c,PixelQuery* q){if(q){c->End(q->query);q->issued=true;}}
@@ -1271,6 +1282,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(FAILED(device->CreateBlendState(&blend,&gpu.holeBlend)))return false;
             D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=TRUE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             if(FAILED(device->CreateDepthStencilState(&depth,&gpu.depth)))return false;
+            {
+                D3D11_DEPTH_STENCIL_DESC none{};none.DepthEnable=FALSE;none.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;none.DepthFunc=D3D11_COMPARISON_ALWAYS;
+                if(FAILED(device->CreateDepthStencilState(&none,&gpu.noDepthTest)))return false;
+                D3D11_BLEND_DESC silent{};silent.IndependentBlendEnable=TRUE;
+                for(auto& t:silent.RenderTarget)t.RenderTargetWriteMask=0;
+                if(FAILED(device->CreateBlendState(&silent,&gpu.noWrite)))return false;
+            }
             // Pulled a hair toward the camera, so the redrawn skin passes the depth it wrote.
             D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=TRUE;
             raster.DepthBias=-64;raster.SlopeScaledDepthBias=-1.0f;
@@ -1482,7 +1500,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // it cannot be drawn this frame. hair: no lift (the overlay is
         // the surface in front). depth: the viewport's depth range the scene
         // depth was written with (sceneBehind undoes it), low and 1 / span.
-        struct DepthRange {float low{0.0f},scale{1.0f};};
+        // skipScene (trace): the marks PS passes over its scene depth test (clock.w).
+        struct DepthRange {float low{0.0f},scale{1.0f};bool skipScene{};};
         bool bindShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,float now,bool hair,BoneRows& rows,
             DepthRange depth={}) {
             void* skin=at<void*>(d.shape,kSkin);
@@ -1557,7 +1576,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[3]=d.threshold;
             cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u)|(static_cast<std::uint32_t>(d.surface)<<2);
-            cb.clock[0]=now;cb.clock[1]=depth.low;cb.clock[2]=depth.scale;
+            cb.clock[0]=now;cb.clock[1]=depth.low;cb.clock[2]=depth.scale;cb.clock[3]=depth.skipScene?1.0f:0.0f;
             std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return false;
             ID3D11ShaderResourceView* paintViews[3]{slotGpu.markView,slotGpu.holeView,slotGpu.gridView};
@@ -1612,6 +1631,24 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             ++shapesDrawn;++trace.drawn;
             return true;
+        }
+        // Trace (item pixels): an item's marks drawn again, writing nothing,
+        // once without the depth test and once without the scene depth test,
+        // so the report tells marks off the drawn surface from a depth or
+        // scene depth rejection. Leaves the marks' blend and depth states bound.
+        void traceItem(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now,
+            DepthRange depth,bool held) {
+            c->OMSetBlendState(gpu.noWrite,nullptr,0xFFFFFFFF);
+            c->OMSetDepthStencilState(gpu.noDepthTest,0);
+            auto* cover=beginPixels(c,held?Counted::HeldCover:Counted::DroppedCover);
+            (void)drawShape(c,device,d,slotData,instances,now,depth);
+            endPixels(c,cover);
+            c->OMSetDepthStencilState(gpu.depth,0);
+            depth.skipScene=true;
+            auto* noScene=beginPixels(c,held?Counted::HeldNoScene:Counted::DroppedNoScene);
+            (void)drawShape(c,device,d,slotData,instances,now,depth);
+            endPixels(c,noScene);
+            c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
         }
 
         // A texture's shader view, once the engine has made it (it streams in).
@@ -1724,7 +1761,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 // SavedState binds the engine's (writable) depth back.
                 c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
                 refreshFlesh();
-                for(std::uint32_t i=0;i<frame.count;++i)if(frame.shapes[i].hair==HairKind::None&&!frame.shapes[i].rigid)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock);
+                // The scene depth was written through the viewport's depth range: sceneBehind undoes it.
+                D3D11_VIEWPORT viewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewports=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+                c->RSGetViewports(&viewports,viewport);
+                const DepthRange range=viewports>0&&viewport[0].MaxDepth>viewport[0].MinDepth?
+                    DepthRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)}:DepthRange{};
+                if(viewports>0){gbufferMinDepth=viewport[0].MinDepth;gbufferMaxDepth=viewport[0].MaxDepth;}
+                for(std::uint32_t i=0;i<frame.count;++i)if(frame.shapes[i].hair==HairKind::None&&!frame.shapes[i].rigid)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock,range);
                 // Items after the bodies, with the rigid VS, each under an
                 // occlusion query whose pixels the report gives. The held
                 // weapon is first-person geometry, painted right after the
@@ -1734,9 +1777,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     const auto& d=frame.shapes[i];
                     if(d.hair!=HairKind::None||!d.rigid||d.firstPerson)continue;
                     if(!rigidBound){c->VSSetShader(gpu.rigidVs,nullptr,0);rigidBound=true;}
-                    auto* counting=beginPixels(c,false);
-                    if(drawShape(c,device,d,frame.slots,instances,frame.clock))++weaponShapesDrawn;
+                    auto* counting=beginPixels(c,Counted::Dropped);
+                    if(drawShape(c,device,d,frame.slots,instances,frame.clock,range))++weaponShapesDrawn;
                     endPixels(c,counting);
+                    traceItem(c,device,d,frame.slots,instances,frame.clock,range,false);
                 }
                 ID3D11ShaderResourceView* noDepth[1]{};
                 c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
@@ -1766,6 +1810,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     "viewportDepth={:.4f}..{:.4f} firstPersonFlag={} movedSincePublish={:.3f}",h.name,h.seen,h.viaPass,h.viaRecord,offThread,h.gbuffer,h.writableDepth,h.readOnlyDepth,h.otherDepth,h.noDepth,
                     h.camera,h.sameCamera,h.minDepth,h.maxDepth,h.flag,h.moved);
             heldTrace=HeldTrace{};
+            {
+                const auto px=[](Counted k){return tracePixels[static_cast<std::size_t>(k)];};
+                if(px(Counted::DroppedCover)||px(Counted::HeldCover)||px(Counted::DroppedNoScene)||px(Counted::HeldNoScene))
+                    spdlog::info("ITEM_TRACE pixels: dropped={} cover={} noSceneTest={}; held={} cover={} noSceneTest={}; gbufferViewportDepth={:.4f}..{:.4f}",
+                        px(Counted::Dropped),px(Counted::DroppedCover),px(Counted::DroppedNoScene),px(Counted::Held),px(Counted::HeldCover),px(Counted::HeldNoScene),
+                        gbufferMinDepth,gbufferMaxDepth);
+                tracePixels={};
+            }
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
             // dynamicStamp = a FaceGen shape's positions not refreshed this frame.
             for(auto& t:slotTraces) {
@@ -1976,10 +2028,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 c->PSSetShaderResources(kSceneDepthSlot,1,&sceneDepth);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
-                auto* counting=beginPixels(c,true);
-                if(drawShape(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,
-                    DepthRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)}))++weaponShapesDrawn;
+                const DepthRange heldRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)};
+                auto* counting=beginPixels(c,Counted::Held);
+                if(drawShape(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,heldRange))++weaponShapesDrawn;
                 endPixels(c,counting);
+                traceItem(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,heldRange,true);
                 // The depth's view leaves before the engine's writable depth goes back.
                 ID3D11ShaderResourceView* noDepth[1]{};
                 c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
