@@ -63,12 +63,15 @@ namespace scissors::native_melee {
         std::atomic<bool> enabled{};
         std::atomic<std::uint64_t> blocked{},failed{};
         bool installed{};
-        // An equip index no equipped item carries. E57EB0 resolves the weapon
-        // by index (E5F8B0 -> E50A40 -> E803D0 value match); with no match it
-        // builds the hit from the race's unarmed weapon (race +0x5F8, else the
-        // default unarmed form), and the HitData builder (1042950) reads the
-        // weapon only from that instance. apply() checks the index is free.
-        constexpr std::uint32_t kUnarmedEquipIndex=2;
+        // An unarmed strike passes an equip index no equipped weapon carries.
+        // E57EB0 resolves the weapon by index (E5F8B0 -> E50A40 -> E803D0, a
+        // value match over the process's equipped items, no bound); with no
+        // WEAP there it builds the hit from the race's unarmed weapon (race
+        // +0x5F8, else the default unarmed form), and the HitData builder
+        // (1042950) reads the weapon only from that instance. Index 2 is not
+        // always free, so the first free index from kUnarmedEquipIndex is
+        // taken, as E5F8B0 itself reads it.
+        constexpr std::uint32_t kUnarmedEquipIndex=2,kUnarmedEquipIndexLast=15;
         struct Context {const Strike* strike{};RE::BGSBodyPart* part{};bool applied{},built{},otherTarget{},lethal{};float weapon{},limb{};};
         // BGSBodyPartDefs::LIMB_ENUM of the parts a head is made of: head, eye, second head part, brain.
         constexpr bool isHeadLimb(std::uint32_t limbIndex) {return limbIndex==1||limbIndex==2||limbIndex==5||limbIndex==16;}
@@ -315,7 +318,13 @@ namespace scissors::native_melee {
         // 1 for the second weapon. E57EB0 passes it through E5F8B0/E50A40 to
         // E803D0, which matches it by value against each equipped item's
         // index in the actor's process list; an absent index yields no weapon.
-        const auto equipIndex=strike.unarmed?kUnarmedEquipIndex:strike.weaponSlot==0?*defaultEquipIndex:1u;
+        auto equipIndex=strike.unarmed?kUnarmedEquipIndex:strike.weaponSlot==0?*defaultEquipIndex:1u;
+        if(strike.unarmed) {
+            const auto atFirst=weapon(player,equipIndex);
+            while(equipIndex<=kUnarmedEquipIndexLast&&weapon(player,equipIndex))++equipIndex;
+            if(equipIndex>kUnarmedEquipIndexLast)return refuse("no-free-unarmed-equip-index");
+            if(atFirst)spdlog::info("PHYSICAL_MELEE unarmed: equip index {} carries {:08X}; striking through index {}",kUnarmedEquipIndex,atFirst,equipIndex);
+        }
         if(weapon(player,equipIndex)!=(strike.unarmed?0u:strike.weaponForm))return refuse("equipped-weapon-mismatch");
         if(isWeaponContact(strike.target,strike.node))return refuse("weapon-contact");
         const auto index=limb(strike.target,strike.node);auto* data=parts(strike.target);
