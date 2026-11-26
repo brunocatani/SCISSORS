@@ -82,9 +82,12 @@ VOut main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 }
 )";
         // Per pixel: the doc 04 flow. Stain art is a BC3 array: colour in rgb
-        // (sRGB values), coverage in alpha, cut at the decals' own alpha
-        // threshold (43947 / 65535) with an edge as wide as the pixel's
-        // footprint on the art.
+        // (sRGB values), and in alpha how much of each texel the mark covers,
+        // true at every mip (tools/build_world_stains.py). Sampled over the
+        // pixel's footprint, it is the share of the pixel the stain covers, so
+        // a drop far off still darkens its pixel. An alpha test of the art's
+        // own blurred alpha lost small drops with distance: a 1-2 cm drop seen
+        // from 2-3 m samples about mip 6, where none of its art passed it.
         constexpr char kPixelShader[]=R"(
 struct Stain { float4 centre; float4 normal; float4 along; float4 look; };
 Texture2D<float> depth : register(t0);
@@ -121,10 +124,9 @@ Out main(VOut v) {
         if (entry.w == 0) break;
         if (all(asint(entry.xyz) == cube)) { found = true; break; }
     }
+    if (!found && table.z == 0) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
-    uint traceStage = 0;
-    float4 traceRead = float4(0, 0, 0, 0);
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -140,27 +142,20 @@ Out main(VOut v) {
         uint3 nd = nodes[node];
         if (nd.z >= newer || nd.z < table.w) break;
         newer = nd.z; node = nd.y;
-        traceStage = max(traceStage, 1u);
         Stain s = stains[nd.x];
         float3 d = p - s.centre.xyz;
         float halfWidth = s.centre.w, halfLength = s.normal.w;
         // The same surface: near the stain's plane and facing as it does.
         if (abs(dot(d, s.normal.xyz)) > max(1.0, 0.35 * max(halfWidth, halfLength))) continue;
-        traceStage = max(traceStage, 2u);
         if (abs(dot(n, s.normal.xyz)) < 0.6) continue;
-        traceStage = max(traceStage, 3u);
         float3 across = cross(s.normal.xyz, s.along.xyz);
         float2 uv = float2(dot(d, across) / halfWidth, dot(d, s.along.xyz) / halfLength);
         if (any(abs(uv) > 1.0)) continue;
-        traceStage = max(traceStage, 4u);
         float2 st = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5);
         float2 gx = float2(dot(pdx, across) / halfWidth, -dot(pdx, s.along.xyz) / halfLength) * 0.5;
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
-        traceRead = float4(art.SampleLevel(artSampler, float3(0.5, 0.5, 0.0), 0).a, art.SampleLevel(artSampler, float3(0.5, 0.5, s.along.w), 0).a, s.along.w / 72.0, 1.0);
-        float edge = clamp(max(length(gx), length(gy)) * 256.0 * 0.05, 0.04, 0.3);
-        float a = smoothstep(0.67 - edge, 0.67 + edge, texel.a) * s.look.y;
-        if (a > 0.01) traceStage = 5u;
+        float a = texel.a * s.look.y;
         float w = wetness(s.look.x);
         colour += keep * a * pow(saturate(texel.rgb), 2.2) * lerp(0.55, 1.0, w);
         wet = max(wet, a * w);
@@ -196,23 +191,8 @@ Out main(VOut v) {
         keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
-    // TEMPORARY TRACE: every pixel tinted by the world cube its rebuilt
-    // position falls in (grey checker), green where that cube has stains
-    // filed; past that the furthest test any of its stains passed: yellow
-    // walked, orange its plane, magenta facing, cyan inside, red covered.
-    float3 traceWorld = p + anchor.xyz;
-    int3 traceCube = int3(floor(traceWorld / anchor.w));
-    float traceCheck = ((traceCube.x + traceCube.y + traceCube.z) & 1) != 0 ? 0.15 : 0.6;
-    float3 traceBase = found ? float3(0.0, traceCheck, 0.0) : float3(traceCheck, traceCheck, traceCheck);
-    static const float3 traceStages[6] = { float3(0, 0, 0), float3(1, 1, 0), float3(1, 0.5, 0), float3(1, 0, 1), float3(0, 1, 1), float3(1, 0, 0) };
-    if (traceStage > 0) traceBase = traceStages[traceStage];
-    if (traceStage >= 4) traceBase = traceRead.z * 72.0 < 11.5 ? float3(1, 0, 0) : (traceRead.z * 72.0 < 31.5 ? float3(0, 1, 0) : float3(0, 0, 1));
-    Out o;
-    o.albedo = float4(traceBase, 0.8);
-    o.material = float4(0.0, 0.0, 0.0, 0.0);
-    o.specular = float4(0.0, 0.0, 0.0, 0.0);
-    return o;
     if (cover <= 0.004) discard;
+    Out o;
     o.albedo = float4(colour / cover, cover);
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
@@ -573,15 +553,6 @@ Out main(VOut v) {
                 kept[index]=k;keptNext=(keptNext+1)%kMaxStains;
             }
             ++laid;
-            // TEMPORARY TRACE: where the first stains are filed.
-            static std::uint32_t traced{};
-            if(traced<400) {
-                ++traced;
-                spdlog::info("WORLD_PAINT TRACE stain seq={} at=({:.1f},{:.1f},{:.1f}) up=({:.2f},{:.2f},{:.2f}) half={:.2f}x{:.2f} layer={} cube=({},{},{}) space={:08X} gridSpace={:08X} anchor=({:.1f},{:.1f},{:.1f}) gridDue={}",
-                    k.sequence,point.x,point.y,point.z,up.x,up.y,up.z,k.halfWidth,k.halfLength,k.layer,
-                    static_cast<int>(std::floor(point.x/kCube)),static_cast<int>(std::floor(point.y/kCube)),static_cast<int>(std::floor(point.z/kCube)),
-                    space,cubes.space,cubes.anchor.x,cubes.anchor.y,cubes.anchor.z,gridDue);
-            }
             if(!gridDue&&space==cubes.space) {
                 outgoing.recordAt.push_back(index);outgoing.records.push_back(recordOf(k));
                 file(index,false);
