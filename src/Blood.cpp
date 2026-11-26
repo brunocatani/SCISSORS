@@ -4,6 +4,7 @@
 #include "ActorHits.h"
 #include "BloodArtCatalogue.h"
 #include "BloodPools.h"
+#include "DeathVoices.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
 #include "BodyRuns.h"
@@ -1525,21 +1526,21 @@ namespace scissors::blood {
         }
 
         // Bleeding sites: a wound that opens the skin keeps bleeding after its
-        // hit. An outward gush dies away within kGushSeconds. On a living
-        // actor the wound can also open an artery, with a chance that rises
-        // with the vessels under its bone (kArteryChance): a jet that pulses
-        // with the heartbeat at full strength for kJetFullSeconds and fades out
-        // by kJetEndSeconds; it stops when he dies. The site is kept on the
-        // nearest wound bone, so the blood comes from the wound however he
-        // moves, and its drops fly and stain like spatter (castArcs).
-        // A stump always jets, and a jet from a stump outlasts his death: after
-        // a beheading the heart still beats for seconds.
+        // hit. An outward gush dies away within kGushSeconds. The wound can
+        // also open an artery, with a chance that rises with the vessels under
+        // its bone (kArteryChance): a jet that pulses with the heartbeat at
+        // full strength for kJetFullSeconds and fades out by kJetEndSeconds,
+        // whether or not he dies meanwhile, as the heart beats on for seconds.
+        // A corpse dead longer than death_voices' verdict memory (a body shot
+        // after the fight) does not jet. The site is kept on the nearest wound
+        // bone, so the blood comes from the wound however he moves, and its
+        // drops fly and stain like spatter (castArcs). A stump always jets.
         // A jet's stream: aim is the nozzle's direction in the bone's frame,
         // rolled each beat; planes are where this beat's stream lands.
         struct Plane {Vec point{},normal{};};
         struct Site {
             std::uint32_t victim{};std::size_t bone{};Vec local{},normal{};double start{};
-            float size{},phase{},gushCarry{};bool jet{},stump{};
+            float size{},phase{},gushCarry{};bool jet{};
             std::uint32_t stream{},seq{};Vec aim{};float breakup{},streamCarry{};bool aimed{},predict{};
             double lastPiece{}; // a site outlives its jet until its last stream piece has landed
             std::uint32_t traceBeats{},tracePieces{},traceDrops{};Vec traceWound{};
@@ -1638,10 +1639,11 @@ namespace scissors::blood {
             const auto& frame=bones[bone]->world;
             std::size_t jets=0;
             for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
-            const bool jet=!actor->IsDead(false)&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
+            const bool beating=!actor->IsDead(false)||death_voices::verdict(hit.target)!=death_voices::Voice::Undecided;
+            const bool jet=beating&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
             const float size=std::clamp(hit.damage/25.0f,0.6f,2.0f);
             sites[siteCount++]={.victim=hit.target,.bone=bone,.local=wound_bones::toLocal(frame,point),.normal=wound_bones::directionToLocal(frame,normal),
-                .start=now,.size=size,.phase=spatter.next(),.jet=jet,.stump=false,.stream=nextStream++};
+                .start=now,.size=size,.phase=spatter.next(),.jet=jet,.stream=nextStream++};
             ++sitesStarted;if(jet)++jetsStarted;
             // The skin around an open wound soaks with its blood, and blood runs down from it.
             surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
@@ -1675,7 +1677,7 @@ namespace scissors::blood {
             if(!actor||!wound_bones::of(*actor,bones)||!bones[bone])return;
             if(siteCount==sites.size()){++sitesLost;return;}
             sites[siteCount++]={.victim=target,.bone=bone,.local=Vec{0.0f,0.0f,0.0f},.normal=Vec{1.0f,0.0f,0.0f},
-                .start=now,.size=2.0f,.phase=spatter.next(),.jet=true,.stump=true,.stream=nextStream++};
+                .start=now,.size=2.0f,.phase=spatter.next(),.jet=true,.stream=nextStream++};
             ++sitesStarted;++jetsStarted;++stumpsStarted;
             surface_paint::soak(*actor,bones[bone]->world.translate,kStumpSoakRadius,1.0f);
             for(int run=0;run<kStumpRuns;++run)
@@ -1760,11 +1762,11 @@ namespace scissors::blood {
                 const float age=static_cast<float>(now-s.start);
                 const Body* body=bodyOf(s.victim);
                 const bool dead=body&&body->valid&&body->actor->IsDead(false);
-                const bool jetting=s.jet&&(!dead||s.stump)&&age<kJetEndSeconds;
+                const bool jetting=s.jet&&age<kJetEndSeconds;
                 RE::NiAVObject* bone=body&&body->valid?body->bones[s.bone]:nullptr;
                 if(!bone||(!jetting&&age>=kGushSeconds&&now-s.lastPiece>kStreamSeconds)) {
-                    if(s.jet)spdlog::info("JET TRACE end stream={} victim={:08X} bone={} stump={} dead={} age={:.1f} beats={} pieces={} drops={} wound=({:.1f},{:.1f},{:.1f}) lostBone={}",
-                        s.stream,s.victim,s.bone,s.stump,dead,age,s.traceBeats,s.tracePieces,s.traceDrops,s.traceWound.x,s.traceWound.y,s.traceWound.z,!bone);
+                    if(s.jet)spdlog::info("JET TRACE end stream={} victim={:08X} bone={} dead={} age={:.1f} beats={} pieces={} drops={} wound=({:.1f},{:.1f},{:.1f}) lostBone={}",
+                        s.stream,s.victim,s.bone,dead,age,s.traceBeats,s.tracePieces,s.traceDrops,s.traceWound.x,s.traceWound.y,s.traceWound.z,!bone);
                     s=sites[--siteCount];continue;
                 }
                 const Vec point=wound_bones::toWorld(bone->world,s.local);
