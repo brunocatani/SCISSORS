@@ -1307,16 +1307,42 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
 
         // ---- Hair overlays ----
-        // Every render pass's geometry is drawn by 1428909C0(pass, ...): the
-        // geometry at pass +0x18, between its shader's SetupGeometry (+0x48)
-        // and RestoreGeometry (+0x50) calls (142891AF0), so the overlay's
-        // textures and targets are still bound when it returns. Its call
-        // sites, each called through what was there.
+        // Every render pass's geometry is drawn by 1428909C0(pass, argument):
+        // the geometry at pass +0x18. Its seven sites, each reached through
+        // what was there. The three in 142891AF0, 142891BB0 and 142891C20 call
+        // it between the pass shader's SetupGeometry (+0x48) and
+        // RestoreGeometry (+0x50), so the overlay's textures and targets are
+        // still bound when it returns. The four in 142845820, 1428458A0 and
+        // 14284AFE0 follow a shader setup called directly (142920DA0,
+        // 1429214E0: a light's colour, radius and type into its constant
+        // buffers) with no RestoreGeometry: deferred light volumes, never a
+        // hair shape, hooked because the draw is the same function. Two of
+        // them are tail jumps (rcx the pass and rdx the argument, set as at
+        // the calls; the frame popped, so the jump enters the draw as a call
+        // would, its return going to their caller): they stay jumps, and the
+        // hook, entered by the jump, calls the draw and returns to that caller.
         constexpr std::uintptr_t kPassDraw=0x28909C0;
-        constexpr std::array<std::uintptr_t,7> kPassDrawSites{0x2891B77,0x2891BF8,0x2891C86,0x2845854,0x284588A,0x28458D2,0x284B31B};
+        enum class SiteKind : std::uint8_t {Call,Jump};
+        struct PassDrawSite {std::uintptr_t rva;SiteKind kind;};
+        constexpr std::array<PassDrawSite,7> kPassDrawSites{{{0x2891B77,SiteKind::Call},{0x2891BF8,SiteKind::Call},{0x2891C86,SiteKind::Call},
+            {0x2845854,SiteKind::Call},{0x284588A,SiteKind::Jump},{0x28458D2,SiteKind::Jump},{0x284B31B,SiteKind::Call}}};
         constexpr std::size_t kPassGeometry=0x18;
         using PassDraw=void(*)(void*,void*);
         std::array<PassDraw,kPassDrawSites.size()> passDraws{};
+        // What a site reaches: a call through hook_sites (the draw, or another
+        // plugin's detour); a tail jump only as the engine wrote it (E9 to the
+        // draw). Zero, logged with the site, when it does not verify.
+        std::uintptr_t passDrawCallee(const PassDrawSite& site) {
+            const auto at=base+site.rva;
+            if(site.kind==SiteKind::Call) {
+                const auto callee=hook_sites::callee(at,base+kPassDraw,"Surface paint");
+                if(!callee)spdlog::error("Surface paint: the pass draw call at {:X} did not verify",site.rva);
+                return callee;
+            }
+            if(*reinterpret_cast<const std::uint8_t*>(at)==0xE9&&rel32(at,1,5)==base+kPassDraw)return base+kPassDraw;
+            spdlog::error("Surface paint: the pass draw tail jump at {:X} did not verify",site.rva);
+            return 0;
+        }
         // Whether the published frame holds a hair overlay, so other draws pass at once.
         std::atomic<bool> hairWaiting{};bool hairHooked{};
         // One hair overlay's blood, right after the engine drew it into the lit
@@ -1376,6 +1402,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             __try {afterPassDraw(renderPass);return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
         }
+        // Entered by a site's call or tail jump alike: it draws, then returns
+        // where the draw itself would have.
         template<std::size_t N> void passDraw(void* renderPass,void* argument) {
             passDraws[N](renderPass,argument);
             if(hairWaiting.load(std::memory_order_relaxed)&&renderPass&&!guardedAfterPassDraw(renderPass))++hairFaults;
@@ -1431,16 +1459,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             // drawn through a site left out would hide its blood again).
             std::array<std::uintptr_t,kPassDrawSites.size()> callees{};
             bool sites=true;
-            for(std::size_t i=0;i<kPassDrawSites.size();++i)sites=(callees[i]=hook_sites::callee(base+kPassDrawSites[i],base+kPassDraw,"Surface paint"))!=0&&sites;
+            for(std::size_t i=0;i<kPassDrawSites.size();++i)sites=(callees[i]=passDrawCallee(kPassDrawSites[i]))!=0&&sites;
             if(sites) {
                 const auto hooks=passDrawHooks(std::make_index_sequence<kPassDrawSites.size()>{});
                 for(std::size_t i=0;i<kPassDrawSites.size();++i)passDraws[i]=reinterpret_cast<PassDraw>(callees[i]);
                 auto& trampoline=F4SE::GetTrampoline();
-                for(std::size_t i=0;i<kPassDrawSites.size();++i)trampoline.write_call<5>(base+kPassDrawSites[i],hooks[i]);
+                for(std::size_t i=0;i<kPassDrawSites.size();++i) {
+                    const auto at=base+kPassDrawSites[i].rva;
+                    if(kPassDrawSites[i].kind==SiteKind::Call)trampoline.write_call<5>(at,hooks[i]);
+                    else trampoline.write_branch<5>(at,hooks[i]);
+                }
                 FlushInstructionCache(GetCurrentProcess(),nullptr,0);
                 hairHooked=true;
                 spdlog::info("Surface paint: pass draw hooks installed; hair overlays take blood");
-            }else spdlog::error("Surface paint: a pass draw call site did not verify; hair overlays hide the blood under them");
+            }else spdlog::error("Surface paint: no pass draw hook installed; hair overlays hide the blood under them");
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
