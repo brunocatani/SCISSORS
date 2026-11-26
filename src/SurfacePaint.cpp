@@ -1278,6 +1278,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // refused. Game side (publish): the hair slots and why some were left out.
         struct HairTrace {
             std::array<std::atomic<std::uint64_t>,7> site{},siteWaiting{};
+            std::array<std::atomic<std::uint64_t>,4> recordSite{};std::atomic<std::uint64_t> groups{},recordUnmapped{};
             std::atomic<std::uint64_t> otherThread{},pointerMatch{},pointerMatchOther{},nameMatch{},nameMatchOther{},hairNamed{},nameFaults{},waitingFrames{};
             std::atomic<std::uint32_t> otherThreadId{};
             std::atomic<std::uint64_t> notReady{},strandNoDepth{},strandNotGbuffer{},overlayGbuffer{},overlayNoTarget{},overlaySize{},noCamera{},bindFailed{};
@@ -1385,6 +1386,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const auto take=[](std::atomic<std::uint64_t>& v){return v.exchange(0,std::memory_order_relaxed);};
                 std::array<std::uint64_t,7> s{},w{};
                 for(std::size_t i=0;i<s.size();++i){s[i]=take(t.site[i]);w[i]=take(t.siteWaiting[i]);}
+                std::array<std::uint64_t,4> r{};
+                for(std::size_t i=0;i<r.size();++i)r[i]=take(t.recordSite[i]);
+                spdlog::info("HAIR_TRACE records={}/{}/{}/{} groups={} recordUnmapped={}",r[0],r[1],r[2],r[3],take(t.groups),take(t.recordUnmapped));
                 spdlog::info("HAIR_TRACE sites={}/{}/{}/{}/{}/{}/{} waiting={}/{}/{}/{}/{}/{}/{} waitingFrames={} paintThread={} otherThread={}(tid {}) pointerMatch={} pointerMatchOther={} nameMatch={} nameMatchOther={} hairNamed={} nameFaults={}"
                     " | refused notReady={} strandNoDepth={} strandNotGbuffer={} overlayGbuffer={} overlayNoTarget={} overlaySize={} noCamera={} bindFailed={}"
                     " | publish slots={} noIndex={} notHooked={} noTransform={} published={}",
@@ -1420,8 +1424,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
 
         // ---- Hair overlays ----
-        // Every render pass's geometry is drawn by 1428909C0(pass, argument):
-        // the geometry at pass +0x18. Its seven sites, each reached through
+        // A pass's geometry is drawn one of two ways: immediately, by
+        // 1428909C0(pass, argument) (below), or, far more often, from its
+        // cached command record (the record replay further down). Hair is
+        // painted right after either draw.
+        // 1428909C0 draws the geometry at pass +0x18. Its seven sites, each reached through
         // what was there. The three in 142891AF0, 142891BB0 and 142891C20 call
         // it between the pass shader's SetupGeometry (+0x48) and
         // RestoreGeometry (+0x50), so the overlay's textures and targets are
@@ -1455,6 +1462,49 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(*reinterpret_cast<const std::uint8_t*>(at)==0xE9&&rel32(at,1,5)==base+kPassDraw)return base+kPassDraw;
             spdlog::error("Surface paint: the pass draw tail jump at {:X} did not verify",site.rva);
             return 0;
+        }
+        // Cached record replay. 1428AA8D0(group, flag, context) walks a pass
+        // group's batches: [group+0x08] the batch end indices (int32), +0x18
+        // their count, +0x20 the records, [group]+0x3D0 the passes. A batch
+        // whose first record is null draws passes[i] immediately (142891040,
+        // which reaches 1428909C0); any other is replayed by 141D97AA0, which
+        // binds each record's states, constant buffers and shader views and
+        // draws it through one of four calls (141DA51E0 twice, 141DA4C40,
+        // 141DA4FA0; DrawIndexed or DrawIndexedInstanced), leaving that state
+        // bound. records[i] was built from passes[i] (both paths index the two
+        // arrays alike), so a replayed record's geometry is passes[i] +0x18.
+        // The group is taken at 1428AA8D0's three calls (in 1428AAB20,
+        // 1428AABA0, 1428AABE0), the record at the four draws; records draw in
+        // array order, so the lookup only moves forward. 141D97AA0's other
+        // caller (1428AAF00, reached only through a pointer) replays records
+        // with no group and paints nothing.
+        constexpr std::uintptr_t kReplayGroup=0x28AA8D0;
+        constexpr std::array<std::uintptr_t,3> kReplayGroupSites{0x28AAB61,0x28AABC7,0x28AAC0C};
+        struct RecordDrawSite {std::uintptr_t rva,native;};
+        constexpr std::array<RecordDrawSite,4> kRecordDrawSites{{{0x1D988FC,0x1DA51E0},{0x1D98913,0x1DA4C40},{0x1D98931,0x1DA51E0},{0x1D98948,0x1DA4FA0}}};
+        constexpr std::size_t kGroupBatchEnds=0x08,kGroupBatches=0x18,kGroupRecords=0x20,kGroupPasses=0x3D0;
+        using ReplayGroup=void(*)(void*,std::uintptr_t,void*);
+        using RecordDraw=void(*)(void*,void*,void*);
+        std::array<ReplayGroup,kReplayGroupSites.size()> replayGroups{};
+        std::array<RecordDraw,kRecordDrawSites.size()> recordDraws{};
+        // The group replayed on the paint thread (written and read only
+        // there, for the length of its replay call): its passes and records,
+        // and how far its records have been drawn.
+        struct Replay {void* const* passes{};void* const* records{};std::uint32_t count{},cursor{};};
+        Replay replay{};
+        Replay replayOf(void* group) {
+            __try {
+                const auto* g=static_cast<const std::byte*>(group);
+                const void* owner=*reinterpret_cast<void* const*>(g);
+                const auto* ends=*reinterpret_cast<const std::int32_t* const*>(g+kGroupBatchEnds);
+                const auto batches=*reinterpret_cast<const std::uint32_t*>(g+kGroupBatches);
+                auto* const* records=*reinterpret_cast<void* const* const*>(g+kGroupRecords);
+                if(!owner||!ends||!batches||!records)return {};
+                auto* const* passes=*reinterpret_cast<void* const* const*>(static_cast<const std::byte*>(owner)+kGroupPasses);
+                const std::int32_t count=ends[batches-1];
+                if(!passes||count<=0)return {};
+                return {passes,records,static_cast<std::uint32_t>(count),0};
+            }__except(EXCEPTION_EXECUTE_HANDLER) {return {};}
         }
         // Whether the published frame holds hair, so other draws pass at once.
         std::atomic<bool> hairWaiting{};bool hairHooked{};
@@ -1540,11 +1590,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }__except(EXCEPTION_EXECUTE_HANDLER) {s.name[0]=0;}
             s.ready.store(true,std::memory_order_release);
         }
-        void afterPassDraw(void* renderPass,std::uint32_t site) {
-            const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
-            if(!onPaintThread){hairTrace.otherThread.fetch_add(1,std::memory_order_relaxed);hairTrace.otherThreadId.store(GetCurrentThreadId(),std::memory_order_relaxed);}
+        // The geometry the engine has just drawn: a published hair shape's blood is drawn after it (paint thread only).
+        void afterGeometryDraw(void* geometry,std::uint32_t site,bool onPaintThread) {
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
-            void* geometry=*reinterpret_cast<void* const*>(static_cast<std::byte*>(renderPass)+kPassGeometry);
             const char* text=traceName(geometry);
             for(std::uint32_t i=0;i<frame.hairCount;++i) {
                 const auto& d=frame.shapes[frame.hair[i]];
@@ -1560,9 +1608,48 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             if(traceHairNamed(text)){hairTrace.hairNamed.fetch_add(1,std::memory_order_relaxed);traceSample('H',site,geometry,text,nullptr);}
         }
+        void afterPassDraw(void* renderPass,std::uint32_t site) {
+            const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
+            if(!onPaintThread){hairTrace.otherThread.fetch_add(1,std::memory_order_relaxed);hairTrace.otherThreadId.store(GetCurrentThreadId(),std::memory_order_relaxed);}
+            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<std::byte*>(renderPass)+kPassGeometry),site,onPaintThread);
+        }
         bool guardedAfterPassDraw(void* renderPass,std::uint32_t site) {
             __try {afterPassDraw(renderPass,site);return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+        }
+        // A replayed record's pass, found from where the last one was.
+        void afterRecordDraw(void* record,std::uint32_t site) {
+            std::uint32_t i=replay.cursor;
+            while(i<replay.count&&replay.records[i]!=record)++i;
+            if(i>=replay.count){hairTrace.recordUnmapped.fetch_add(1,std::memory_order_relaxed);return;}
+            replay.cursor=i+1;
+            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<const std::byte*>(replay.passes[i])+kPassGeometry),site,true);
+        }
+        bool guardedAfterRecordDraw(void* record,std::uint32_t site) {
+            __try {afterRecordDraw(record,site);return true;}
+            __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+        }
+        // At 1428AA8D0's calls: the group's arrays for its record draws, on the paint thread.
+        template<std::size_t N> void replayGroup(void* group,std::uintptr_t flag,void* context) {
+            if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed)){replayGroups[N](group,flag,context);return;}
+            const Replay outer=replay;
+            replay=group?replayOf(group):Replay{};
+            hairTrace.groups.fetch_add(1,std::memory_order_relaxed);
+            replayGroups[N](group,flag,context);
+            replay=outer;
+        }
+        template<std::size_t N> void recordDraw(void* renderer,void* record,void* state) {
+            recordDraws[N](renderer,record,state);
+            if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed))return;
+            hairTrace.recordSite[N].fetch_add(1,std::memory_order_relaxed);
+            if(!replay.records||!record||!hairWaiting.load(std::memory_order_relaxed))return;
+            if(!guardedAfterRecordDraw(record,static_cast<std::uint32_t>(7+N)))++hairFaults;
+        }
+        template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> replayGroupHooks(std::index_sequence<N...>) {
+            return {reinterpret_cast<std::uintptr_t>(&replayGroup<N>)...};
+        }
+        template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> recordDrawHooks(std::index_sequence<N...>) {
+            return {reinterpret_cast<std::uintptr_t>(&recordDraw<N>)...};
         }
         // Entered by a site's call or tail jump alike: it draws, then returns
         // where the draw itself would have.
@@ -1621,24 +1708,40 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto hook=reinterpret_cast<std::uintptr_t>(&gbufferEndHook);
             REL::safe_write(base+kGBufferEndSlot,&hook,sizeof(hook));
             spdlog::info("Surface paint: G-buffer end hook installed");
-            // Hair overlays: every pass-draw call site, or none (an overlay
-            // drawn through a site left out would hide its blood again).
+            // Hair: every pass-draw site and every record replay site, or none
+            // (hair drawn through a site left out would hide its blood again).
             std::array<std::uintptr_t,kPassDrawSites.size()> callees{};
+            std::array<std::uintptr_t,kReplayGroupSites.size()> groupCallees{};
+            std::array<std::uintptr_t,kRecordDrawSites.size()> recordCallees{};
             bool sites=true;
             for(std::size_t i=0;i<kPassDrawSites.size();++i)sites=(callees[i]=passDrawCallee(kPassDrawSites[i]))!=0&&sites;
+            for(std::size_t i=0;i<kReplayGroupSites.size();++i) {
+                groupCallees[i]=hook_sites::callee(base+kReplayGroupSites[i],base+kReplayGroup,"Surface paint");
+                if(!groupCallees[i]){spdlog::error("Surface paint: the pass group replay call at {:X} did not verify",kReplayGroupSites[i]);sites=false;}
+            }
+            for(std::size_t i=0;i<kRecordDrawSites.size();++i) {
+                recordCallees[i]=hook_sites::callee(base+kRecordDrawSites[i].rva,base+kRecordDrawSites[i].native,"Surface paint");
+                if(!recordCallees[i]){spdlog::error("Surface paint: the record draw call at {:X} did not verify",kRecordDrawSites[i].rva);sites=false;}
+            }
             if(sites) {
                 const auto hooks=passDrawHooks(std::make_index_sequence<kPassDrawSites.size()>{});
+                const auto groupHooks=replayGroupHooks(std::make_index_sequence<kReplayGroupSites.size()>{});
+                const auto recordHooks=recordDrawHooks(std::make_index_sequence<kRecordDrawSites.size()>{});
                 for(std::size_t i=0;i<kPassDrawSites.size();++i)passDraws[i]=reinterpret_cast<PassDraw>(callees[i]);
+                for(std::size_t i=0;i<kReplayGroupSites.size();++i)replayGroups[i]=reinterpret_cast<ReplayGroup>(groupCallees[i]);
+                for(std::size_t i=0;i<kRecordDrawSites.size();++i)recordDraws[i]=reinterpret_cast<RecordDraw>(recordCallees[i]);
                 auto& trampoline=F4SE::GetTrampoline();
                 for(std::size_t i=0;i<kPassDrawSites.size();++i) {
                     const auto at=base+kPassDrawSites[i].rva;
                     if(kPassDrawSites[i].kind==SiteKind::Call)trampoline.write_call<5>(at,hooks[i]);
                     else trampoline.write_branch<5>(at,hooks[i]);
                 }
+                for(std::size_t i=0;i<kReplayGroupSites.size();++i)trampoline.write_call<5>(base+kReplayGroupSites[i],groupHooks[i]);
+                for(std::size_t i=0;i<kRecordDrawSites.size();++i)trampoline.write_call<5>(base+kRecordDrawSites[i].rva,recordHooks[i]);
                 FlushInstructionCache(GetCurrentProcess(),nullptr,0);
                 hairHooked=true;
-                spdlog::info("Surface paint: pass draw hooks installed; hair overlays take blood");
-            }else spdlog::error("Surface paint: no pass draw hook installed; hair overlays hide the blood under them");
+                spdlog::info("Surface paint: pass draw and record replay hooks installed; hair takes blood");
+            }else spdlog::error("Surface paint: no hair draw hook installed; hair hides the blood under it");
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
