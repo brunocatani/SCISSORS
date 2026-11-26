@@ -161,9 +161,10 @@ Out main(In v) {
         // perfect circle and a run's width wanders along it.
         // Fresh blood is wet: it raises the gloss and specular channels the
         // engine's own wetness raises (a MAX blend, never lowering the skin's
-        // own), and loses that as it dries, between kWetSeconds and
-        // kDrySeconds after it was laid, darkening toward brown.
-        // count.x marks, count.y holes; clock: now, wet and dry seconds. Each
+        // own), and loses that as it clots and crusts (kBloodAgeing, compiled
+        // in ahead of this), its colour going from bright red through a deep
+        // clot red to a crust, dark where it was thick and rusty where thin.
+        // count.x marks, count.y holes; clock.x: now, in seconds. Each
         // mark three rows of t5: (start, radius), (end, strength), (made,
         // kind); each hole four rows of t6: (centre, radius across), (axis
         // into the body, depth), (across, radius to the side), (made, ragged,
@@ -218,7 +219,6 @@ float noise(float3 x) {
     return lerp(lerp(lerp(hash(i), hash(i + float3(1,0,0)), f.x), lerp(hash(i + float3(0,1,0)), hash(i + float3(1,1,0)), f.x), f.y),
                 lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x), lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z);
 }
-float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
 // A bruise's tint by its age in seconds: a red flush that darkens to purple
 // within a minute and settles blue-purple by three (linear colours).
 float3 bruiseTint(float age) {
@@ -248,9 +248,16 @@ float droplet(float3 p, float size, float largest, float density, float footprin
 float speckleAt(float3 p, float density, float footprint) {
     return max(droplet(p, 0.35, 0.09, density * 0.8, footprint), droplet(p, 1.3, 0.28, density * 0.25, footprint));
 }
-// The marks covering a point: blood cover and how much of it is wet, and the
-// strongest bruise with its age. footprint: the pixel's size in bind space.
-struct Marks { float cover, wet, bruise, bruiseAge; };
+// The marks covering a point: blood cover, its freshest blood (life: a
+// mark's cover times 1 - stage / 2, kept at its largest, so new blood over
+// old shows new) and its thickest (thick), then the stage those give with
+// a thick crust's flaking and mottle; and the strongest bruise with its age.
+// footprint: the pixel's size in bind space. A mark's thickness is its
+// strength, thinning over the outer half of its radius (a soak's edge, a
+// run's faint end), wider than its cover's edge, so a soak dries from its
+// rim; a speckle's droplets are thin.
+static const float kSpeckleThickness = 0.1;
+struct Marks { float cover, life, thick, stage, flake, mottle, bruise, bruiseAge; };
 Marks marksAt(float3 p, uint cell, float footprint) {
     Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
@@ -265,8 +272,10 @@ Marks marksAt(float3 p, uint cell, float footprint) {
             // A speckle: blood like any mark, but in droplets that thin to none at its radius.
             if (d >= 1.0) continue;
             float c = speckleAt(p, tail.w * (1.0 - d) * (1.0 - d), footprint);
+            if (c <= 0.0) continue;
             k.cover = max(k.cover, c);
-            k.wet = max(k.wet, c * wetness(made.x));
+            k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(clock.x - made.x, kSpeckleThickness)));
+            k.thick = max(k.thick, min(c, kSpeckleThickness));
             continue;
         }
         if (made.y > 0.5) {
@@ -278,18 +287,39 @@ Marks marksAt(float3 p, uint cell, float footprint) {
             continue;
         }
         float c = tail.w * saturate((1.0 - d + rim) * 3.0);
+        if (c <= 0.0) continue;
+        float thickness = tail.w * saturate((1.0 - d + rim) * 2.0);
         k.cover = max(k.cover, c);
-        k.wet = max(k.wet, c * wetness(made.x));
+        k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(clock.x - made.x, thickness)));
+        k.thick = max(k.thick, thickness);
+    }
+    if (k.cover > 0.0) {
+        k.stage = 2.0 * (1.0 - saturate(k.life / k.cover));
+        // Cracks only where a thick crust has formed: one noise of the bind position.
+        float crusted = smoothstep(1.0, 2.0, k.stage) * smoothstep(0.4, 0.9, k.thick);
+        [branch] if (crusted > 0.01) {
+            float n = noise(p * kCrackScale + 31.7);
+            k.flake = crusted * crackOf(n, footprint);
+            k.mottle = crusted * (n - 0.5);
+        }
     }
     return k;
 }
 // The tint blood and bruises multiply a surface's colour by: what is already
 // there (skin, the wound decal's hole and runs drawn in the G-buffer pass)
-// stays visible.
+// stays visible. Linear multipliers by stage: fresh a bright red; a set clot
+// darker and deeper; a crust a strong dark brown multiplier where thick and
+// a warmer, weaker rust where thin, mottled, and lighter along its cracks,
+// where it has flaked off.
+static const float3 kFreshTint = float3(0.42, 0.05, 0.04);
+static const float3 kClotTint = float3(0.22, 0.022, 0.018);
+static const float3 kCrustThickTint = float3(0.055, 0.024, 0.018);
+static const float3 kCrustThinTint = float3(0.40, 0.15, 0.08);
 float3 tintOf(Marks k) {
-    float fresh = saturate(k.wet / max(k.cover, 1e-4));
-    float3 blood = lerp(float3(0.30, 0.07, 0.05), float3(0.42, 0.05, 0.04), fresh);
-    return lerp(float3(1.0, 1.0, 1.0), blood, saturate(k.cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
+    BloodAge g = ageOf(k.stage);
+    float3 crust = lerp(kCrustThinTint, kCrustThickTint, smoothstep(0.25, 0.85, k.thick)) * (1.0 + 0.3 * k.mottle);
+    float3 blood = lerp(lerp(kFreshTint, kClotTint, g.clot), crust, g.crust);
+    return lerp(float3(1.0, 1.0, 1.0), blood, saturate(k.cover) * (1.0 - k.flake)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
 }
 // A hole's elliptical cone, narrowing to 55% at its depth: below 1 inside.
 float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
@@ -314,7 +344,15 @@ float edgeGap(float3 q, float3 major, float3 minor, float rMajor, float rMinor, 
 // colours. The entry is the reference: a tight collar nearly black at the
 // edge. Exits and craters are everted and torn: a wide, uneven raw red lip.
 // A slit has a thin wet dark-red lip and almost no band; a split's edges are
-// bruised and swollen, dull red-purple.
+// bruised and swollen, dull red-purple. Ageing (g, the hole's own, of
+// kHoleThickness: a wound's blood lies thick) shifts the profile's colours
+// without replacing them: the lip darkens toward a clot, then a dark crust,
+// never lighter than its own colour, so an entry's collar stays nearly black;
+// the band dries toward a darker, browner scab; the wet look dulls with the
+// blood's.
+static const float kHoleThickness = 0.85;
+static const float3 kClotLip = float3(0.05, 0.006, 0.004), kCrustLip = float3(0.022, 0.009, 0.006);
+static const float3 kScabTint = float3(0.55, 0.85, 0.7);
 static const float kBandReach = 1.5;
 static const float kLipShare[5] = { 0.35, 0.55, 0.5, 0.5, 0.3 };
 static const float kLipUneven[5] = { 0.3, 0.9, 1.0, 0.4, 0.5 };
@@ -324,7 +362,7 @@ static const float3 kLipColour[5] = { float3(0.010, 0.0015, 0.001), float3(0.20,
 static const float3 kBandInner[5] = { float3(0.020, 0.004, 0.003), float3(0.24, 0.035, 0.028), float3(0.22, 0.030, 0.024), float3(0.20, 0.05, 0.04), float3(0.16, 0.040, 0.070) };
 static const float3 kBandOuter[5] = { float3(0.050, 0.012, 0.009), float3(0.30, 0.09, 0.07), float3(0.28, 0.08, 0.065), float3(0.30, 0.12, 0.10), float3(0.26, 0.10, 0.14) };
 struct Surround { float3 colour; float alpha, wet; };
-Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, float fresh) {
+Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, BloodAge g) {
     Surround s;
     profile = min(profile, 4u);
     // Two noises: the band's mottle, which also sets the lip's width, and a finer one that tears both.
@@ -334,10 +372,12 @@ Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, float
     float lip = band * kLipShare[profile] * (1.0 + mottle * kLipUneven[profile]);
     float lipped = 1.0 - smoothstep(0.6, 1.0, gap / max(lip, 1e-3) + tear);
     float banded = (1.0 - smoothstep(0.35, 1.0, t)) * kBandOpacity[profile];
-    s.colour = lerp(lerp(kBandInner[profile], kBandOuter[profile], smoothstep(0.0, 0.7, t)), kLipColour[profile], lipped);
+    float3 lipColour = min(kLipColour[profile], lerp(lerp(kLipColour[profile], kClotLip, 0.5 * g.clot), kCrustLip, 0.75 * g.crust));
+    float3 bandColour = lerp(kBandInner[profile], kBandOuter[profile], smoothstep(0.0, 0.7, t)) * lerp(float3(1.0, 1.0, 1.0), kScabTint, 0.5 * (g.clot + g.crust));
+    s.colour = lerp(bandColour, lipColour, lipped);
     s.alpha = max(lipped * 0.97, banded);
     // The lip is wet; the band keeps a dull sheen (a wet gloss lit abraded skin orange).
-    s.wet = fresh * max(lipped * 0.55, banded * 0.25);
+    s.wet = g.wet * max(lipped * 0.55, banded * 0.25);
     return s;
 }
 )";
@@ -351,7 +391,7 @@ Out main(In i) {
     if (sceneBehind(i) > kSceneTolerance) discard;
     Marks k = marksAt(i.bind, cell, footprint);
     if (k.cover <= 0.01 && k.bruise <= 0.01) discard;
-    float wet = k.wet;
+    float wet = k.cover * ageOf(k.stage).wet;
     Out o;
     o.albedo = float4(tintOf(k), 1.0);
     // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
@@ -381,6 +421,8 @@ Texture2D meatTexture : register(t0);
 Texture2D collarTexture : register(t1);
 SamplerState fleshSampler : register(s0);
 static const float kFleshTile = 3.0;
+// The clot that settles in an ageing cavity and the crust it dries to (linear, before the wall's shadow).
+static const float3 kCavityClot = float3(0.05, 0.005, 0.004), kCavityCrust = float3(0.024, 0.009, 0.006);
 float3 linearOf(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
 float3 wallAt(float h, float depth, float3 p, float2 uv) {
     float grain = noise(p * 4.0);
@@ -417,11 +459,10 @@ Out main(In i) {
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
         float4 lay = hole[k * 4 + 3];
         open += (noise(i.bind * 2.5 + k * 7.31) - 0.5) * lay.y;
-        float fresh = wetness(lay.x);
         if (open >= 1.0) {
             float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
             if (gap > lay.z * kBandReach) continue;
-            Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, k, fresh);
+            Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, k, bloodAge(clock.x - lay.x, kHoleThickness));
             if (s.alpha > alpha) { alpha = s.alpha; colour = s.colour; wet = max(wet, s.wet); }
             continue;
         }
@@ -445,16 +486,22 @@ Out main(In i) {
         }
         float2 uv = float2(atan2(dot(wall, minor), dot(wall, major)) * 0.5 * (rMajor + rMinor), h) / kFleshTile + k * 0.37;
         alpha = 1.0;
-        colour = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), float3(0.035, 0.001, 0.001), 0.35 * fresh);
+        // As the wound ages a clot settles from part way down, shadowed as
+        // the wall is, and darkens to crust; the fresh film over it dulls.
+        BloodAge g = bloodAge(clock.x - lay.x, kHoleThickness);
+        float down = saturate(h / depth);
+        float3 clot = lerp(kCavityClot, kCavityCrust, g.crust) * (1.0 - 0.85 * down);
+        float3 walls = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), clot, 0.85 * g.clot * smoothstep(0.15, 0.6, down));
+        colour = lerp(walls, float3(0.035, 0.001, 0.001), 0.35 * g.wet);
         inside = 1.0;
-        wet = max(wet, fresh);
+        wet = max(wet, g.wet);
     }
     if (alpha <= 0.01) discard;
     Out o;
     o.albedo = float4(colour, alpha);
     // The cavity is shadowed flesh: a dull, faint highlight, never the skin's
-    // sheen; the wet rim keeps a little of the blood's.
-    float gloss = inside > 0.0 ? 0.2 * wet : 0.88 * wet, strength = inside > 0.0 ? 0.03 : 0.08 * wet;
+    // sheen, gone as it crusts; the wet rim keeps a little of the blood's.
+    float gloss = inside > 0.0 ? 0.2 * wet : 0.88 * wet, strength = inside > 0.0 ? 0.03 * wet : 0.08 * wet;
     o.material = float4(0.0, 0.0, gloss, alpha);
     o.specular = float4(0.0, strength, 0.0, alpha);
     return o;
@@ -496,10 +543,12 @@ float4 main(HairIn i) : SV_Target0 {
         if (abs(dot(q0, axis)) > max(rMajor, rMinor) + 0.3) continue;
         float4 lay = hole[h * 4 + 3];
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth) + (noise(i.bind * 2.5 + h * 7.31) - 0.5) * lay.y;
-        if (open < 1.0) { dark = 1.0; shade = float3(0.06, 0.012, 0.01); continue; }
+        // The hole's age, as the hole pass takes it: the opening's red darkens to a clot, then a brown-black crust.
+        BloodAge g = bloodAge(clock.x - lay.x, kHoleThickness);
+        if (open < 1.0) { dark = 1.0; shade = lerp(lerp(float3(0.06, 0.012, 0.01), float3(0.04, 0.008, 0.007), g.clot), float3(0.03, 0.012, 0.009), g.crust); continue; }
         float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
         if (gap > lay.z * kBandReach) continue;
-        Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, h, 0.0);
+        Surround s = surroundOf((uint)(lay.w + 0.5), gap, lay.z, i.bind, h, g);
         if (s.alpha > dark) { dark = s.alpha; shade = saturate(s.colour * 3.0); }
     }
     if (k.cover <= 0.01 && k.bruise <= 0.01 && dark <= 0.01) discard;
@@ -561,7 +610,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // fine droplets, thinning to none at its radius).
         enum class MarkKind : std::uint32_t {Blood,Bruise,Speckle};
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
-        constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         const std::uint64_t clockStart=GetTickCount64();
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
         // A hole in the shape's bind space: centre on the skin, unit axis into
@@ -1055,7 +1103,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);
-            cb.clock[0]=now;cb.clock[1]=kWetSeconds;cb.clock[2]=kDrySeconds;
+            cb.clock[0]=now;
             std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return false;
             ID3D11ShaderResourceView* paintViews[3]{slotGpu.markView,slotGpu.holeView,slotGpu.gridView};
@@ -1337,8 +1385,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
         bool compile(const char* source,std::size_t length,const char* name,const char* target,ID3DBlob*& code) {
             ID3DBlob* errors{};
-            // Pixel shaders share the paint constant buffer and helpers (kPaintCommon).
-            std::string text=target[0]=='p'?std::string(kPaintCommon):std::string();
+            // Pixel shaders share blood's ageing (kBloodAgeing), the paint constant buffer and helpers (kPaintCommon).
+            std::string text=target[0]=='p'?std::string(kBloodAgeing)+kPaintCommon:std::string();
             text.append(source,length);
             const HRESULT result=D3DCompile(text.data(),text.size(),name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
             if(FAILED(result)) {

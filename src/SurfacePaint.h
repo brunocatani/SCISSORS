@@ -93,4 +93,49 @@ namespace scissors::surface_paint {
     void save(const F4SE::SerializationInterface& io) noexcept;
     void load(const F4SE::SerializationInterface& io,std::uint32_t version) noexcept;
     void revert() noexcept;
+
+    // How blood ages, the one HLSL definition every blood surface compiles in
+    // ahead of its own shader (body marks, wound openings and hair here, world
+    // stains and pools in world_paint): fresh (bright arterial red, wet and
+    // glossy), clotting (darker, deeper red, the gloss going dull) and a dried
+    // crust (matte; dark brown to near black where it was thick, a lighter
+    // rusty brown where thin). Thin blood dries sooner: each stage boundary
+    // moves from its thin time to its thick time with thickness (0 a smear,
+    // a soak's edge, a speckle; 1 a full soak; a pool's middle goes past 1).
+    // A pure function of age and thickness: blood saved before keeps only its
+    // age and shows the stage that age gives. The stage is one number, 0
+    // fresh, 1 a set clot, 2 crust, so marks can keep the freshest at a pixel.
+    // Cracks: a thick crust's value noise near its mid level (crackOf, n
+    // in 0..1 from a noise of the surface's own position, never of time), a
+    // meandering network of lines where the crust has flaked; faded out
+    // before a pixel spans a crack cell, so they never shimmer.
+    inline constexpr char kBloodAgeing[]=R"(
+static const float2 kFreshUntil = float2(30.0, 75.0);   // thin, thick: seconds bright and wet
+static const float2 kCrustBy = float2(180.0, 480.0);    // thin, thick: seconds to a full crust
+static const float kClotShare = 0.35;   // the clot has set this share of the way from fresh to crust
+static const float kClotSheen = 0.3;    // the wet look a set clot keeps, gone by the crust
+static const float kCrackScale = 2.5;   // crack cells per game unit (about 6 mm)
+static const float kCrackWidth = 0.035; // a crack's half width in noise level
+static const float kFlake = 0.55;       // how much of the crust a crack line has lost
+struct BloodAge { float clot, crust, wet; };
+// Per mark only the two linear ramps (one divide); ageOf eases them once per pixel.
+float bloodStage(float age, float thickness) {
+    float fresh = lerp(kFreshUntil.x, kFreshUntil.y, thickness);
+    float t = (age - fresh) / (lerp(kCrustBy.x, kCrustBy.y, thickness) - fresh);
+    return saturate(t / kClotShare) + saturate((t - kClotShare) / (1.0 - kClotShare));
+}
+BloodAge ageOf(float stage) {
+    BloodAge g;
+    g.clot = smoothstep(0.0, 1.0, stage);
+    g.crust = smoothstep(1.0, 2.0, stage);
+    g.wet = (1.0 - (1.0 - kClotSheen) * g.clot) * (1.0 - g.crust);
+    return g;
+}
+BloodAge bloodAge(float age, float thickness) { return ageOf(bloodStage(age, thickness)); }
+// footprint: the pixel's size in game units.
+float crackOf(float n, float footprint) {
+    float soft = max(0.03, 3.0 * kCrackScale * footprint);
+    return kFlake * (1.0 - smoothstep(kCrackWidth, kCrackWidth + soft, abs(n - 0.5))) * (1.0 - smoothstep(0.08, 0.2, footprint));
+}
+)";
 }

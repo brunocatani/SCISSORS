@@ -1,4 +1,5 @@
 #include "WorldPaint.h"
+#include "SurfacePaint.h"
 #include <RE/Bethesda/PlayerCharacter.h>
 #include <RE/Bethesda/TESForms.h>
 #include <F4SE/Interfaces.h>
@@ -31,7 +32,6 @@ namespace scissors::world_paint {
         constexpr std::size_t kNodes=262144;         // list nodes, a ring: eight cubes for every kept stain
         constexpr std::uint32_t kProbes=16;
         constexpr std::uint32_t kNoNode=0xFFFFFFFFu;
-        constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
         // A stain shows on the drawn surface within this of its plane, and of
         // its half size for a big one; a pool within it of its ground. The
         // plane is the collision surface the drop landed on, which can lie a
@@ -117,7 +117,25 @@ float3 positionAt(int2 px, VOut v) {
     return h.xyz / h.w + v.origin.xyz;
 }
 uint hashOf(int3 c) { return (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u); }
-float wetness(float madeAt) { return 1.0 - smoothstep(clock.y, clock.z, clock.x - madeAt); }
+// Value noise in a stain's or a pool's own plane (game units), for a thick crust's cracks.
+float crackHash(float2 c) { c = frac(c * 0.3183099 + 0.1); c *= 17.0; return frac(c.x * c.y * (c.x + c.y)); }
+float crackNoise(float2 x) {
+    float2 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(crackHash(i), crackHash(i + float2(1, 0)), f.x), lerp(crackHash(i + float2(0, 1)), crackHash(i + float2(1, 1)), f.x), f.y);
+}
+// Stains age as body blood (kBloodAgeing), their thickness the sampled
+// coverage: a splat's middle is thick, its edge, a smear and a small drop
+// thin. The art's own colour carries the fresh red; a set clot is that
+// colour darkened (kStainClot); a crust is the art's red level times a dark
+// brown where thick, a rusty brown where thin. Albedo, not a multiplier:
+// world blood replaces the surface's colour by its coverage. Pools are
+// thicker than any stain (kPoolThickness, by film depth), so they clot and
+// crust last, from their thin edge inward.
+static const float3 kStainClot = float3(0.55, 0.45, 0.45);
+static const float3 kStainCrustThick = float3(0.18, 0.075, 0.05), kStainCrustThin = float3(0.55, 0.26, 0.14);
+static const float2 kPoolThickness = float2(0.6, 1.5);   // a pool's edge, its deep middle
+static const float3 kPoolFresh = float3(0.10, 0.006, 0.005), kPoolClot = float3(0.055, 0.004, 0.003);
+static const float3 kPoolCrustThick = float3(0.025, 0.009, 0.006), kPoolCrustThin = float3(0.06, 0.025, 0.014);
 Out main(VOut v) {
     int2 px = int2(v.position.xy);
     float3 p = positionAt(px, v);
@@ -134,6 +152,10 @@ Out main(VOut v) {
     if (!found && table.z == 0) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
+    // A thick crust's share of the pixel, and where in its own plane (with
+    // its seed) the one that shows most of it lies: the cracks' one noise.
+    float crusted = 0.0, crustMost = 0.0;
+    float2 crackAt = float2(0, 0);
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -163,16 +185,23 @@ Out main(VOut v) {
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
         float a = texel.a * s.look.y;
-        float w = wetness(s.look.x);
-        colour += keep * a * pow(saturate(texel.rgb), 2.2) * lerp(0.55, 1.0, w);
-        wet = max(wet, a * w);
+        BloodAge g = bloodAge(clock.x - s.look.x, a);
+        float3 fresh = pow(saturate(texel.rgb), 2.2);
+        float thick = smoothstep(0.3, 0.9, a);
+        float3 crust = fresh.r * lerp(kStainCrustThin, kStainCrustThick, thick);
+        colour += keep * a * lerp(fresh * lerp(float3(1.0, 1.0, 1.0), kStainClot, g.clot), crust, g.crust);
+        wet = max(wet, a * g.wet);
+        float shown = keep * a * g.crust * thick;
+        crusted += shown;
+        if (shown > crustMost) { crustMost = shown; crackAt = uv * float2(halfWidth, halfLength) + frac(nd.x * 0.618) * 37.0; }
         keep *= 1.0 - a;
         if (keep < 0.002) break;
     }
     }
     // Pools: the film sampled between its grid points, on its own ground, its
     // edge where the depth crosses the iso level, one pixel wide (doc 04).
-    // Thin blood is lighter, thick darker, and it darkens over five minutes.
+    // Thin blood is lighter, thick darker, and it ages as stains do, its
+    // thickness from the film's depth, so its edge crusts first.
     float footprint = max(length(pdx), length(pdy));
     [loop] for (uint pi = 0; pi < table.z && keep >= 0.002; ++pi) {
         Pool pool = pools[pi];
@@ -190,17 +219,29 @@ Out main(VOut v) {
         float a = saturate(c.x / max(slope * footprint, 1e-4) + 0.5);
         if (a <= 0.0) continue;
         float depthHere = c.x + 0.06;
-        float age = pool.shape.x;
-        float shade = (1.0 - 0.2 * smoothstep(0.16, 0.64, depthHere)) * (1.0 - 0.45 * saturate(age / 300.0));
+        float deep = smoothstep(0.06, 0.4, depthHere);
+        BloodAge aged = bloodAge(pool.shape.x, lerp(kPoolThickness.x, kPoolThickness.y, deep));
+        float3 crust = lerp(kPoolCrustThin, kPoolCrustThick, deep);
         a *= 0.85 + 0.15 * smoothstep(0.06, 0.224, depthHere);
-        colour += keep * a * float3(0.10, 0.006, 0.005) * shade;
-        wet = max(wet, a * (1.0 - smoothstep(180.0, 600.0, age)));
+        colour += keep * a * lerp(lerp(kPoolFresh, kPoolClot, aged.clot), crust, aged.crust) * (1.0 - 0.2 * smoothstep(0.16, 0.64, depthHere));
+        wet = max(wet, a * aged.wet);
+        float shown = keep * a * aged.crust * deep;
+        crusted += shown;
+        if (shown > crustMost) { crustMost = shown; crackAt = q.xy + frac(dot(pool.origin.xy, float2(0.0123, 0.0171))) * 37.0; }
         keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
     if (cover <= 0.004) discard;
+    // A thick crust is mottled and flakes along its cracks, where the
+    // surface shows through: one noise, only where crust shows.
+    float share = saturate(crusted / cover);
+    [branch] if (share > 0.01) {
+        float n = crackNoise(crackAt * kCrackScale + 31.7);
+        colour *= 1.0 + 0.3 * share * (n - 0.5);
+        cover *= 1.0 - share * crackOf(n, footprint);
+    }
     Out o;
-    o.albedo = float4(colour / cover, cover);
+    o.albedo = float4(colour / (1.0 - keep), cover);
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
     return o;
@@ -513,7 +554,8 @@ Out main(VOut v) {
             laid=dropped=rebuilds=overfull=drawn=failures=0;
         }
         bool compile(const char* body,const char* name,const char* target,ID3DBlob*& code) {
-            std::string text(kCommon);text+=body;
+            // Blood ages as on bodies: surface paint's one definition of the stages.
+            std::string text(kCommon);text+=surface_paint::kBloodAgeing;text+=body;
             ID3DBlob* errors{};
             const HRESULT result=D3DCompile(text.data(),text.size(),name,nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
             if(FAILED(result))spdlog::error("World paint: {} did not compile: {}",name,errors?static_cast<const char*>(errors->GetBufferPointer()):"no message");
@@ -691,7 +733,7 @@ Out main(VOut v) {
                 const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];float surface[4];} constants{
                     {gpu.anchor[0],gpu.anchor[1],gpu.anchor[2],kCube},
                     {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
-                    {publishedClock.load(std::memory_order_acquire),kWetSeconds,kDrySeconds,0.0f},
+                    {publishedClock.load(std::memory_order_acquire),0.0f,0.0f,0.0f},
                     {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor},
                     {kSameSurface,kSameSurfacePerHalf,0.0f,0.0f}};
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
