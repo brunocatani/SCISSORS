@@ -178,6 +178,10 @@ namespace scissors::surface_paint {
     void rekeyItem(const ItemKey& from,const ItemKey& to) noexcept;
     // Game thread: kept paint exists for this key (live or archived).
     bool itemPainted(const ItemKey& key) noexcept;
+    // Game thread: the keys of this weapon's paint left on a dropped
+    // reference ({weapon, reference, 0}), live or archived, up to capacity;
+    // returns how many there are.
+    std::size_t droppedItems(std::uint32_t weapon,ItemKey* out,std::size_t capacity) noexcept;
     // Game thread. How much fresh blood lies on the actor's skin within reach
     // of point (world), 0..1: the strongest blood mark (soak, run, speckle)
     // still wet by kBloodAgeing's fresh time, or open wound younger than its
