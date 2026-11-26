@@ -764,7 +764,7 @@ namespace scissors::blood {
         // shown: drawn in flight; a squirt of the game's own spray that died in
         // the air flies on unseen, because the game drew it.
         constexpr std::uint32_t kSceneUnassigned=0,kNoScene=0xFFFFFFFFu;
-        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};bool shown{true};std::uint32_t jetTrace{};};
+        struct Drop {Vec origin,velocity;float t{};double spawn{};float size{};std::uint32_t victim{};bool cluster{};std::uint32_t scene{kSceneUnassigned};bool shown{true};};
         // bone: a drop that lands on the body it came from (kOnWorld for the
         // world), kept as a point in that wound bone's frame, so it paints his
         // skin where that part of him is when it lands.
@@ -1164,7 +1164,6 @@ namespace scissors::blood {
                     if(stainCount<stains.size()) {
                         stains[stainCount++]={point,normal,impact,d.spawn+landing,d.size,d.victim,d.cluster,landedScene,triangle,d.shown};
                         ++landed;
-                        if(d.jetTrace)spdlog::info("JET TRACE land stream={} at=({:.1f},{:.1f},{:.1f}) normal.z={:.2f} flight={:.2f}s",d.jetTrace,point.x,point.y,point.z,normal.z,landing);
                     }else ++lost;
                     splash(point,normal,impact,d.size,d.victim,d.spawn+landing,d.shown);
                     d=drops[--dropCount];continue;
@@ -1645,7 +1644,6 @@ namespace scissors::blood {
             float size{},phase{},gushCarry{};bool jet{};
             std::uint32_t stream{},seq{};Vec aim{};float breakup{},streamCarry{};bool aimed{},predict{};
             double lastPiece{}; // a site outlives its jet until its last stream piece has landed
-            std::uint32_t traceBeats{},tracePieces{},traceDrops{};Vec traceWound{};
             std::array<Plane,3> planes{};std::uint32_t planeCount{};
         };
         std::array<Site,32> sites{};std::size_t siteCount{};
@@ -1863,19 +1861,13 @@ namespace scissors::blood {
                 Site& s=sites[i];
                 const float age=static_cast<float>(now-s.start);
                 const Body* body=bodyOf(s.victim);
-                const bool dead=body&&body->valid&&body->actor->IsDead(false);
                 const bool jetting=s.jet&&age<kJetEndSeconds;
                 RE::NiAVObject* bone=body&&body->valid?body->bones[s.bone]:nullptr;
-                if(!bone||(!jetting&&age>=kGushSeconds&&now-s.lastPiece>kStreamSeconds)) {
-                    if(s.jet)spdlog::info("JET TRACE end stream={} victim={:08X} bone={} dead={} age={:.1f} beats={} pieces={} drops={} wound=({:.1f},{:.1f},{:.1f}) lostBone={}",
-                        s.stream,s.victim,s.bone,dead,age,s.traceBeats,s.tracePieces,s.traceDrops,s.traceWound.x,s.traceWound.y,s.traceWound.z,!bone);
-                    s=sites[--siteCount];continue;
-                }
+                if(!bone||(!jetting&&age>=kGushSeconds&&now-s.lastPiece>kStreamSeconds)){s=sites[--siteCount];continue;}
                 const Vec point=wound_bones::toWorld(bone->world,s.local);
                 Vec normal{};
                 if(!unit(wound_bones::directionToWorld(bone->world,s.normal),normal)){s=sites[--siteCount];continue;}
                 const Vec origin=add(point,mul(normal,kSiteLift));
-                s.traceWound=origin;
                 if(age<kGushSeconds) {
                     s.gushCarry+=kGushDropsPerSecond*s.size*std::exp(-age/kGushDecaySeconds)*dt;
                     const float speed=((1.0f-age/kGushSeconds)*1.4f+0.4f)*0.5f*kGamePerMeter;
@@ -1888,7 +1880,6 @@ namespace scissors::blood {
                     const float beat=std::pow(std::max(0.0f,std::sin(6.2831853f*s.phase)),3.0f);
                     // Each beat the nozzle takes a new direction in the jet's cone, and the stream's landing is cast again.
                     if(!s.aimed||s.phase<before) {
-                        ++s.traceBeats;
                         Vec aim=cone(normal,kJetCone);aim.z+=spatter.range(-0.1f,0.25f);
                         if(unit(aim,aim)){s.aim=wound_bones::directionToLocal(bone->world,aim);s.aimed=true;s.predict=true;s.planeCount=0;}
                         s.breakup=spatter.range(kBreakupMin,kBreakupMax);
@@ -1899,7 +1890,7 @@ namespace scissors::blood {
                         const float pushed=std::sqrt(fade)*(beat*1.9f/1.85f+1.3f)*0.5f*kGamePerMeter;
                         for(;s.streamCarry>=1.0f;s.streamCarry-=1.0f) {
                             pieces[nextPiece]={origin,mul(cone(aim,kStreamJitter),pushed),now,1.2f+1.2f*beat*fade,s.breakup,s.victim,s.stream,s.seq++,true};
-                            nextPiece=(nextPiece+1)%kMaxStreamPieces;++streamPieces;s.lastPiece=now;++s.tracePieces;
+                            nextPiece=(nextPiece+1)%kMaxStreamPieces;++streamPieces;s.lastPiece=now;
                         }
                     }else s.streamCarry=0.0f;
                 }
@@ -1964,8 +1955,6 @@ namespace scissors::blood {
                 const Vec here=pieceAt(p,t);
                 if(t>=p.breakup&&p.seq%kStreamDropEvery==0&&dropCount<drops.size()) {
                     drops[dropCount++]={here,Vec{p.velocity.x,p.velocity.y,p.velocity.z-kGravity*t},0.0f,now,p.size,p.victim};
-                    drops[dropCount-1].jetTrace=p.stream;
-                    for(std::size_t k=0;k<siteCount;++k)if(sites[k].stream==p.stream)++sites[k].traceDrops;
                     ++spawned;p.alive=false;continue;
                 }
                 const Site* s=siteOfStream(p.stream);
