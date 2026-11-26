@@ -1242,10 +1242,4 @@ namespace scissors::decals {
         const auto vtable=decalNodeVtable();
         return object&&vtable&&*reinterpret_cast<const std::uintptr_t*>(object)==vtable;
     }
-    // Temporary trace of the vanilla environment blood decal.
-    std::int32_t worldDecalCount() noexcept {
-        if(!manager||!*manager)return 0;
-        std::int32_t count{};std::memcpy(&count,static_cast<const std::byte*>(*manager)+4,sizeof(count));
-        return count;
-    }
 }

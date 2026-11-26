@@ -1,6 +1,5 @@
 #include "ActorHits.h"
 #include "Blood.h"
-#include "Decals.h"
 #include "HookSites.h"
 #include "RagdollImpacts.h"
 #include <F4SE/F4SE.h>
@@ -27,18 +26,8 @@ namespace scissors::actor_hits {
         constexpr float kWoundlessDamage=0.01f;
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
-            // Temporary trace of the vanilla environment blood decal: how many
-            // world decals the handler's one call added (its wall splash).
-            const auto worldBefore=decals::worldDecalCount();
             handler(target,damage,data);
-            const auto worldAdded=decals::worldDecalCount()-worldBefore;
             QueryPerformanceCounter(&end);
-            if(data) {
-                const auto& impact=data->impactData;
-                spdlog::info("ENV_BLOOD TRACE target={:08X} damage={:.2f} worldDecalsAdded={} at=({:.1f},{:.1f},{:.1f}) dir=({:.2f},{:.2f},{:.2f})",
-                    target?target->GetFormID():0u,damage,worldAdded,impact.location.x,impact.location.y,impact.location.z,
-                    impact.normal.x,impact.normal.y,impact.normal.z);
-            }
             if(damage>=kWoundlessDamage)blood::onHit(target,data,end.QuadPart-start.QuadPart);
             if(target&&data)ragdoll_impacts::onHit(target,damage,*data);
         }
