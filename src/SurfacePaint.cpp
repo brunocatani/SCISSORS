@@ -2964,22 +2964,26 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             constexpr float kWetSeconds=75.0f,kOpenSeconds=480.0f;
             const float now=paintClockNow();
             float wet=0.0f;
+            // Trace (hand blood): slots and marks the bind points met, the nearest blood's reach and age.
+            std::size_t slots{},marks{};float nearest=1e9f,nearestRadius{},nearestAge{};
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
                 const Painted* slot=nullptr;
                 for(const auto& p:painted)if(p.shape.get()==hit.shape){slot=&p;break;}
                 if(!slot)continue;
+                ++slots;marks+=slot->count;
                 const P& q=hit.bind;
                 for(std::size_t m=0;m<slot->count;++m) {
                     const auto& k=slot->marks[m];
                     if(k.kind>0.5f&&k.kind<1.5f)continue;   // a bruise is not blood
                     if(k.kind>2.5f&&k.kind<3.5f)continue;   // nor is a burn
                     const float age=now-k.made;
-                    if(age<0.0f||age>kWetSeconds)continue;
                     const P ab{k.bx-k.ax,k.by-k.ay,k.bz-k.az},aq{q.x-k.ax,q.y-k.ay,q.z-k.az};
                     const float span=dot3(ab,ab);
                     const float t=span>1e-8f?std::clamp(dot3(aq,ab)/span,0.0f,1.0f):0.0f;
                     const P d{aq.x-ab.x*t,aq.y-ab.y*t,aq.z-ab.z*t};
+                    if(const float r=std::sqrt(dot3(d,d));r<nearest){nearest=r;nearestRadius=k.radius;nearestAge=age;}
+                    if(age<0.0f||age>kWetSeconds)continue;
                     if(dot3(d,d)>1.69f*k.radius*k.radius)continue;
                     wet=std::max(wet,k.strength*(1.0f-age/kWetSeconds));
                 }
@@ -2993,6 +2997,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     if(dot3(d,d)>r*r)continue;
                     wet=std::max(wet,1.0f-age/kOpenSeconds);
                 }
+            }
+            static std::uint64_t lastTrace{};
+            if(const auto tick=GetTickCount64();tick-lastTrace>=1000) {
+                lastTrace=tick;
+                spdlog::info("HAND_TRACE wet: actor={:08X} point=({:.1f},{:.1f},{:.1f}) bindPoints={} paintedSlots={} marks={} nearestBlood={:.2f} radius={:.2f} age={:.1f}s wet={:.2f}",
+                    actor.GetFormID(),point.x,point.y,point.z,count,slots,marks,nearest,nearestRadius,nearestAge,wet);
             }
             return wet;
         }catch(...){return 0.0f;}

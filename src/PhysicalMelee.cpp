@@ -223,13 +223,22 @@ namespace scissors {
             edged?&bladeWorld:nullptr,edged?&local:nullptr,event.frame.substepSeconds>0.0f?event.frame.substepSeconds:_delta);
     }
     void PhysicalMelee::contact(Services& api,const ni::HandContact& event) {
+        if(_striker==Striker::Hand&&event.hand==_index) {
+            // Trace (hand strikes).
+            _handReceived.fetch_add(1,std::memory_order_relaxed);_handLastLayer.store(event.targetLayer,std::memory_order_relaxed);
+            if(!_armed||!_previousValid)_handNotArmed.fetch_add(1,std::memory_order_relaxed);
+            else if(event.frame.world!=_world)_handOtherWorld.fetch_add(1,std::memory_order_relaxed);
+            else if(!strikable(event.targetLayer))_handNotStrikable.fetch_add(1,std::memory_order_relaxed);
+            else if(!event.normalValid)_handNoNormal.fetch_add(1,std::memory_order_relaxed);
+        }
         if(_striker!=Striker::Hand||!_armed||!_previousValid||event.hand!=_index||event.frame.world!=_world||
             !strikable(event.targetLayer)||!event.normalValid)return;
         // Palm and fingers strike; the forearm only blocks.
         const bool forearm=event.part==ni::HandPart::Forearm;
         if(forearm){_outside.fetch_add(1,std::memory_order_relaxed);if(!telemetry::active())return;}
         havok::BodySample body{},hand{};
-        if(!api.read(event.target,body)||!api.read(event.handBody,hand))return;
+        if(!api.read(event.target,body)||!api.read(event.handBody,hand)){_handUnread.fetch_add(1,std::memory_order_relaxed);return;}
+        if(!body.motionValid||!hand.motionValid)_handNoMotion.fetch_add(1,std::memory_order_relaxed);
         const auto point=fromApi(event.pointWorld);
         if(!physics_math::isFinitePoint(point))return;
         const auto surface=forearm?telemetry::Surface::Forearm:event.part==ni::HandPart::Palm?telemetry::Surface::Palm:telemetry::Surface::Finger;
@@ -555,6 +564,10 @@ namespace scissors {
             const auto clashes=_weaponClashes.exchange(0);
             if(dropped||stationary||outside||clashes)spdlog::info("PHYSICAL_MELEE contacts: {}={} slow={} offSurface={} weaponClash={} (last actor={:08X} layer={} bone={}) overflow={}",
                 label(),_index,stationary,outside,clashes,_clashActor,_clashLayer,_clashBone.data(),dropped);
+            if(const auto received=_handReceived.exchange(0))
+                spdlog::info("HAND_TRACE contacts: hand={} received={} notArmed={} otherWorld={} notStrikable={} noNormal={} unread={} noMotion={} lastLayer={} armed={} strikerSpeed={:.2f}m/s",
+                    _index,received,_handNotArmed.exchange(0),_handOtherWorld.exchange(0),_handNotStrikable.exchange(0),_handNoNormal.exchange(0),
+                    _handUnread.exchange(0),_handNoMotion.exchange(0),_handLastLayer.load(),_armed,_strikerSpeed);
         }
     }
 }
