@@ -123,14 +123,22 @@ float crackNoise(float2 x) {
     float2 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f);
     return lerp(lerp(crackHash(i), crackHash(i + float2(1, 0)), f.x), lerp(crackHash(i + float2(0, 1)), crackHash(i + float2(1, 1)), f.x), f.y);
 }
-// Stains age as body blood (kBloodAgeing), their thickness the sampled
-// coverage: a splat's middle is thick, its edge, a smear and a small drop
-// thin. The art's own colour carries the fresh red; a set clot is that
+// Stains age as body blood (kBloodAgeing), their thickness the stain's own:
+// its smaller half size (a small round drop or a drip line thin, a big splat
+// or cluster thick, kStainThinHalf to kStainThickHalf game units), thinned
+// toward its rim by its own uv radius. Never the sampled coverage, which is
+// filtered by distance and is only how much of the pixel the stain covers:
+// a drop would change stage as the player walked up to it. A crust's
+// cracks sit in the stain's own plane, seeded by its world centre, so the
+// same stain cracks alike in both eyes and across a load.
+// The art's own colour carries the fresh red; a set clot is that
 // colour darkened (kStainClot); a crust is the art's red level times a dark
 // brown where thick, a rusty brown where thin. Albedo, not a multiplier:
 // world blood replaces the surface's colour by its coverage. Pools are
 // thicker than any stain (kPoolThickness, by film depth), so they clot and
 // crust last, from their thin edge inward.
+static const float kStainThinHalf = 0.4, kStainThickHalf = 3.0;   // smaller half size (units): thin at or below, thick at or above
+static const float kStainEdgeThinning = 0.6;                       // thickness lost from 40% of the stain's radius out to its rim
 static const float3 kStainClot = float3(0.55, 0.45, 0.45);
 static const float3 kStainCrustThick = float3(0.18, 0.075, 0.05), kStainCrustThin = float3(0.55, 0.26, 0.14);
 static const float2 kPoolThickness = float2(0.6, 1.5);   // a pool's edge, its deep middle
@@ -185,15 +193,16 @@ Out main(VOut v) {
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
         float a = texel.a * s.look.y;
-        BloodAge g = bloodAge(clock.x - s.look.x, a);
+        float thickness = smoothstep(kStainThinHalf, kStainThickHalf, min(halfWidth, halfLength)) * (1.0 - kStainEdgeThinning * smoothstep(0.4, 1.0, length(uv)));
+        BloodAge g = bloodAge(clock.x - s.look.x, thickness);
         float3 fresh = pow(saturate(texel.rgb), 2.2);
-        float thick = smoothstep(0.3, 0.9, a);
+        float thick = smoothstep(0.3, 0.9, thickness);
         float3 crust = fresh.r * lerp(kStainCrustThin, kStainCrustThick, thick);
         colour += keep * a * lerp(fresh * lerp(float3(1.0, 1.0, 1.0), kStainClot, g.clot), crust, g.crust);
         wet = max(wet, a * g.wet);
         float shown = keep * a * g.crust * thick;
         crusted += shown;
-        if (shown > crustMost) { crustMost = shown; crackAt = uv * float2(halfWidth, halfLength) + frac(nd.x * 0.618) * 37.0; }
+        if (shown > crustMost) { crustMost = shown; crackAt = uv * float2(halfWidth, halfLength) + frac(dot(s.centre.xyz + anchor.xyz, float3(0.0123, 0.0171, 0.0079))) * 37.0; }
         keep *= 1.0 - a;
         if (keep < 0.002) break;
     }
