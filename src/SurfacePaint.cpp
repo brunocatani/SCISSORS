@@ -1618,11 +1618,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         try{spread(actor,point,radius,strength,MarkKind::Blood,decals::Surfaces::SkinAndHair);}catch(...){spdlog::error("Surface paint: soaking a wound failed");}
     }
 
-    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
-        if(!gbufferEnd)return;
-        try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::SkinAndHair);}catch(...){spdlog::error("Surface paint: bruising failed");}
-    }
-
     void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
         if(!gbufferEnd)return;
         try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::BareSkin);}catch(...){spdlog::error("Surface paint: laying a trauma halo failed");}

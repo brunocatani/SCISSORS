@@ -43,13 +43,12 @@ namespace scissors::surface_paint {
     // Game thread. Blood soaks into the skin around point (world), radius in
     // game units, strength 0..1, on every body shape of the actor it reaches.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
-    // Game thread. A bruise under the skin around point, as soak lays blood:
-    // a red flush that spreads and darkens to blue-purple over minutes, never wet.
-    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
-    // Game thread. The trauma halo round an opening: a bruise as above, but
-    // only on bare skin (decals::Surfaces::BareSkin), never on clothing,
-    // armour or hair. haloAlong lays one capsule from `from` to `to` (world,
-    // on the skin) on every bare-skin shape both ends reach.
+    // Game thread. A bruise under the skin around point, as soak lays blood
+    // (a red flush that spreads and darkens to blue-purple over minutes, never
+    // wet), only on bare skin (decals::Surfaces::BareSkin), never on
+    // clothing, armour or hair: a blow's bruise and the trauma halo round an
+    // opening. haloAlong lays one capsule from `from` to `to` (world, on the
+    // skin) on every bare-skin shape both ends reach.
     void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
     void haloAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     // Game thread. Fine blood droplets round a shot wound on every surface

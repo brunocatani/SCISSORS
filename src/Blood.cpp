@@ -129,14 +129,14 @@ namespace scissors::blood {
             BaseballBat,LeadPipe,PipeWrench,TireIron,Board,Sledgehammer,SuperSledge,
             Laser,Plasma,Flamer,Cryolator,GammaGun,Explosive,Grenade,Mine,PlasmaGrenade,PlasmaMine,CryoGrenade,CryoMine,
             PulseGrenade,PulseMine,NukaGrenade,NukaMine,Molotov,
-            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Count};
+            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Human,Count};
         constexpr std::array<std::uint32_t,static_cast<std::size_t>(Keyword::Count)> kKeywords{
             0x187A0B,0x187846,0x187850,0x18782C,0x18783D,0x14EC5B,0x225768,0x188A8F,0x225767,0x0B1D2C,0x0B1D2E,
             0x187A21,0x0E7FB4,0x185D00,0x187A07,0x185D1B,0x185D12,0x185D0F,0x18782A,
             0x184A2D,0x187814,0x187820,0x185D24,0x0E7FB3,0x184A2F,0x0690B0,
             0x092A84,0x092A85,0x148432,0x22575F,0x225762,0x04C922,0x10C415,0x10C414,0x21968D,0x219689,0x21968B,0x219686,
             0x21968E,0x219687,0x21968C,0x219688,0x21A29F,
-            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2};
+            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2,0x02CB72};
         std::array<const RE::BGSKeyword*,static_cast<std::size_t>(Keyword::Count)> keywords{};
         // Fallout4.esm ammunition (AMMO).
         constexpr std::uint32_t kShotgunShell=0x01F673,kFusionCell=0x0C1897,kFusionCore=0x075FE4,kAlienBlaster=0x1025AA,
@@ -164,11 +164,13 @@ namespace scissors::blood {
         // swing: PhysicalMelee's swing of the strike (0: not SCISSORS' strike).
         // damage: the hit's health damage, which sizes the blood it lets out.
         // prior: blows this target took shortly before this one (melee only), which deepen it.
+        // humanHead: his race wears the human head (humans and ghouls, not
+        // feral ghouls), the only head whose face blunt blows injure (faceBlow).
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge;
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
-            bool skin{},exits{},grazes{},ghoul{};
+            bool skin{},exits{},grazes{},ghoul{},humanHead{};
         };
         // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
         struct Bore {float diameter{},energy{};bool known{};};
@@ -775,6 +777,7 @@ namespace scissors::blood {
                 if(hit.phase==native_melee::Phase::Contact&&dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
                 hit.cause=cause(*data,strike);hit.target=target->GetFormID();
                 hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
+                hit.humanHead=raceHas(target->GetVisualsRace(),{Keyword::Human,Keyword::Ghoul})&&!raceHas(target->GetVisualsRace(),{Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
                 hit.damage=std::isfinite(data->healthDamage)?std::max(0.0f,data->healthDamage):0.0f;
                 if(opens(hit.phase))onSkin(*target,hit);
@@ -1615,17 +1618,192 @@ namespace scissors::blood {
         // - a second roll picks the shape: under 0.5 one split, under 0.82 a Y
         //   (two arms from 0.6-0.9 along it, 0.6-1.4 rad off it), else a star
         //   of 4-6 rays from the centre;
-        // - the bruise spreads 1.5 + 4 x severity units at strength 0.5 + 0.5 x severity.
+        // - the bruise spreads 1.5 + 4 x severity units at strength 0.5 + 0.5 x
+        //   severity, except a fist's, which is its print (knuckles).
+        // Bruises lie on bare skin only (surface_paint::halo), as the trauma
+        // halos do: a blow on clothing or armour leaves no bruise mark.
         constexpr float kHeavyBlow=4.0f;
-        std::uint64_t bruisesLaid{},splitsLaid{};
+        std::uint64_t bruisesLaid{},splitsLaid{},knucklePrints{},blackEyes{},noseBleeds{},splitLips{};
         float severityOf(const Hit& hit) {
             const float heavy=motion(hit).closing>=kHeavyBlow?0.25f:0.0f;
             return std::clamp(0.15f+0.04f*static_cast<float>(hit.prior)+heavy+std::clamp(hit.damage/150.0f,0.0f,0.25f),0.15f,0.85f);
         }
-        void blunt(RE::Actor& target,const Hit& hit) {
-            const float severity=severityOf(hit);
-            surface_paint::bruise(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);
+        bool fist(Cause cause){return cause==Cause::Fist||cause==Cause::BoxingGlove||cause==Cause::Knuckles||cause==Cause::PowerFist;}
+        // A fist's print (a bare fist, brass knuckles, a power fist): a faint,
+        // wide flush and a row of knuckle bruises across the punch's motion over
+        // the skin, at random for a blow straight in (under kKnuckleSweep m/s
+        // along the skin), each a short capsule along the fingers. A human
+        // fist is about 3.4 units across its four knuckles, so they sit about
+        // kKnuckleSpacing apart; each print spaces them 0.92-1.08 of that,
+        // the middle two lead a little and each wanders a little. The little
+        // finger's knuckle shows only from kLittleKnuckle severity, smaller
+        // and fainter. A boxing glove's padding spreads the blow: only the
+        // flush, wider. build (the earlier blows counted, hit.prior over
+        // kBlowsCounted) makes each later print darker and wider beside
+        // severity's own share: paint keeps the strongest bruise at a pixel,
+        // so a blow laid no stronger than the last would leave it as it was.
+        // The fifth blow's knuckles reach about 0.85 against the first's 0.5.
+        constexpr float kKnuckleSpacing=0.85f,kKnuckleSweep=0.5f,kLittleKnuckle=0.3f;
+        void knuckles(RE::Actor& target,const Hit& hit,float severity,float build) {
+            const bool glove=hit.cause==Cause::BoxingGlove;
+            surface_paint::halo(target,hit.point,(glove?2.8f:1.8f)+2.5f*severity+1.5f*build,0.25f+0.2f*severity+0.3f*build);
             ++bruisesLaid;
+            if(glove)return;
+            Vec into{},row{};
+            if(!unit(mul(hit.outward,-1.0f),into))return;
+            const Motion m=motion(hit);
+            if(m.across<kKnuckleSweep||!unit(cross(into,m.tangent),row)) {
+                const Vec base=perpendicular(into),side=cross(into,base);
+                const float angle=spatter.next()*6.2831853f;
+                row=add(mul(base,std::cos(angle)),mul(side,std::sin(angle)));
+            }
+            const Vec fingers=cross(into,row);
+            const int count=severity>=kLittleKnuckle?4:3;
+            const float spacing=kKnuckleSpacing*spatter.range(0.92f,1.08f);
+            const float radius=0.45f+0.2f*severity+0.2f*build,strength=std::min(1.0f,0.4f+0.3f*severity+0.3f*build);
+            for(int k=0;k<count;++k) {
+                const float u=static_cast<float>(k)-0.5f*static_cast<float>(count-1);
+                const bool little=k==3;
+                const float lead=(k==1||k==2?0.12f:0.0f)+spatter.range(-0.08f,0.08f);
+                const Vec centre=add(hit.point,add(mul(row,u*spacing+spatter.range(-0.08f,0.08f)),mul(fingers,lead)));
+                const float half=spatter.range(0.15f,0.3f)*(little?0.7f:1.0f);
+                surface_paint::haloAlong(target,sub(centre,mul(fingers,half)),add(centre,mul(fingers,half)),radius*(little?0.85f:1.0f),strength*(little?0.8f:1.0f));
+            }
+            ++knucklePrints;
+        }
+        // One line per face injury, at most ten a second.
+        void logFace(const Hit& hit,const char* injury,float severity) {
+            static std::uint64_t window{},count{};
+            const auto second=GetTickCount64()/1000;
+            if(window!=second){window=second;count=0;}
+            if(++count>10)return;
+            spdlog::info("BLOOD face {} cause={} target={:08X} severity={:.2f} prior={} hit=({:.1f},{:.1f},{:.1f})",
+                injury,kCauses[static_cast<std::size_t>(hit.cause)],hit.target,severity,hit.prior,hit.point.x,hit.point.y,hit.point.z);
+        }
+        // Face injuries from blunt blows and fists, on the human head only
+        // (hit.humanHead; any other head has none). His skeleton carries no
+        // eye, nose or mouth bone: the game's FaceGen heads (FaceGeom NIFs)
+        // skin to HEAD, Head_skin and the neck alone, and the skeleton has no
+        // face bones. The landmarks are carried on HEAD (wound_bones' Head),
+        // in its frame (x up the head, y out of the face, z to his left, as
+        // the game's head rigs lie): the rest positions of the game's own face
+        // bones (skin_bone_L/R_Eye, L/R_Nostril, C_Nose_Bridge, C_MouthTop and
+        // C_MouthBot of BaseMaleHead_faceBones.nif and
+        // BaseFemaleHead_faceBones.nif) taken into HEAD's rest frame, the two
+        // heads averaged (they differ by about 0.4 units but for the female's
+        // lips, 0.65 further out). Each point is laid where it is through the
+        // nearest skin (paint, holes and runs all take the skin nearest a
+        // point), and the blow must land on the face's bare skin (a mask or a
+        // helmet takes it otherwise). Reaches and sizes scale with HEAD.
+        // - black eye: within kEyeReach of an eye's centre, any blow: a ring
+        //   round the socket and a heavier crescent below it, bruises that
+        //   develop as every bruise does, up to full strength;
+        // - nosebleed: within kNoseReach of the nose (nostrils to bridge),
+        //   from kNoseSeverity: a soak under the nose and a run from below the
+        //   nostril nearer the blow, both nostrils from kBothNostrils or after
+        //   kBothNostrilsPrior earlier blows, each run kNoseRun + severity and
+        //   earlier blows units long;
+        // - split lip: within kMouthReach of the mouth, from kLipSeverity: a
+        //   short split across the lip nearer the blow (upper or lower, where
+        //   along it the blow fell, within the lip's middle), sized for a lip,
+        //   and a run from it down the chin.
+        // One blow can do all three where it lands between them. A face keeps
+        // one nosebleed and one lip run at a time (kFaceRunSeconds, a run's
+        // longest life): a blow while one runs only soaks the nose again, or
+        // opens its split without a run, and a split within kLipSplitSpacing
+        // of the last one is not opened again.
+        // HEAD-frame rest points (up, out, left): the eyes' centres, the
+        // nostrils, the nose from between the nostrils to the bridge, the
+        // mouth's middle and the two lips' (a blow above kMouthMiddle splits
+        // the upper lip).
+        struct Landmarks {Vec eye[2],nostril[2],nose,bridge,mouth;};
+        constexpr float kEyeUp=3.03f,kEyeOut=5.71f,kEyeLeft=2.28f,kNostrilUp=0.10f,kNostrilOut=8.32f,kNostrilLeft=0.66f,kBridgeUp=2.63f,kBridgeOut=7.90f;
+        constexpr float kMouthMiddle=-1.85f,kMouthOut=8.05f,kUpperLipUp=-1.56f,kUpperLipOut=8.11f,kLowerLipUp=-2.14f,kLowerLipOut=8.0f,kLipAlong=0.9f;
+        constexpr float kEyeReach=2.5f,kNoseReach=1.6f,kMouthReach=2.0f;
+        constexpr float kNoseSeverity=0.3f,kBothNostrils=0.5f,kLipSeverity=0.35f;
+        constexpr std::uint32_t kBothNostrilsPrior=2;
+        constexpr float kNoseRun=8.0f,kNoseRunPerSeverity=12.0f,kNoseRunPerBlow=2.0f,kLipRun=6.0f,kLipRunPerSeverity=8.0f;
+        constexpr float kLipSplitSpacing=0.5f,kLipHalfLength=0.3f,kLipHalfLengthPerSeverity=0.25f,kLipHalfWidth=0.05f,kLipDepth=0.35f;
+        constexpr double kFaceRunSeconds=7.0;
+        struct FaceBleed {std::uint32_t target{};double nose{-1.0e9},lip{-1.0e9},used{};Vec splitAt{};bool splitOpen{};};
+        std::array<FaceBleed,8> faceBleeds{};
+        FaceBleed& faceBleedOf(std::uint32_t target,double now) {
+            FaceBleed* slot=&faceBleeds[0];
+            for(auto& f:faceBleeds){if(f.target==target){f.used=now;return f;}if(f.used<slot->used)slot=&f;}
+            *slot=FaceBleed{};slot->target=target;slot->used=now;
+            return *slot;
+        }
+        void faceBlow(RE::Actor& target,const Hit& hit,float severity,double now) {
+            wound_bones::Bones bones{};
+            if(!hit.humanHead||!wound_bones::of(target,bones)||!bones[0])return;
+            const auto frame=bones[0]->world;
+            const float s=frame.scale>0.0f?frame.scale:1.0f;
+            const auto at=[&](float up,float out,float left){return wound_bones::toWorld(frame,Vec{up,out,left});};
+            const Landmarks face{{at(kEyeUp,kEyeOut,kEyeLeft),at(kEyeUp,kEyeOut,-kEyeLeft)},{at(kNostrilUp,kNostrilOut,kNostrilLeft),at(kNostrilUp,kNostrilOut,-kNostrilLeft)},
+                at(kNostrilUp,kNostrilOut,0.0f),at(kBridgeUp,kBridgeOut,0.0f),at(kMouthMiddle,kMouthOut,0.0f)};
+            const float toEye[2]{length(sub(hit.point,face.eye[0])),length(sub(hit.point,face.eye[1]))};
+            const float toNose=offLine(hit.point,face.nose,face.bridge),toMouth=length(sub(hit.point,face.mouth));
+            const bool eye=std::min(toEye[0],toEye[1])<=kEyeReach*s;
+            const bool nose=toNose<=kNoseReach*s&&severity>=kNoseSeverity;
+            const bool mouth=toMouth<=kMouthReach*s&&severity>=kLipSeverity;
+            if(!eye&&!nose&&!mouth)return;
+            {
+                // The blow fell on the face's own bare skin.
+                const decals::SkinSession posedOnce;
+                std::array<decals::BindPoint,8> found{};
+                const std::size_t count=decals::bindPoints(target.Get3D(),hit.point,1.0f,decals::Surfaces::Skin,found.data(),found.size());
+                const decals::BindPoint* nearest=nullptr;
+                for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
+                if(!nearest||!decals::bareSkin(nearest->shape))return;
+            }
+            const Vec up=wound_bones::directionToWorld(frame,Vec{1.0f,0.0f,0.0f}),out=wound_bones::directionToWorld(frame,Vec{0.0f,1.0f,0.0f});
+            const float build=static_cast<float>(hit.prior)/static_cast<float>(kBlowsCounted);
+            if(eye) {
+                const int side=toEye[0]<=toEye[1]?0:1;
+                const float left=side==0?1.0f:-1.0f;
+                surface_paint::halo(target,face.eye[side],(1.5f+0.8f*severity+0.4f*build)*s,std::min(1.0f,0.7f+0.3f*severity+0.2f*build));
+                surface_paint::haloAlong(target,at(1.9f,6.5f,left*1.4f),at(2.0f,6.1f,left*3.2f),(0.9f+0.5f*severity+0.3f*build)*s,std::min(1.0f,0.85f+0.3f*severity));
+                ++blackEyes;logFace(hit,"black eye",severity);
+            }
+            if(!nose&&!mouth)return;
+            FaceBleed& bleed=faceBleedOf(hit.target,now);
+            if(nose) {
+                const Vec under=add(face.nose,mul(up,-0.45f*s));
+                surface_paint::soak(target,under,(0.9f+0.6f*severity)*s,0.85f);
+                if(now-bleed.nose>=kFaceRunSeconds) {
+                    const bool both=severity>=kBothNostrils||hit.prior>=kBothNostrilsPrior;
+                    const int nearer=length(sub(hit.point,face.nostril[0]))<=length(sub(hit.point,face.nostril[1]))?0:1;
+                    const float volume=(kNoseRun+kNoseRunPerSeverity*severity+kNoseRunPerBlow*static_cast<float>(hit.prior))*s;
+                    for(int n=0;n<2;++n) {
+                        if(n!=nearer&&!both)continue;
+                        // From the upper lip just below the nostril, which faces out and down, so it runs over the lip.
+                        body_runs::start(target,add(face.nostril[n],add(mul(up,-0.4f*s),mul(out,0.1f*s))),volume,static_cast<std::uint32_t>(spatter.next()*1e6f));
+                    }
+                    bleed.nose=now;
+                }
+                ++noseBleeds;logFace(hit,"nosebleed",severity);
+            }
+            if(mouth) {
+                const Vec local=wound_bones::toLocal(frame,hit.point);
+                const float along=std::clamp(local.z,-kLipAlong,kLipAlong);
+                const Vec lip=local.x>=kMouthMiddle?at(kUpperLipUp,kUpperLipOut,along):at(kLowerLipUp,kLowerLipOut,along);
+                // A vertical split across the lip, straight into the face.
+                if(!bleed.splitOpen||length(sub(lip,bleed.splitAt))>kLipSplitSpacing*s) {
+                    surface_paint::hole(target,lip,mul(out,-1.0f),up,(kLipHalfLength+kLipHalfLengthPerSeverity*severity)*s,(kLipHalfWidth+0.04f*severity)*s,(kLipDepth+0.3f*severity)*s,0.4f,surface_paint::HoleProfile::Split);
+                    bleed.splitAt=lip;bleed.splitOpen=true;
+                }
+                if(now-bleed.lip>=kFaceRunSeconds) {
+                    body_runs::start(target,lip,(kLipRun+kLipRunPerSeverity*severity)*s,static_cast<std::uint32_t>(spatter.next()*1e6f));
+                    bleed.lip=now;
+                }
+                ++splitLips;logFace(hit,"split lip",severity);
+            }
+        }
+        void blunt(RE::Actor& target,const Hit& hit,double now) {
+            const float severity=severityOf(hit);
+            if(fist(hit.cause))knuckles(target,hit,severity,static_cast<float>(hit.prior)/static_cast<float>(kBlowsCounted));
+            else{surface_paint::halo(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);++bruisesLaid;}
+            faceBlow(target,hit,severity,now);
             if(hit.cause==Cause::Fist||hit.cause==Cause::BoxingGlove)return;
             Vec into{},across{};
             if(!unit(mul(hit.outward,-1.0f),into))return;
@@ -1971,7 +2149,7 @@ namespace scissors::blood {
             ++craters;
         }
         void startSites(const Hit& hit,double now) {
-            if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit);
+            if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit,now);
             const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
             if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
             const Opening opening=hit.plan.spray==Spray::Shot?Opening::Entry:(hit.plan.spray==Spray::Stab?Opening::Stab:Opening::None);
@@ -2190,14 +2368,14 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),pw=paintedWounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&poolPeak<1.0;
+            const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
@@ -2207,7 +2385,7 @@ namespace scissors::blood {
                 spdlog::info("BLOOD skinning: meshes={} vertices={} readBack={:.1f}us skin={:.1f}us decode={:.1f}us (5 s, every thread)",
                     skin.meshes,skin.vertices,ticksToMicroseconds(skin.readBack),ticksToMicroseconds(skin.skin),ticksToMicroseconds(skin.decode));
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=craters=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=knucklePrints=blackEyes=noseBleeds=splitLips=craters=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
         }
     }
     bool install() {
