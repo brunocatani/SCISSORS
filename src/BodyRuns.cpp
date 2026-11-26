@@ -46,6 +46,15 @@ namespace scissors::body_runs {
         constexpr float kMarkLongest=3.0f,kMarkBendCos=0.985f; // a new trail mark after 3 units or a 10 degree bend
         constexpr int kMaxCrossings=12;            // edges one run may cross in one frame
         constexpr std::size_t kMaxRuns=24;
+        // How a run flows on its shape's surface (surface_paint::SurfaceClass,
+        // in its order): speed and the volume a unit of travel spends, and its
+        // trail's width and strength, each a factor of the skin's. Cloth drinks
+        // the run: it creeps, spends its volume two and a half times as fast
+        // (about 40% of the skin's length) and leaves a wider, fainter trail,
+        // which the marks shader then wicks wider still. On a hard surface the
+        // blood beads: faster, keeping its volume longer, a thin trail.
+        struct Flow {float speed,spend,radius,strength;};
+        constexpr std::array<Flow,3> kFlows{{{1.0f,1.0f,1.0f,1.0f},{0.6f,2.5f,1.25f,0.55f},{1.3f,0.8f,0.7f,1.0f}}};
 
         // ---- Shape topology: each triangle's neighbour across each edge ----
         // Vertices are welded by bind position (UV seams split them), so a
@@ -123,16 +132,18 @@ namespace scissors::body_runs {
             // on it (surface_paint::hairTrail), the head in world space and the
             // skin's outward normal there.
             bool onHead{};surface_paint::HairTrail hairOpen{};P world{},outward{};
+            Flow flow{kFlows[0]};   // by its shape's surface class
         };
         std::array<Run,kMaxRuns> runs{};
         std::uint64_t started{},refused{},walked{},crossings{};
+        std::array<std::uint64_t,kFlows.size()> startedOn{};   // runs started, by surface class
         std::array<std::uint64_t,static_cast<std::size_t>(End::Count)> ended{};
         double slowestMs{};
         std::uint64_t lastReport{};
 
         float fraction(const Run& r){return r.full>0.0f?std::clamp(r.volume/r.full,0.0f,1.0f):0.0f;}
-        float radiusOf(const Run& r){return kRadiusThin+(kRadiusFull-kRadiusThin)*fraction(r);}
-        float strengthOf(const Run& r){return kStrengthThin+(kStrengthFull-kStrengthThin)*fraction(r);}
+        float radiusOf(const Run& r){return (kRadiusThin+(kRadiusFull-kRadiusThin)*fraction(r))*r.flow.radius;}
+        float strengthOf(const Run& r){return (kStrengthThin+(kStrengthFull-kStrengthThin)*fraction(r))*r.flow.strength;}
         RE::Actor* actorOf(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
@@ -204,8 +215,8 @@ namespace scissors::body_runs {
                 }
                 if(remaining<0.0f) {
                     // This frame's distance, from the slope where the run is now.
-                    remaining=kSpeed*dt*std::pow(std::max(0.0f,1.0f-r.age/r.life),kAgeExponent)*(slope<kSlowSlope?slope/kSlowSlope:1.0f);
-                    remaining=std::min(remaining,r.volume);
+                    remaining=kSpeed*r.flow.speed*dt*std::pow(std::max(0.0f,1.0f-r.age/r.life),kAgeExponent)*(slope<kSlowSlope?slope/kSlowSlope:1.0f);
+                    remaining=std::min(remaining,r.volume/r.flow.spend);
                 }
                 if(remaining<=0.0f)return End::Count;
                 downhill=mul(downhill,1.0f/slope);
@@ -225,7 +236,7 @@ namespace scissors::body_runs {
                 }
                 if(exit<0) {
                     r.weights=add(r.weights,mul(delta,remaining));
-                    r.volume-=remaining;
+                    r.volume-=remaining*r.flow.spend;
                     return End::Count;
                 }
                 // The course leaves at once through the edge it came in by: the skin
@@ -235,7 +246,7 @@ namespace scissors::body_runs {
                 component(r.weights,exit)=0.0f;
                 const float sum=r.weights.x+r.weights.y+r.weights.z;
                 if(sum>1e-6f)r.weights=mul(r.weights,1.0f/sum);
-                remaining-=toEdge;r.volume-=toEdge;
+                remaining-=toEdge;r.volume-=toEdge*r.flow.spend;
                 if(crossing==kMaxCrossings)return End::Count;
                 const std::int32_t next=topology.neighbour[r.triangle*3+exit];
                 if(next<0)return End::Edge;
@@ -264,8 +275,9 @@ namespace scissors::body_runs {
             if(!started&&!walked)return;
             std::string ends;
             for(std::size_t i=0;i<ended.size();++i)if(ended[i])ends+=fmt::format(" {}={}",kEndNames[i],ended[i]);
-            spdlog::info("BODY_RUNS started={} refused={} runFrames={} crossings={} slowestMs={:.3f} ended:{}",started,refused,walked,crossings,slowestMs,ends);
-            started=refused=walked=crossings=0;ended.fill(0);slowestMs=0.0;
+            spdlog::info("BODY_RUNS started={} (skin={} cloth={} hard={}) refused={} runFrames={} crossings={} slowestMs={:.3f} ended:{}",
+                started,startedOn[0],startedOn[1],startedOn[2],refused,walked,crossings,slowestMs,ends);
+            started=refused=walked=crossings=0;startedOn.fill(0);ended.fill(0);slowestMs=0.0;
         }
     }
 
@@ -289,6 +301,8 @@ namespace scissors::body_runs {
             const float spread=static_cast<float>(seed%1000u)/999.0f;
             r.life=kLifeMin+(kLifeMax-kLifeMin)*spread;r.seed=static_cast<float>(seed%6283u)/1000.0f;
             r.head=r.openStart=nearest->bind;
+            const auto surface=static_cast<std::size_t>(surface_paint::surfaceOf(actor,nearest->shape));
+            r.flow=kFlows[surface];++startedOn[surface];
             r.open=surface_paint::mark(actor,nearest->shape,r.head,r.head,radiusOf(r),strengthOf(r));
             r.onHead=decals::faceGenShape(nearest->shape);r.world=point;
             if(r.onHead) {

@@ -4,7 +4,10 @@
 #include "Decals.h"
 #include "WorldPaint.h"
 #include "HookSites.h"
+#include "PhysicalMeleePolicy.h"
 #include <RE/Bethesda/Actor.h>
+#include <RE/Bethesda/TESBoundObjects.h>
+#include <RE/Bethesda/TESObjectREFRs.h>
 #include <RE/Bethesda/BGSTextureSet.h>
 #include <RE/Bethesda/TESDataHandler.h>
 #include <RE/NetImmerse/NiTexture.h>
@@ -164,7 +167,9 @@ Out main(In v) {
         // own), and loses that as it clots and crusts (kBloodAgeing, compiled
         // in ahead of this), its colour going from bright red through a deep
         // clot red to a crust, dark where it was thick and rusty where thin.
-        // count.x marks, count.y holes; clock.x: now, in seconds. Each
+        // count.x marks, count.y holes, count.z flags (bit 0 flesh loaded,
+        // bit 1 linearise it, bits 2-3 the shape's SurfaceClass), count.w a
+        // strand's alpha threshold; clock.x: now, in seconds. Each
         // mark three rows of t5: (start, radius), (end, strength), (made,
         // kind); each hole four rows of t6: (centre, radius across), (axis
         // into the body, depth), (across, radius to the side), (made, ragged,
@@ -248,55 +253,89 @@ float droplet(float3 p, float size, float largest, float density, float footprin
 float speckleAt(float3 p, float density, float footprint) {
     return max(droplet(p, 0.35, 0.09, density * 0.8, footprint), droplet(p, 1.3, 0.28, density * 0.25, footprint));
 }
+// The shape's surface class (count.z bits 2-3, surface_paint::SurfaceClass):
+// 0 skin, 1 absorbent (cloth), 2 hard (armour plates). It shapes blood
+// marks (kind 0) only; bruises and speckles differ by gloss alone.
+// Skin is the reference and its every constant is the one it always had.
+// Absorbent: the blood wicks along the weave. A mark's radius grows with its
+// age from kWickStart to kWickMax times its own, fast at first and ever
+// slower (as the square root of time, capillary spreading), stopping at
+// kWickSeconds, a pure function of age; its edge is soft (kEdge) and torn by
+// a second, finer noise stretched across bind Z (kWeave), the one extra
+// noise. Hard: no patch, only a splash of what landed: kHardShare of the
+// radius, never less than kHardSplash nor more than the radius itself, a
+// sharp edge and a calmer rim. buildGrid files each mark with this reach.
+static const float kWickStart = 1.15, kWickMax = 1.8, kWickSeconds = 30.0;
+static const float kHardShare = 0.35, kHardSplash = 0.6;
+static const float kEdge[3] = { 3.0, 1.5, 8.0 };
+static const float kRimShare[3] = { 1.0, 1.0, 0.4 };
+static const float3 kWeave = float3(2.6, 2.6, 1.1);
+static const float kWeaveRim = 0.4;
+// A hard surface's film is thin: it dries sooner and cracks from a thinner
+// crust. Cloth drinks the blood: it never cracks or flakes.
+static const float kThickShare[3] = { 1.0, 1.0, 0.75 };
+static const float2 kCrackThick[3] = { float2(0.4, 0.9), float2(0.4, 0.9), float2(0.25, 0.7) };
+// Cloth keeps a faint sheen only while the blood is very fresh.
+static const float kClothSheenSeconds = 8.0;
+uint surfaceClass() { return (count.z >> 2) & 3u; }
 // The marks covering a point: blood cover, its freshest blood (life: a
 // mark's cover times 1 - stage / 2, kept at its largest, so new blood over
 // old shows new) and its thickest (thick), then the stage those give with
 // a thick crust's flaking and mottle; and the strongest bruise with its age.
+// sheen: the cover of blood still under kClothSheenSeconds old (cloth's gloss).
 // footprint: the pixel's size in bind space. A mark's thickness is its
 // strength, thinning over the outer half of its radius (a soak's edge, a
 // run's faint end), wider than its cover's edge, so a soak dries from its
 // rim; a speckle's droplets are thin.
 static const float kSpeckleThickness = 0.1;
-struct Marks { float cover, life, thick, stage, flake, mottle, bruise, bruiseAge; };
+struct Marks { float cover, life, thick, stage, flake, mottle, bruise, bruiseAge, sheen; };
 Marks marksAt(float3 p, uint cell, float footprint) {
     Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
-    float rim = (noise(p * 0.7) - 0.5) * 0.6;
+    uint surface = surfaceClass();
+    float rim = (noise(p * 0.7) - 0.5) * 0.6 * kRimShare[surface];
+    [branch] if (surface == 1u) rim += (noise(p * kWeave + 5.3) - 0.5) * kWeaveRim;
     for (uint m = 0; m < listed; ++m) {
         uint n = gridList[first + m];
         float4 head = markRows[n * 3], tail = markRows[n * 3 + 1], made = markRows[n * 3 + 2];
         float3 a = head.xyz, ab = tail.xyz - a;
         float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
-        float d = distance(p, a + ab * t) / head.w;
+        float reach = distance(p, a + ab * t);
+        float d = reach / head.w;
+        float age = clock.x - made.x;
         if (made.y > 1.5) {
             // A speckle: blood like any mark, but in droplets that thin to none at its radius.
             if (d >= 1.0) continue;
             float c = speckleAt(p, tail.w * (1.0 - d) * (1.0 - d), footprint);
             if (c <= 0.0) continue;
             k.cover = max(k.cover, c);
-            k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(clock.x - made.x, kSpeckleThickness)));
+            k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(age, kSpeckleThickness)));
             k.thick = max(k.thick, min(c, kSpeckleThickness));
+            k.sheen = max(k.sheen, c * (1.0 - saturate(age / kClothSheenSeconds)));
             continue;
         }
         if (made.y > 0.5) {
             // A bruise: soft and mottled, it spreads and deepens over two minutes.
-            float age = clock.x - made.x;
             float grow = 0.35 + 0.65 * saturate(age / 120.0);
             float b = tail.w * grow * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4)) * (0.75 + 0.5 * noise(p * 1.3));
             if (b > k.bruise) { k.bruise = b; k.bruiseAge = age; }
             continue;
         }
-        float c = tail.w * saturate((1.0 - d + rim) * 3.0);
+        // Blood: its radius by the surface (above).
+        if (surface == 1u) d = reach / (head.w * (kWickStart + (kWickMax - kWickStart) * sqrt(saturate(age / kWickSeconds))));
+        else if (surface == 2u) d = reach / min(head.w, max(kHardSplash, head.w * kHardShare));
+        float c = tail.w * saturate((1.0 - d + rim) * kEdge[surface]);
         if (c <= 0.0) continue;
-        float thickness = tail.w * saturate((1.0 - d + rim) * 2.0);
+        float thickness = tail.w * saturate((1.0 - d + rim) * 2.0) * kThickShare[surface];
         k.cover = max(k.cover, c);
-        k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(clock.x - made.x, thickness)));
+        k.life = max(k.life, c * (1.0 - 0.5 * bloodStage(age, thickness)));
         k.thick = max(k.thick, thickness);
+        k.sheen = max(k.sheen, c * (1.0 - saturate(age / kClothSheenSeconds)));
     }
     if (k.cover > 0.0) {
         k.stage = 2.0 * (1.0 - saturate(k.life / k.cover));
-        // Cracks only where a thick crust has formed: one noise of the bind position.
-        float crusted = smoothstep(1.0, 2.0, k.stage) * smoothstep(0.4, 0.9, k.thick);
+        // Cracks only where a thick crust has formed, never in cloth: one noise of the bind position.
+        float crusted = surface == 1u ? 0.0 : smoothstep(1.0, 2.0, k.stage) * smoothstep(kCrackThick[surface].x, kCrackThick[surface].y, k.thick);
         [branch] if (crusted > 0.01) {
             float n = noise(p * kCrackScale + 31.7);
             k.flake = crusted * crackOf(n, footprint);
@@ -315,11 +354,28 @@ static const float3 kFreshTint = float3(0.42, 0.05, 0.04);
 static const float3 kClotTint = float3(0.22, 0.022, 0.018);
 static const float3 kCrustThickTint = float3(0.055, 0.024, 0.018);
 static const float3 kCrustThinTint = float3(0.40, 0.15, 0.08);
+// Cloth drinks the blood: fresh, it is already kClothDamp of the way to a
+// clot's dark red, a damp dark patch, and it dries to a stiff dark brown
+// stain at least kClothCrust of the way to a thick crust, wherever it lay.
+static const float kClothDamp = 0.5, kClothCrust = 0.7;
 // The blood's own multiplier at its stage, before its cover weighs it.
 float3 bloodOf(Marks k) {
     BloodAge g = ageOf(k.stage);
-    float3 crust = lerp(kCrustThinTint, kCrustThickTint, smoothstep(0.25, 0.85, k.thick)) * (1.0 + 0.3 * k.mottle);
-    return lerp(lerp(kFreshTint, kClotTint, g.clot), crust, g.crust);
+    bool cloth = surfaceClass() == 1u;
+    float thick = smoothstep(0.25, 0.85, k.thick);
+    float3 fresh = kFreshTint;
+    if (cloth) { thick = max(thick, kClothCrust); fresh = lerp(kFreshTint, kClotTint, kClothDamp); }
+    float3 crust = lerp(kCrustThinTint, kCrustThickTint, thick) * (1.0 + 0.3 * k.mottle);
+    return lerp(lerp(fresh, kClotTint, g.clot), crust, g.crust);
+}
+// The wet look a mark pixel takes, by the surface: skin the blood's own;
+// cloth a faint sheen (kClothSheen) of its very fresh blood only; a hard
+// surface's thin film a little glossier (kHardGloss).
+static const float kClothSheen = 0.35, kHardGloss = 1.15;
+float wetOf(Marks k) {
+    float wet = ageOf(k.stage).wet;
+    uint surface = surfaceClass();
+    return surface == 1u ? kClothSheen * k.sheen * wet : k.cover * wet * (surface == 2u ? kHardGloss : 1.0);
 }
 float3 tintOf(Marks k) {
     return lerp(float3(1.0, 1.0, 1.0), bloodOf(k), saturate(k.cover) * (1.0 - k.flake)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
@@ -394,12 +450,12 @@ Out main(In i) {
     if (sceneBehind(i) > kSceneTolerance) discard;
     Marks k = marksAt(i.bind, cell, footprint);
     if (k.cover <= 0.01 && k.bruise <= 0.01) discard;
-    float wet = k.cover * ageOf(k.stage).wet;
+    float wet = wetOf(k);
     Out o;
     o.albedo = float4(tintOf(k), 1.0);
     // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
     // strength. A broad, strong one (0.55, 0.25) read as a milky white haze.
-    o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
+    o.material = float4(0.0, 0.0, saturate(0.88 * wet), 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
     return o;
 }
@@ -708,6 +764,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
             std::uint64_t version{};   // names this paint's state: a new one on every change
             HairKind hair{};           // hair: painted right after the engine draws it (drawHair)
+            SurfaceClass surface{};    // classOf, when the shape took the slot
         };
         std::uint64_t versionClock{};
         void changed(Painted& p){p.version=++versionClock;}
@@ -760,6 +817,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             char name[48]{};   // trace: the shape's name, copied on the game thread
             // Hair: its kind, its material's texture offset and scale, and strands' alpha test threshold (of 255).
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
+            SurfaceClass surface{};    // the slot's, for the shader (count.z bits 2-3) and the grid's reach
         };
         // Trace (scalp wounds), render thread: each holed slot's draws this
         // report, and why the others were skipped.
@@ -806,6 +864,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // Game thread: marks laid on hair since the last report (soaks through
         // it and over wounds, speckles, run trails), read by the render thread's report.
         std::atomic<std::uint32_t> hairSoaks{},hairSpeckles{},hairTrails{};
+        // Why a painted shape took its surface class (classOf); the report
+        // counts the slots classified since the last one by reason (game
+        // thread writes). Unowned: no worn item holds the shape, or no biped
+        // data: cloth, the default.
+        enum class Classed : std::uint8_t {Skin,NakedSkin,Cloth,Unowned,Power,Plate,Helmet,Count};
+        std::array<std::atomic<std::uint32_t>,static_cast<std::size_t>(Classed::Count)> classed{};
         // The pass's GPU time, world and bodies apart (timestamp queries read
         // back a few frames later without waiting; a slot still in flight is
         // skipped that frame).
@@ -1043,9 +1107,22 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             SavedState(const SavedState&)=delete;SavedState& operator=(const SavedState&)=delete;
         };
 
+        // kPaintCommon's blood reach by surface class: on cloth a mark grows to
+        // kWickMax radii and its rim (both noises, kWeaveRim) carries it 1.5
+        // of those; on a hard surface it splashes kHardShare of its radius,
+        // no less than kHardSplash and no more than the radius, its calmer rim
+        // (0.4 of the skin's) 1.12 of it.
+        constexpr float kWickMax=1.8f,kClothRimReach=1.5f,kHardShare=0.35f,kHardSplash=0.6f,kHardRimReach=1.12f;
+        float bloodReach(SurfaceClass surface,float radius) {
+            switch(surface) {
+            case SurfaceClass::Absorbent:return kClothRimReach*kWickMax*radius;
+            case SurfaceClass::Hard:return kHardRimReach*std::min(radius,std::max(kHardSplash,radius*kHardShare));
+            default:return 1.3f*radius;
+            }
+        }
         // The cell grid of a slot's paint (kPaintCommon), built when its paint
         // changes. A mark reaches 1.3 radii past its capsule (the blood's noisy
-        // rim), a bruise 1.15 (1.12) and a speckle its radius; a hole the
+        // rim; on cloth and hard surfaces bloodReach), a bruise 1.15 (1.12) and a speckle its radius; a hole the
         // sphere round its centre holding the shader's depth test (largest
         // radius + 0.3) and its ragged opening and surround (largest radius *
         // (1 + ragged / 2) + band * kBandReach). Cells
@@ -1053,11 +1130,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // kGridCellMin, and grow until the lists fit kGridEntries.
         struct PaintBox {float lo[3]{},hi[3]{};};
         struct GridScratch {std::vector<PaintBox> boxes;std::vector<std::uint32_t> list;} gridScratch;
-        void buildGrid(const SlotData& paint,Resources::SlotBuffers& slot) {
+        void buildGrid(const SlotData& paint,SurfaceClass surface,Resources::SlotBuffers& slot) {
             auto& boxes=gridScratch.boxes;auto& list=gridScratch.list;
             boxes.clear();list.clear();
             for(const auto& k:paint.marks) {
-                const float r=(k.kind>1.5f?1.0f:k.kind>0.5f?1.15f:1.3f)*k.radius;
+                const float r=k.kind>1.5f?k.radius:k.kind>0.5f?1.15f*k.radius:bloodReach(surface,k.radius);
                 boxes.push_back({{std::min(k.ax,k.bx)-r,std::min(k.ay,k.by)-r,std::min(k.az,k.bz)-r},{std::max(k.ax,k.bx)+r,std::max(k.ay,k.by)+r,std::max(k.az,k.bz)+r}});
             }
             for(const auto& h:paint.holes) {
@@ -1166,12 +1243,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     std::memcpy(h,row,sizeof(row));h+=16;
                 }
                 c->Unmap(slotGpu.holes,0);
-                buildGrid(paint,slotGpu);
+                buildGrid(paint,d.surface,slotGpu);
                 if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return false;
                 slotGpu.version=d.version;
             }
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
-            cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u);cb.count[3]=d.threshold;
+            cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[3]=d.threshold;
+            cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u)|(static_cast<std::uint32_t>(d.surface)<<2);
             cb.clock[0]=now;
             std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return false;
@@ -1350,8 +1428,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             lastReport=now;
             if(!painting&&!unresolved&&!faults)return;
             const double samples=gpuSamples?static_cast<double>(gpuSamples):1.0;
-            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
+            const auto took=[](Classed c){return classed[static_cast<std::size_t>(c)].exchange(0);};
+            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} "
+                "classed: skin={} nakedSkin={} cloth={} unowned={} power={} plate={} helmet={} shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
                 calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,strandsDrawn,hairPassed,hairFaults,hairSoaks.exchange(0),hairSpeckles.exchange(0),hairTrails.exchange(0),
+                took(Classed::Skin),took(Classed::NakedSkin),took(Classed::Cloth),took(Classed::Unowned),took(Classed::Power),took(Classed::Plate),took(Classed::Helmet),
                 shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
@@ -1701,6 +1782,71 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             void* alpha=at<void*>(shape,0x170);
             return alpha?at<std::uint8_t>(alpha,0x2A):0u;
         }
+        // ---- What blood does on a shape (SurfaceClass) ----
+        // The material cannot tell cloth from armour: across the vanilla BGSMs
+        // of outfits, leathers, combat, metal, synth, raider and power armour
+        // (DOCS_STORAGE/SCISSORS/26-11-2026/W5_materials) specular colour,
+        // strength and smoothness are 1 almost everywhere (the real values are
+        // per texel, in the _s map), and environment mapping is on for vault
+        // suits, raider and road leathers as for every plate. The worn item
+        // can: Fallout 4's layering puts armour plates in the [A] torso, arm
+        // and leg slots (41-45, biped entries 11-15) and clothing in the body
+        // slot (33, entry 3) and the under-armour slots; an outfit that takes
+        // [A] slots to block armour (Hancock's, BOD2 0xF808) also takes 33,
+        // while every plate checked (combat, leather, synth torso, BOD2 0x800)
+        // takes its [A] slot alone. Leather armour pieces are plates by that
+        // rule and hard: boiled, lacquered and studded leather sheds blood as
+        // plates do; leather jackets and coats are outfits and absorbent.
+        // Power armour pieces and frames carry ArmorTypePower. Helmets share
+        // their slots with hats, so only the plate families' helmet keywords
+        // (ma_armor_Combat_Helmet, _Metal_, _Synth_) make one hard.
+        // The shape's item is the biped entry whose attached model (partClone)
+        // holds it, the BIPOBJECT owner and clone contract the melee bridge
+        // and corpse equipment read. An item the actor does not carry is his
+        // skin (the race's or his own naked body: a creature, a super mutant),
+        // which bleeds as skin always did.
+        constexpr std::uint32_t kArmorTypePower=0x0004D8A1;
+        constexpr std::array<std::uint32_t,3> kPlateHelmets{0x0019B812,0x002267E2,0x0019D3E7};
+        constexpr std::size_t kBodySlot=3,kPlateFirst=11,kPlateLast=15;
+        SurfaceClass classOf(Classed reason) {
+            switch(reason) {
+            case Classed::Skin:case Classed::NakedSkin:return SurfaceClass::Skin;
+            case Classed::Power:case Classed::Plate:case Classed::Helmet:return SurfaceClass::Hard;
+            default:return SurfaceClass::Absorbent;
+            }
+        }
+        bool carried(RE::Actor& actor,const RE::TESForm* item) {
+            const auto* list=actor.inventoryList;
+            if(!list)return false;
+            for(const auto& entry:list->data)if(entry.object==item)return true;
+            return false;
+        }
+        Classed reasonOf(RE::Actor& actor,RE::NiAVObject* shape) {
+            if(!shape||decals::hair(shape)||decals::bareSkin(shape))return Classed::Skin;
+            const auto biped=actor.GetBiped();
+            if(!biped) {
+                static bool logged=false;
+                if(!logged){logged=true;spdlog::warn("Surface paint: an actor without biped data; his clothing and armour take blood as cloth");}
+                return Classed::Unowned;
+            }
+            const RE::TESObjectARMO* armor=nullptr;
+            for(const auto& part:biped->object)
+                if(part.parent.object&&physical_melee::withinEquipmentTree(shape,part.partClone.get())){armor=part.parent.object->As<RE::TESObjectARMO>();break;}
+            if(!armor)return Classed::Unowned;
+            if(armor->HasKeywordID(kArmorTypePower))return Classed::Power;
+            const auto holds=[&](std::size_t slot){return biped->object[slot].parent.object==armor;};
+            bool plate=false;
+            for(std::size_t slot=kPlateFirst;slot<=kPlateLast;++slot)plate=plate||holds(slot);
+            if(plate&&!holds(kBodySlot))return Classed::Plate;
+            for(const auto keyword:kPlateHelmets)if(armor->HasKeywordID(keyword))return Classed::Helmet;
+            return carried(actor,armor)?Classed::Cloth:Classed::NakedSkin;
+        }
+        // A slot's class, counted for the report.
+        SurfaceClass classOf(RE::Actor& actor,RE::NiAVObject* shape) {
+            const Classed reason=reasonOf(actor,shape);
+            ++classed[static_cast<std::size_t>(reason)];
+            return classOf(reason);
+        }
         Painted* slotFor(RE::Actor& actor,RE::NiAVObject* shape) {
             Painted* slot=nullptr;
             for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
@@ -1712,7 +1858,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 *slot=Painted{};
             }
             if(!slot->shape) {
-                slot->shape.reset(shape);slot->actor=actor.GetFormID();slot->hair=hairKindOf(shape);
+                slot->shape.reset(shape);slot->actor=actor.GetFormID();slot->hair=hairKindOf(shape);slot->surface=classOf(actor,shape);
                 slot->name=shape->name.c_str()?shape->name.c_str():"";slot->triangles=trianglesOf(shape);
                 // The paint this shape had before it left the scene.
                 for(std::size_t i=0;i<archive.size();++i)
@@ -1837,6 +1983,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
 
     Mark mark(RE::Actor& actor,RE::NiAVObject* shape,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
         try{return markOf(actor,shape,from,to,radius,strength,MarkKind::Blood);}catch(...){return {};}
+    }
+
+    SurfaceClass surfaceOf(RE::Actor& actor,RE::NiAVObject* shape) noexcept {
+        try {
+            for(const auto& p:painted)if(p.shape&&p.shape.get()==shape)return p.surface;
+            return classOf(reasonOf(actor,shape));
+        }catch(...){return SurfaceClass::Absorbent;}
     }
 
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept {
@@ -2015,7 +2168,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(hair&&(!hairHooked||!textureTransform(p.shape.get(),uv)))continue;
                 if(hair)next.hair[next.hairCount++]=next.count;
                 auto& d=next.shapes[next.count++];
-                d.hair=p.hair;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
+                d.hair=p.hair;d.surface=p.surface;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
@@ -2063,7 +2216,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
                 if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
                 if(!slot)break;
-                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;slot->hair=hairKindOf(shape);}
+                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;slot->hair=hairKindOf(shape);slot->surface=classOf(*actor,shape);}
                 adopt(*slot,s);
                 done.push_back(i);
             }

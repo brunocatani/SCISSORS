@@ -92,6 +92,23 @@ namespace scissors::surface_paint {
     inline constexpr std::size_t kHairLayers=4;
     using HairTrail=std::array<Mark,kHairLayers>;
     void hairTrail(RE::Actor& actor,HairTrail& open,const RE::NiPoint3& from,const RE::NiPoint3& to,const RE::NiPoint3& outward,float radius,float strength) noexcept;
+    // What blood does on a shape, decided once when the shape takes a paint
+    // slot (and again from the live shape when kept paint goes back on it),
+    // from what the actor wears, never from saved data:
+    // Skin: bare skin (decals::bareSkin), hair, and the actor's own skin
+    //   (a creature's or a super mutant's body: no worn item holds it); a
+    //   tight soak, runs flow freely.
+    // Absorbent: worn clothing and outfits, the default; blood wicks out
+    //   into a wider, darker, matte patch that grows for half a minute, and
+    //   runs soak in short.
+    // Hard: worn armour plates (an item in a [A] torso, arm or leg slot,
+    //   41-45, that does not also take the body slot 33, which full-body
+    //   outfits that block armour take), power armour and its frame
+    //   (ArmorTypePower) and the combat, metal and synth helmets; no patch,
+    //   only a small sharp splash, and runs bead and flow fast and thin.
+    enum class SurfaceClass : std::uint8_t {Skin,Absorbent,Hard};
+    // Game thread: the class of a shape of the actor (its paint slot's, or classified now).
+    SurfaceClass surfaceOf(RE::Actor& actor,RE::NiAVObject* shape) noexcept;
     // Game thread. A stroke's line through the actor's hair before it reaches
     // the skin (or past an exit): on each hair shape it crosses within
     // `length` of start, a matted soak from its first crossing to its last
