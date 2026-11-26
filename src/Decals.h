@@ -88,8 +88,8 @@ namespace scissors::decals {
     // chargen heads as BSSubIndexTriShapes. Two kinds, by the alpha
     // property's flags:
     // - an overlay (hairOverlay: blends, bit 0; the hairlines, alpha 10ED):
-    //   drawn blended over the lit scene, after surface paint has written the
-    //   G-buffer, so it hides the paint on the skin below it;
+    //   blended into the G-buffer's albedo, writing depth, so it hides the
+    //   paint on the skin below it;
     // - strands (hairStrands: tests, bit 9, and does not blend; the hair and
     //   beards themselves, alpha 12EC, threshold 90): drawn alpha tested into
     //   the G-buffer.

@@ -510,24 +510,18 @@ Out main(In i) {
     return o;
 }
 )";
-        // Hair overlays (decals::hairOverlay) are drawn blended over the lit
-        // scene after this pass, so their blood is drawn right after each one
-        // (drawHair): the lit colour is multiplied by the same tint the skin's
-        // albedo takes, which is what lighting does to a tinted albedo, and
-        // by a dark red where a wound opens under the hair. Both are weighted
-        // by the overlay's own coverage, its diffuse alpha (t0 and s0 as its
-        // lighting shader left them), so the skin seen between the strands,
-        // already painted in the G-buffer, is not tinted twice.
-        // A multiply shows nothing on black or dark brown hair, where fresh
-        // blood reads as a wet red sheen: dual-source blending (out = add +
-        // lit x scale, target 0 alone bound) adds kHairWetRed where the
-        // blood is wet, fading through the clot to nothing at the crust, which
-        // stays the multiply's dull dark brown. Nothing bound tells the scene's
-        // light at the overlay, so the added term is not lit: it is kept to a
-        // faint linear red, under a hair's lit colour anywhere but deep
-        // darkness. The hair itself (decals::hairStrands) takes its blood
-        // into its albedo in the G-buffer instead (kStrandShader), lit as the
-        // hair is.
+        // Hair overlays (decals::hairOverlay) are blended into the G-buffer's
+        // albedo during the G-buffer pass, writing depth, so they hide the
+        // scalp's paint below them; their blood is drawn right after each one
+        // (drawHair): the albedo is multiplied by the same tint the skin's
+        // takes, and by a dark red where a wound opens under the hair, both
+        // weighted by the overlay's own coverage, its diffuse alpha (t0 and s0
+        // as its lighting shader left them), so the skin seen between the
+        // strands is not tinted twice. Dual-source blending (out = add +
+        // albedo x scale, target 0 alone bound) also adds kHairWetRed where the
+        // blood is wet, fading through the clot to nothing at the crust; in
+        // the albedo it is a trace. The hair itself (decals::hairStrands) takes
+        // its blood's own albedo, gloss and specular instead (kStrandShader).
         constexpr char kHairShader[]=R"(
 Texture2D hairTexture : register(t0);
 SamplerState hairSampler : register(s0);
@@ -702,7 +696,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
         constexpr float kBandReach=1.5f; // kPaintCommon's: nothing of a surround shows past this many bands
         // Hair is painted at its own draw, by its kind (decals::hairOverlay,
-        // decals::hairStrands): an overlay over the lit scene, strands in the G-buffer.
+        // decals::hairStrands): an overlay into the G-buffer's albedo, strands into its albedo, gloss and specular.
         enum class HairKind : std::uint8_t {None,Overlay,Strands};
         HairKind hairKindOf(const RE::NiAVObject* shape) {
             return decals::hairOverlay(shape)?HairKind::Overlay:decals::hairStrands(shape)?HairKind::Strands:HairKind::None;
@@ -764,7 +758,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
             std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
             char name[48]{};   // trace: the shape's name, copied on the game thread
-            const char* nameText{};   // trace (hair draws): its pooled name string, compared by pointer
             // Hair: its kind, its material's texture offset and scale, and strands' alpha test threshold (of 255).
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
         };
@@ -1272,30 +1265,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(flesh.usable)spdlog::info("Surface paint: wound cavities use the game's flesh textures ({})",meatSrgb?"sRGB":"linearised");
             else spdlog::warn("Surface paint: the flesh textures' views did not check out; cavities keep flat colours");
         }
-        // ---- Trace (hair draws never matched): temporary ----
-        // Render side: pass draws per site (all, and while hair waits), the
-        // thread they run on, what their geometry matched, and why drawHair
-        // refused. Game side (publish): the hair slots and why some were left out.
-        struct HairTrace {
-            std::array<std::atomic<std::uint64_t>,7> site{},siteWaiting{};
-            std::array<std::atomic<std::uint64_t>,4> recordSite{},recordSiteOther{};std::atomic<std::uint64_t> groups{},groupsOther{},recordUnmapped{},recordNoGroup{},recordOutside{};
-            std::atomic<std::uint64_t> overlayDepthWrite{},overlayNoDepthWrite{},strandDepthWrite{},strandNoDepthWrite{};
-            std::atomic<std::uint64_t> otherThread{},pointerMatch{},pointerMatchOther{},nameMatch{},nameMatchOther{},hairNamed{},nameFaults{},waitingFrames{};
-            std::atomic<std::uint32_t> otherThreadId{};
-            std::atomic<std::uint64_t> notReady{},strandNoDepth{},strandNotGbuffer{},overlayGbuffer{},overlayNoTarget{},overlaySize{},noCamera{},bindFailed{};
-            std::atomic<std::uint32_t> slots{},noIndex{},notHooked{},noTransform{},publishedHair{};
-        } hairTrace;
-        // One-off samples, three per kind: P pointer match, N name match only,
-        // H a hair-named geometry not published, T a match on another thread.
-        struct HairSample {std::atomic<bool> ready{};bool printed{};char kind{};std::uint32_t site{},thread{};std::uintptr_t geometry{},vtable{},published{};char name[40]{};};
-        std::array<HairSample,12> hairSamples{};
-        std::array<std::atomic<std::uint32_t>,4> hairSampleTaken{};
-        // The thread that runs the paint pass, the one D3D11 context's thread.
-        std::atomic<std::uint32_t> paintThread{};
         void paint() {
             ++calls;
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
-            if(frame.hairCount)hairTrace.waitingFrames.fetch_add(1,std::memory_order_relaxed);
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             const bool stereoView=stereo();
             ID3D11RenderTargetView* targets[3]{};
@@ -1382,30 +1354,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,strandsDrawn,hairPassed,hairFaults,hairSoaks.exchange(0),hairSpeckles.exchange(0),hairTrails.exchange(0),
                 shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
-            {
-                auto& t=hairTrace;
-                const auto take=[](std::atomic<std::uint64_t>& v){return v.exchange(0,std::memory_order_relaxed);};
-                std::array<std::uint64_t,7> s{},w{};
-                for(std::size_t i=0;i<s.size();++i){s[i]=take(t.site[i]);w[i]=take(t.siteWaiting[i]);}
-                std::array<std::uint64_t,4> r{},o{};
-                for(std::size_t i=0;i<r.size();++i){r[i]=take(t.recordSite[i]);o[i]=take(t.recordSiteOther[i]);}
-                spdlog::info("HAIR_TRACE records={}/{}/{}/{} recordsOther={}/{}/{}/{} groups={} groupsOther={} recordUnmapped={} recordNoGroup={} recordOutside={} overlayDepthWrite={} overlayNoDepthWrite={} strandDepthWrite={} strandNoDepthWrite={}",
-                    r[0],r[1],r[2],r[3],o[0],o[1],o[2],o[3],take(t.groups),take(t.groupsOther),take(t.recordUnmapped),take(t.recordNoGroup),take(t.recordOutside),
-                    take(t.overlayDepthWrite),take(t.overlayNoDepthWrite),take(t.strandDepthWrite),take(t.strandNoDepthWrite));
-                spdlog::info("HAIR_TRACE sites={}/{}/{}/{}/{}/{}/{} waiting={}/{}/{}/{}/{}/{}/{} waitingFrames={} paintThread={} otherThread={}(tid {}) pointerMatch={} pointerMatchOther={} nameMatch={} nameMatchOther={} hairNamed={} nameFaults={}"
-                    " | refused notReady={} strandNoDepth={} strandNotGbuffer={} overlayGbuffer={} overlayNoTarget={} overlaySize={} noCamera={} bindFailed={}"
-                    " | publish slots={} noIndex={} notHooked={} noTransform={} published={}",
-                    s[0],s[1],s[2],s[3],s[4],s[5],s[6],w[0],w[1],w[2],w[3],w[4],w[5],w[6],take(t.waitingFrames),paintThread.load(std::memory_order_relaxed),
-                    take(t.otherThread),t.otherThreadId.load(std::memory_order_relaxed),take(t.pointerMatch),take(t.pointerMatchOther),take(t.nameMatch),take(t.nameMatchOther),
-                    take(t.hairNamed),take(t.nameFaults),take(t.notReady),take(t.strandNoDepth),take(t.strandNotGbuffer),take(t.overlayGbuffer),take(t.overlayNoTarget),
-                    take(t.overlaySize),take(t.noCamera),take(t.bindFailed),t.slots.load(std::memory_order_relaxed),t.noIndex.load(std::memory_order_relaxed),
-                    t.notHooked.load(std::memory_order_relaxed),t.noTransform.load(std::memory_order_relaxed),t.publishedHair.load(std::memory_order_relaxed));
-                for(auto& h:hairSamples) {
-                    if(h.printed||!h.ready.load(std::memory_order_acquire))continue;
-                    h.printed=true;
-                    spdlog::info("HAIR_TRACE sample kind={} site={} thread={} geometry={:X} vtable={:X} name='{}' publishedShape={:X}",h.kind,h.site,h.thread,h.geometry,h.vtable,h.name,h.published);
-                }
-            }
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
             // dynamicStamp = a FaceGen shape's positions not refreshed this frame.
             for(auto& t:slotTraces) {
@@ -1419,6 +1367,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             __try {paint();return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
         }
+        // The thread that runs the paint pass, the one D3D11 context's thread.
+        std::atomic<std::uint32_t> paintThread{};
         void gbufferEndHook(void* job) {
             paintThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
             gbufferEnd(job);
@@ -1426,11 +1376,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             report();
         }
 
-        // ---- Hair overlays ----
+        // ---- Hair ----
         // A pass's geometry is drawn one of two ways: immediately, by
-        // 1428909C0(pass, argument) (below), or, far more often, from its
-        // cached command record (the record replay further down). Hair is
-        // painted right after either draw.
+        // 1428909C0(pass, argument), or, for nearly every pass and every hair
+        // shape seen, from its cached command record (the record replay
+        // further down). Hair is painted right after either draw.
         // 1428909C0 draws the geometry at pass +0x18. Its seven sites, each reached through
         // what was there. The three in 142891AF0, 142891BB0 and 142891C20 call
         // it between the pass shader's SetupGeometry (+0x48) and
@@ -1473,14 +1423,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // which reaches 1428909C0); any other is replayed by 141D97AA0, which
         // binds each record's states, constant buffers and shader views and
         // draws it through one of four calls (141DA51E0 twice, 141DA4C40,
-        // 141DA4FA0; DrawIndexed or DrawIndexedInstanced), leaving that state
+        // 141DA4FA0: DrawIndexed or DrawIndexedInstanced), leaving that state
         // bound. records[i] was built from passes[i] (both paths index the two
         // arrays alike), so a replayed record's geometry is passes[i] +0x18.
         // The group is taken at 1428AA8D0's three calls (in 1428AAB20,
-        // 1428AABA0, 1428AABE0), the record at the four draws; records draw in
-        // array order, so the lookup only moves forward. 141D97AA0's other
-        // caller (1428AAF00, reached only through a pointer) replays records
-        // with no group and paints nothing.
+        // 1428AABA0, 1428AABE0) and its arrays read at each of the four
+        // draws, never as the replay starts: the replay first has its pass
+        // list rebuild its cache when it changed (1428AAD50 on [group],
+        // 1428B0C40), which can replace the records and batches. Records draw
+        // in array order, so the lookup only moves forward. 141D97AA0's other
+        // caller, 1428AAF00, has no reference in the image.
         constexpr std::uintptr_t kReplayGroup=0x28AA8D0;
         constexpr std::array<std::uintptr_t,3> kReplayGroupSites{0x28AAB61,0x28AABC7,0x28AAC0C};
         struct RecordDrawSite {std::uintptr_t rva,native;};
@@ -1490,65 +1442,48 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         using RecordDraw=void(*)(void*,void*,void*);
         std::array<ReplayGroup,kReplayGroupSites.size()> replayGroups{};
         std::array<RecordDraw,kRecordDrawSites.size()> recordDraws{};
-        // The group this thread is replaying, for the length of its replay
-        // call, and how far its records have been drawn. Its arrays are read
-        // at each record draw, never as the replay starts: the replay first
-        // has the pass list rebuild its cache when it changed (1428AAD50 on
-        // [group], 1428B0C40), which can replace the records and batches.
-        struct Arrays {void* const* passes{};void* const* records{};std::uint32_t count{};};
+        // The group being replayed on the paint thread (written and read only
+        // there, for the length of its replay call), the records array its
+        // lookup last saw and how far its records have been drawn.
         struct Replay {void* group{};void* const* records{};std::uint32_t cursor{};};
-        thread_local Replay replay{};
-        Arrays arraysOf(void* group) {
-            __try {
-                const auto* g=static_cast<const std::byte*>(group);
-                const void* owner=*reinterpret_cast<void* const*>(g);
-                const auto* ends=*reinterpret_cast<const std::int32_t* const*>(g+kGroupBatchEnds);
-                const auto batches=*reinterpret_cast<const std::uint32_t*>(g+kGroupBatches);
-                auto* const* records=*reinterpret_cast<void* const* const*>(g+kGroupRecords);
-                if(!owner||!ends||!batches||!records)return {};
-                auto* const* passes=*reinterpret_cast<void* const* const*>(static_cast<const std::byte*>(owner)+kGroupPasses);
-                const std::int32_t count=ends[batches-1];
-                if(!passes||count<=0)return {};
-                return {passes,records,static_cast<std::uint32_t>(count)};
-            }__except(EXCEPTION_EXECUTE_HANDLER) {return {};}
+        Replay replay{};
+        struct GroupArrays {void* const* passes{};void* const* records{};std::uint32_t count{};};
+        GroupArrays arraysOf(void* group) {
+            const auto* g=static_cast<const std::byte*>(group);
+            const void* owner=*reinterpret_cast<void* const*>(g);
+            const auto* ends=*reinterpret_cast<const std::int32_t* const*>(g+kGroupBatchEnds);
+            const auto batches=*reinterpret_cast<const std::uint32_t*>(g+kGroupBatches);
+            auto* const* records=*reinterpret_cast<void* const* const*>(g+kGroupRecords);
+            if(!owner||!ends||!batches||!records)return {};
+            auto* const* passes=*reinterpret_cast<void* const* const*>(static_cast<const std::byte*>(owner)+kGroupPasses);
+            const std::int32_t count=ends[batches-1];
+            if(!passes||count<=0)return {};
+            return {passes,records,static_cast<std::uint32_t>(count)};
         }
         // Whether the published frame holds hair, so other draws pass at once.
         std::atomic<bool> hairWaiting{};bool hairHooked{};
-        // One hair shape's blood, right after the engine drew it: an overlay's
-        // into the lit scene, strands' into the G-buffer (albedo at 0,
-        // material at 2, specular at 3, as the paint pass checks). Its other
-        // draws (shadow and depth passes without a colour target, a menu's
-        // targets of another size, the pass its kind is not painted in) are
-        // passed over.
+        // One hair shape's blood, right after the engine drew it into the
+        // G-buffer (albedo at 0, material at 2, specular at 3, as the paint
+        // pass checks): an overlay's into the albedo, strands' into all three.
+        // Its other draws (shadow and depth passes without a colour target)
+        // are passed over.
         void drawHair(const DrawShape& d,const Snapshot& frame) {
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
-            if(!c||!gpu.ready){hairTrace.notReady.fetch_add(1,std::memory_order_relaxed);return;}
+            if(!c||!gpu.ready)return;
             const bool stereoView=stereo();
             ID3D11RenderTargetView* bound[4]{};ID3D11DepthStencilView* depth{};
             c->OMGetRenderTargets(4,bound,&depth);
             auto* albedo=colourView(stereoView?kAlbedoStereo:kAlbedoMono);
             ID3D11RenderTargetView* targets[3]{bound[0]};
-            UINT count=1;bool scene=false;
+            UINT count=1;
+            bool scene=depth&&albedo&&bound[0]==albedo;
             if(d.hair==HairKind::Strands) {
                 targets[1]=colourView(stereoView?kMaterialStereo:kMaterialMono);targets[2]=colourView(stereoView?kSpecularStereo:kSpecularMono);
-                scene=depth&&albedo&&bound[0]==albedo&&targets[1]&&bound[2]==targets[1]&&targets[2]&&bound[3]==targets[2];
-                if(!depth)hairTrace.strandNoDepth.fetch_add(1,std::memory_order_relaxed);
-                else if(!scene)hairTrace.strandNotGbuffer.fetch_add(1,std::memory_order_relaxed);
+                scene=scene&&targets[1]&&bound[2]==targets[1]&&targets[2]&&bound[3]==targets[2];
                 count=3;
-            }else {
-                scene=depth&&albedo&&bound[0]==albedo;
-                if(scene)hairTrace.overlayGbuffer.fetch_add(1,std::memory_order_relaxed);
-                else hairTrace.overlayNoTarget.fetch_add(1,std::memory_order_relaxed);
-            }
-            {
-                ID3D11DepthStencilState* state{};UINT ref{};c->OMGetDepthStencilState(&state,&ref);
-                D3D11_DEPTH_STENCIL_DESC desc{};if(state)state->GetDesc(&desc);
-                const bool writes=state&&desc.DepthEnable&&desc.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ALL;
-                if(scene)(d.hair==HairKind::Strands?(writes?hairTrace.strandDepthWrite:hairTrace.strandNoDepthWrite):(writes?hairTrace.overlayDepthWrite:hairTrace.overlayNoDepthWrite)).fetch_add(1,std::memory_order_relaxed);
-                release(state);
             }
             ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
-            if(scene){c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);scene=camera[0]&&stereoFlag[0];if(!scene)hairTrace.noCamera.fetch_add(1,std::memory_order_relaxed);}
+            if(scene){c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);scene=camera[0]&&stereoFlag[0];}
             release(camera[0]);release(stereoFlag[0]);
             ID3D11Device* device{};
             if(scene)c->GetDevice(&device);
@@ -1568,112 +1503,70 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
                     c->DrawIndexedInstanced(d.indexCount,renderer[1]&&renderer[2]?2u:1u,0,0,0);
                     ++(d.hair==HairKind::Strands?strandsDrawn:hairDrawn);
-                }else hairTrace.bindFailed.fetch_add(1,std::memory_order_relaxed);
+                }
             }else ++hairPassed;
             for(auto*& view:bound)release(view);
             release(depth);
             if(device)device->Release();
         }
-        // Trace (hair draws): a geometry's pooled name, or null when unreadable.
-        const char* traceName(void* geometry) {
-            __try {return geometry?static_cast<RE::NiAVObject*>(geometry)->name.c_str():nullptr;}
-            __except(EXCEPTION_EXECUTE_HANDLER) {hairTrace.nameFaults.fetch_add(1,std::memory_order_relaxed);return nullptr;}
-        }
-        bool traceHairNamed(const char* text) {
-            __try {return text&&(std::strstr(text,"Hair")||std::strstr(text,"Beard"));}
-            __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
-        }
-        void traceSample(char kind,std::uint32_t site,void* geometry,const char* text,const void* publishedShape) {
-            const std::size_t k=kind=='P'?0:kind=='N'?1:kind=='H'?2:3;
-            const auto index=hairSampleTaken[k].fetch_add(1,std::memory_order_relaxed);
-            if(index>=3)return;
-            auto& s=hairSamples[k*3+index];
-            s.kind=kind;s.site=site;s.thread=GetCurrentThreadId();s.geometry=reinterpret_cast<std::uintptr_t>(geometry);
-            s.published=reinterpret_cast<std::uintptr_t>(publishedShape);
-            __try {
-                s.vtable=geometry?*reinterpret_cast<const std::uintptr_t*>(geometry)-base:0;
-                std::size_t i=0;
-                if(text)for(;i<sizeof(s.name)-1&&text[i];++i)s.name[i]=text[i];
-                s.name[i]=0;
-            }__except(EXCEPTION_EXECUTE_HANDLER) {s.name[0]=0;}
-            s.ready.store(true,std::memory_order_release);
-        }
-        // The geometry the engine has just drawn: a published hair shape's blood is drawn after it (paint thread only).
-        void afterGeometryDraw(void* geometry,std::uint32_t site,bool onPaintThread) {
+        // The geometry the engine has just drawn: a published hair shape's blood goes over it.
+        void afterGeometryDraw(const void* geometry) {
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
-            const char* text=traceName(geometry);
             for(std::uint32_t i=0;i<frame.hairCount;++i) {
                 const auto& d=frame.shapes[frame.hair[i]];
-                if(d.shape==geometry) {
-                    if(!onPaintThread){hairTrace.pointerMatchOther.fetch_add(1,std::memory_order_relaxed);traceSample('T',site,geometry,text,d.shape);return;}
-                    hairTrace.pointerMatch.fetch_add(1,std::memory_order_relaxed);traceSample('P',site,geometry,text,d.shape);
-                    drawHair(d,frame);return;
-                }
-                if(text&&text==d.nameText) {
-                    (onPaintThread?hairTrace.nameMatch:hairTrace.nameMatchOther).fetch_add(1,std::memory_order_relaxed);
-                    traceSample('N',site,geometry,text,d.shape);return;
-                }
+                if(d.shape==geometry){drawHair(d,frame);return;}
             }
-            if(traceHairNamed(text)){hairTrace.hairNamed.fetch_add(1,std::memory_order_relaxed);traceSample('H',site,geometry,text,nullptr);}
         }
-        void afterPassDraw(void* renderPass,std::uint32_t site) {
-            const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
-            if(!onPaintThread){hairTrace.otherThread.fetch_add(1,std::memory_order_relaxed);hairTrace.otherThreadId.store(GetCurrentThreadId(),std::memory_order_relaxed);}
-            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<std::byte*>(renderPass)+kPassGeometry),site,onPaintThread);
+        void afterPassDraw(void* renderPass) {
+            if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed))return;
+            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<std::byte*>(renderPass)+kPassGeometry));
         }
-        bool guardedAfterPassDraw(void* renderPass,std::uint32_t site) {
-            __try {afterPassDraw(renderPass,site);return true;}
+        bool guardedAfterPassDraw(void* renderPass) {
+            __try {afterPassDraw(renderPass);return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
         }
         // A replayed record's pass, found from where the last one was.
-        void afterRecordDraw(void* record,std::uint32_t site,bool onPaintThread) {
-            const Arrays now=arraysOf(replay.group);
-            if(!now.records){hairTrace.recordNoGroup.fetch_add(1,std::memory_order_relaxed);return;}
+        void afterRecordDraw(const void* record) {
+            const GroupArrays now=arraysOf(replay.group);
+            if(!now.records)return;
             if(now.records!=replay.records){replay.records=now.records;replay.cursor=0;}
             std::uint32_t i=replay.cursor;
             while(i<now.count&&now.records[i]!=record)++i;
-            if(i>=now.count){hairTrace.recordUnmapped.fetch_add(1,std::memory_order_relaxed);return;}
+            if(i>=now.count)return;
             replay.cursor=i+1;
-            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<const std::byte*>(now.passes[i])+kPassGeometry),site,onPaintThread);
+            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<const std::byte*>(now.passes[i])+kPassGeometry));
         }
-        bool guardedAfterRecordDraw(void* record,std::uint32_t site,bool onPaintThread) {
-            __try {afterRecordDraw(record,site,onPaintThread);return true;}
+        bool guardedAfterRecordDraw(const void* record) {
+            __try {afterRecordDraw(record);return true;}
             __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
         }
-        // At 1428AA8D0's calls: the group's arrays for its record draws.
+        // Entered by a site's call or tail jump alike: it draws, then returns
+        // where the draw itself would have.
+        template<std::size_t N> void passDraw(void* renderPass,void* argument) {
+            passDraws[N](renderPass,argument);
+            if(hairWaiting.load(std::memory_order_relaxed)&&renderPass&&!guardedAfterPassDraw(renderPass))++hairFaults;
+        }
+        // At 1428AA8D0's calls: the group its record draws come from.
         template<std::size_t N> void replayGroup(void* group,std::uintptr_t flag,void* context) {
+            if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed)){replayGroups[N](group,flag,context);return;}
             const Replay outer=replay;
             replay=Replay{group};
-            const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
-            (onPaintThread?hairTrace.groups:hairTrace.groupsOther).fetch_add(1,std::memory_order_relaxed);
             replayGroups[N](group,flag,context);
             replay=outer;
         }
         template<std::size_t N> void recordDraw(void* renderer,void* record,void* state) {
             recordDraws[N](renderer,record,state);
-            const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
-            (onPaintThread?hairTrace.recordSite[N]:hairTrace.recordSiteOther[N]).fetch_add(1,std::memory_order_relaxed);
-            if(!replay.group){if(onPaintThread)hairTrace.recordOutside.fetch_add(1,std::memory_order_relaxed);return;}
-            if(!record||!hairWaiting.load(std::memory_order_relaxed))return;
-            if(!guardedAfterRecordDraw(record,static_cast<std::uint32_t>(7+N),onPaintThread))++hairFaults;
+            if(!hairWaiting.load(std::memory_order_relaxed)||!record||GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed)||!replay.group)return;
+            if(!guardedAfterRecordDraw(record))++hairFaults;
+        }
+        template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> passDrawHooks(std::index_sequence<N...>) {
+            return {reinterpret_cast<std::uintptr_t>(&passDraw<N>)...};
         }
         template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> replayGroupHooks(std::index_sequence<N...>) {
             return {reinterpret_cast<std::uintptr_t>(&replayGroup<N>)...};
         }
         template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> recordDrawHooks(std::index_sequence<N...>) {
             return {reinterpret_cast<std::uintptr_t>(&recordDraw<N>)...};
-        }
-        // Entered by a site's call or tail jump alike: it draws, then returns
-        // where the draw itself would have.
-        template<std::size_t N> void passDraw(void* renderPass,void* argument) {
-            passDraws[N](renderPass,argument);
-            hairTrace.site[N].fetch_add(1,std::memory_order_relaxed);
-            if(!hairWaiting.load(std::memory_order_relaxed))return;
-            hairTrace.siteWaiting[N].fetch_add(1,std::memory_order_relaxed);
-            if(renderPass&&!guardedAfterPassDraw(renderPass,static_cast<std::uint32_t>(N)))++hairFaults;
-        }
-        template<std::size_t... N> std::array<std::uintptr_t,sizeof...(N)> passDrawHooks(std::index_sequence<N...>) {
-            return {reinterpret_cast<std::uintptr_t>(&passDraw<N>)...};
         }
         bool compile(const char* source,std::size_t length,const char* name,const char* target,ID3DBlob*& code) {
             ID3DBlob* errors{};
@@ -2113,28 +2006,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
             next.count=0;next.hairCount=0;next.clock=paintClockNow();
-            // Trace (hair draws): this publish's hair slots, and up to six of them with why each was left out.
-            std::uint32_t traceSlots{},traceNoIndex{},traceNotHooked{},traceNoTransform{};
-            struct TraceSlot {const RE::NiAVObject* shape{};const char* reason{};};
-            std::array<TraceSlot,6> traceList{};std::size_t traceCount{};std::uintptr_t traceKey{};
-            const auto traceNote=[&](const RE::NiAVObject* shape,const char* reason) {
-                traceKey=traceKey*31+reinterpret_cast<std::uintptr_t>(shape)+reinterpret_cast<std::uintptr_t>(reason);
-                if(traceCount<traceList.size())traceList[traceCount++]={shape,reason};
-            };
             for(const auto& p:painted) {
                 if(!p.shape||(!p.count&&!p.holeCount))continue;
-                const bool hair=p.hair!=HairKind::None;
-                if(hair)++traceSlots;
                 const auto source=decals::indexSource(p.shape.get());
-                if(!source.holder||!source.count){if(hair){++traceNoIndex;traceNote(p.shape.get(),"noIndex");}continue;}
+                if(!source.holder||!source.count)continue;
                 float uv[4]{0.0f,0.0f,1.0f,1.0f};
-                if(hair&&!hairHooked){++traceNotHooked;traceNote(p.shape.get(),"notHooked");continue;}
-                if(hair&&!textureTransform(p.shape.get(),uv)){++traceNoTransform;traceNote(p.shape.get(),"noTransform");continue;}
-                if(hair)traceNote(p.shape.get(),"published");
+                const bool hair=p.hair!=HairKind::None;
+                if(hair&&(!hairHooked||!textureTransform(p.shape.get(),uv)))continue;
                 if(hair)next.hair[next.hairCount++]=next.count;
                 auto& d=next.shapes[next.count++];
                 d.hair=p.hair;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
-                d.nameText=p.shape->name.c_str();
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
@@ -2148,20 +2029,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             published.store(writing,std::memory_order_release);
             hairWaiting.store(next.hairCount!=0,std::memory_order_relaxed);
-            hairTrace.slots.store(traceSlots,std::memory_order_relaxed);hairTrace.noIndex.store(traceNoIndex,std::memory_order_relaxed);
-            hairTrace.notHooked.store(traceNotHooked,std::memory_order_relaxed);hairTrace.noTransform.store(traceNoTransform,std::memory_order_relaxed);
-            hairTrace.publishedHair.store(next.hairCount,std::memory_order_relaxed);
-            static std::uintptr_t tracedKey{};static int tracedLogs{};
-            if(traceCount&&traceKey!=tracedKey&&tracedLogs<8) {
-                tracedKey=traceKey;++tracedLogs;
-                for(std::size_t i=0;i<traceCount;++i) {
-                    const auto* s=traceList[i].shape;
-                    const auto kind=hairKindOf(s);
-                    spdlog::info("HAIR_TRACE slot shape={:X} vtable={:X} name='{}' kind={} type={} nameText={:X} {}",reinterpret_cast<std::uintptr_t>(s),
-                        *reinterpret_cast<const std::uintptr_t*>(s)-base,s->name.c_str()?s->name.c_str():"",kind==HairKind::Overlay?"overlay":kind==HairKind::Strands?"strands":"none",
-                        at<std::uint8_t>(s,kShapeType),reinterpret_cast<std::uintptr_t>(s->name.c_str()),traceList[i].reason);
-                }
-            }
         }catch(...){}
     }
 
