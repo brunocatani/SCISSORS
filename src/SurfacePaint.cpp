@@ -1292,6 +1292,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             return true;
         }catch(...){spdlog::error("Surface paint preflight failed; surface paint is off");return false;}
     }
+    bool installed() noexcept {return gbufferEnd!=nullptr;}
 
     void loadFlesh() noexcept {
         try {

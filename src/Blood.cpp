@@ -39,7 +39,8 @@ namespace scissors::blood {
         namespace collision=rock::api::collision;
         using Vec=RE::NiPoint3;
         // The vanilla handler (run first by actor_hits) keeps its own skinned
-        // and spray decals; SCISSORS' wounds and spatter are placed on top of them.
+        // and spray decals; SCISSORS' spatter, and its wound decals where surface
+        // paint gives the wound no shape (paints), are placed on top of them.
         // A strike that opens the skin where it lands (not a blade already inside).
         bool opens(native_melee::Phase phase) {
             return phase==native_melee::Phase::Contact||phase==native_melee::Phase::Entry||phase==native_melee::Phase::Draw;
@@ -210,7 +211,8 @@ namespace scissors::blood {
         }
         std::mutex queueLock;
         std::array<Hit,32> queue{};std::size_t queued{};
-        std::atomic<std::uint64_t> hits{},wounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{},bloodless{};
+        // wounds: every wound laid, as a decal or by surface paint alone (paintedWounds).
+        std::atomic<std::uint64_t> hits{},wounds{},paintedWounds{},refusedWounds{},overflow{},failures{},vanillaTicks{},woundTicks{},bloodless{};
         // Worst single hit in the report window: one slow hit is a hitch the totals hide.
         std::atomic<std::uint64_t> vanillaPeak{},woundPeak{};
         void raise(std::atomic<std::uint64_t>& peak,std::uint64_t value) noexcept {
@@ -505,13 +507,14 @@ namespace scissors::blood {
             return decals::place(p);
         }
         // One line per wound, at most ten a second (hit threads share the window).
-        void logWound(const Hit& hit,const decals::Placement& p,float side,const char* art,bool placed) {
+        // painted: surface paint gives the wound its shape and no decal was placed.
+        void logWound(const Hit& hit,const decals::Placement& p,float side,const char* art,bool placed,bool painted) {
             static std::atomic<std::uint64_t> window{},count{};
             const auto second=GetTickCount64()/1000;
             if(window.exchange(second)!=second)count.store(0);
             if(count.fetch_add(1)>=10)return;
-            spdlog::info("BLOOD wound {} cause={} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
-                art,kCauses[static_cast<std::size_t>(hit.cause)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed);
+            spdlog::info("BLOOD wound {} cause={} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={} painted={}",
+                art,kCauses[static_cast<std::size_t>(hit.cause)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed,painted);
         }
         // Open punctures, so a second stab into the same hole reuses it (a fast
         // thrust strikes on contact and again when driven home, as Blade &
@@ -612,16 +615,21 @@ namespace scissors::blood {
             default:p.along=m.tangent;return;
             }
         }
+        // painted: surface paint gives the wound its shape, so it takes its
+        // lay (a stab's slit is remembered by it) but no decal.
         bool woundAt(RE::NiAVObject* skin,RE::TESObjectCELL* cell,const Hit& hit,const Plan& plan,const Vec& point,const Vec& outward,bool onSkin,
-            const Motion& m,Random& random,decals::Placement& p,float& side) {
+            const Motion& m,Random& random,bool painted,decals::Placement& p,float& side) {
             p=skinPlacement(skin,cell,point,mul(outward,-1.0f),onSkin);
             lay(p,hit,plan,m,random);
+            side=0.0f;
+            if(painted)return false;
             const auto choice=single(plan.family,random);
             side=skinSide(plan.family,choice,plan.t,lengthwise(plan.lay));
             return place(p,choice,side);
         }
         // A blade driven through: its slit on the far side, only where the
-        // blade's line leaves the posed skin within the tip's reach.
+        // blade's line leaves the posed skin within the tip's reach. Paint
+        // opens nothing for a skewer (startSites), so the slit is a decal.
         void skewered(RE::Actor& target,const Hit& hit,RE::NiAVObject* skin,RE::TESObjectCELL* cell,Random& random) {
             Vec axis{};
             if(!unit(mul(hit.outward,-1.0f),axis)||!(hit.depth>0.0f))return;
@@ -633,25 +641,28 @@ namespace scissors::blood {
             exit.plan=stabbed(exit,hit.cause==Cause::Sword||hit.cause==Cause::Shishkebab?Family::NpcStabDouble:Family::NpcStabSingle);
             const auto m=motion(exit);
             decals::Placement p{};float side{};
-            const bool placed=woundAt(skin,cell,exit,exit.plan,exit.point,exit.outward,true,m,random,p,side);
-            logWound(exit,p,side,"exit slit",placed);
+            const bool placed=woundAt(skin,cell,exit,exit.plan,exit.point,exit.outward,true,m,random,false,p,side);
+            logWound(exit,p,side,"exit slit",placed,false);
             if(!placed){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(Spray::Stab)].fetch_add(1,std::memory_order_relaxed);
         }
         // Bullet decal sizes from the round: entries over 0.22-0.50 in, exits up to 5000 ft-lb.
         constexpr float kEntryDecalNarrow=0.22f,kEntryDecalWide=0.5f,kExitDecalEnergy=5000.0f;
         // Places a wound where its hit says: on the hit thread, or on the game
-        // thread for a cut whose swing path never came.
-        void placeNow(RE::Actor& target,const Hit& hit,Random& random) {
+        // thread for a cut whose swing path never came. painted: surface
+        // paint gives the wound, and a bullet's exit, its shape (paints), so
+        // neither takes a decal; both still count as wounds.
+        void placeNow(RE::Actor& target,const Hit& hit,bool painted,Random& random) {
             auto* skin=target.Get3D();auto* cell=target.GetParentCell();
             if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const decals::SkinSession posedOnce; // the wound, its face share and an exit wound cross the same skin
             const auto m=motion(hit);
             decals::Placement p{};float side{};
-            const bool placed=woundAt(skin,cell,hit,hit.plan,hit.point,hit.outward,hit.skin,m,random,p,side);
-            logWound(hit,p,side,name(hit.plan.family),placed);
-            if(hit.plan.lay==Lay::Edge&&placed)remember(hit,p.along);
-            if(hit.exits) {
+            const bool placed=woundAt(skin,cell,hit,hit.plan,hit.point,hit.outward,hit.skin,m,random,painted,p,side);
+            logWound(hit,p,side,name(hit.plan.family),placed,painted);
+            if(hit.plan.lay==Lay::Edge&&(placed||painted))remember(hit,p.along);
+            if(hit.exits&&painted){wounds.fetch_add(1,std::memory_order_relaxed);paintedWounds.fetch_add(1,std::memory_order_relaxed);}
+            else if(hit.exits) {
                 auto exit=skinPlacement(skin,cell,hit.exit,mul(hit.exitOutward,-1.0f),true);
                 upright(exit,random);
                 const auto exitChoice=single(Family::NpcExit,random);
@@ -660,8 +671,9 @@ namespace scissors::blood {
                 if(place(exit,exitChoice,skinSide(Family::NpcExit,exitChoice,exitSize)))wounds.fetch_add(1,std::memory_order_relaxed);
                 else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             }
-            if(placed){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);}
+            if(placed||painted){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(hit.plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         // Cuts and rakes wait for their swing's path (PhysicalMelee) to be laid
         // from where the swing met him to where it left; a later strike in the
@@ -673,15 +685,41 @@ namespace scissors::blood {
         std::array<Waiting,8> waiting{};
         std::array<SwingPath,8> paths{};std::size_t pathCount{};
         constexpr std::uint64_t kSwingWaitMs=2000;
+        // A swing whose cut waits for its path is carved when the path comes.
+        bool carvedLater(const Hit& hit){return hit.swing&&hit.plan.lay==Lay::Motion;}
         // True when the hit's wound waits for its swing (or is a later strike of it).
         bool defer(const Hit& hit) {
-            if(!hit.swing||hit.plan.lay!=Lay::Motion)return false;
+            if(!carvedLater(hit))return false;
             std::scoped_lock lock(swingLock);
             for(const auto& w:waiting)if(w.used&&w.hit.swing==hit.swing)return true;
             for(auto& w:waiting)if(!w.used){w={hit,GetTickCount64()+kSwingWaitMs,true};return true;}
             return false; // all waiting: this one is placed as struck
         }
-        void wound(RE::Actor& target,Hit& hit) {
+        // One owner per wound shape: where surface paint makes the wound's
+        // shape (startSites, game thread), its wound decal would show the same
+        // wound a second time, never lined up with it, so it places none.
+        // Decided here from what the hit thread knows: the hit lies on his
+        // posed skin (paint opens nothing off it), the paint pass is installed
+        // and the hit is in the game thread's queue. Shots open holes and
+        // their exits, stabs and stings slits, cuts, grazes, rakes and claws
+        // grooves, blunt blows and fists bruise (and split). Burns and the
+        // syringe are never queued: their decal is their only mark. A bite's
+        // opening would be a knife's slit (slitOf: no blade bounds), not the
+        // teeth, so bites keep their decal. A cut that waits for its swing
+        // decides when its path comes (placeAlong, placeSwings); one with its
+        // swing set that is placed here found every waiting slot taken and is
+        // never carved, so it keeps its decal.
+        bool paints(const Hit& hit,bool sent) {
+            if(!sent||!hit.skin||!surface_paint::installed())return false;
+            switch(hit.plan.spray) {
+            case Spray::Shot:case Spray::Blunt:case Spray::Punch:return true;
+            case Spray::Cut:return !carvedLater(hit);
+            case Spray::Stab:return hit.cause!=Cause::Bite&&hit.cause!=Cause::SmallBite;
+            default:return false;
+            }
+        }
+        // sent: the hit went into the game thread's queue.
+        void wound(RE::Actor& target,Hit& hit,bool sent) {
             static thread_local Random random{0x2545F491u};
             if(!target.Get3D()||!target.GetParentCell()||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             // A blade already inside opens no new hole: past the deep depth it
@@ -694,7 +732,7 @@ namespace scissors::blood {
             // A bullet's entry art is as wide as its round within the family's range.
             if(hit.plan.spray==Spray::Shot)if(const Bore bore=boreOf(hit);bore.known)
                 hit.plan.t=std::clamp((bore.diameter-kEntryDecalNarrow)/(kEntryDecalWide-kEntryDecalNarrow),0.0f,1.0f);
-            placeNow(target,hit,random);
+            placeNow(target,hit,paints(hit,sent),random);
         }
         // Machines and Gen 1-2 synths have no skin or blood.
         bool bloodlessBody(RE::Actor& target) {
@@ -746,12 +784,16 @@ namespace scissors::blood {
                     hit.prior=priorBlows(hit.target);
                     hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
                 }
-                wound(*target,hit);
+                // Queued before its wound is placed: a hit the game thread never
+                // takes is not painted, so its wound keeps its decal (paints).
+                bool sent=false;
                 if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.plan.spray!=Spray::Burn)) {
-                    if(hit.phase==native_melee::Phase::Skewer)hit.plan.spray=Spray::Stab;
+                    Hit queuedHit=hit;
+                    if(hit.phase==native_melee::Phase::Skewer)queuedHit.plan.spray=Spray::Stab;
                     std::scoped_lock lock(queueLock);
-                    if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
+                    if(queued<queue.size()){queue[queued++]=queuedHit;sent=true;}else overflow.fetch_add(1,std::memory_order_relaxed);
                 }
+                wound(*target,hit,sent);
             }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
             QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);raise(woundPeak,static_cast<std::uint64_t>(end.QuadPart-middle.QuadPart));
         }
@@ -1579,8 +1621,6 @@ namespace scissors::blood {
             }
             ++splitsLaid;
         }
-        // A swing whose cut waits for its path is carved when the path comes.
-        bool carvedLater(const Hit& hit){return hit.swing&&hit.plan.lay==Lay::Motion;}
         // A swing this short on the skin is laid as it struck.
         constexpr float kShortestPath=1.5f;
         Random cutting{0x1B873593u};
@@ -1603,21 +1643,28 @@ namespace scissors::blood {
             }
             const Vec travel=sub(path.end,path.start);
             const float span=length(sub(travel,mul(cut.outward,dot(travel,cut.outward))));
+            // The groove carved below is the cut's shape (paints): with it, no
+            // decal. Every wound laid along a swing is a cut (Lay::Motion).
+            const bool painted=hit.plan.spray==Spray::Cut&&cut.skin&&surface_paint::installed();
             Vec along{};
-            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,cutting);carveAt(target,cut);return;}
+            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,painted,cutting);carveAt(target,cut);return;}
             Plan plan=hit.plan;
             if(std::find(kCutTiers.begin(),kCutTiers.end(),plan.family)!=kCutTiers.end())cutOf(span,plan.family,plan.t);
             else plan.t=std::clamp(sized(plan.family,span),0.0f,1.0f);
             auto p=skinPlacement(skin,cell,cut.point,mul(cut.outward,-1.0f),cut.skin);
             p.along=along;
-            const auto choice=single(plan.family,cutting);
-            const float side=skinSide(plan.family,choice,plan.t,true);
-            const bool laid=place(p,choice,side);
-            spdlog::info("BLOOD swing cut {} cause={} target={:08X} path={:.1f}gu over {} ms ({} contacts) side={:.1f} at=({:.1f},{:.1f},{:.1f}) along=({:.2f},{:.2f},{:.2f}) onSkin={} placed={}",
+            float side{};bool laid{};
+            if(!painted) {
+                const auto choice=single(plan.family,cutting);
+                side=skinSide(plan.family,choice,plan.t,true);
+                laid=place(p,choice,side);
+            }
+            spdlog::info("BLOOD swing cut {} cause={} target={:08X} path={:.1f}gu over {} ms ({} contacts) side={:.1f} at=({:.1f},{:.1f},{:.1f}) along=({:.2f},{:.2f},{:.2f}) onSkin={} placed={} painted={}",
                 name(plan.family),kCauses[static_cast<std::size_t>(hit.cause)],hit.target,span,path.milliseconds,path.contacts,side,
-                cut.point.x,cut.point.y,cut.point.z,along.x,along.y,along.z,cut.skin,laid);
-            if(laid){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
+                cut.point.x,cut.point.y,cut.point.z,along.x,along.y,along.z,cut.skin,laid,painted);
+            if(laid||painted){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
+            if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
             // The groove follows the swing itself, start to end, read onto the skin.
             if(plan.spray==Spray::Cut&&cut.skin)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward);
         }
@@ -1732,6 +1779,11 @@ namespace scissors::blood {
             auto* actor=woundable(hit.target);
             Vec normal{};
             if(!actor||!unit(outward,normal))return;
+            const float size=std::clamp(hit.damage/25.0f,0.6f,2.0f);
+            // The opening is the wound's shape, which took no decal for it
+            // (paints), so it opens whether or not a bleeding site can start:
+            // a body without wound bones or with every site taken still has it.
+            openHole(*actor,hit,opening,point,normal,size);
             wound_bones::Bones bones{};
             if(!wound_bones::of(*actor,bones))return;
             if(siteCount==sites.size()){++sitesLost;return;}
@@ -1741,13 +1793,11 @@ namespace scissors::blood {
             for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
             const bool beating=!actor->IsDead(false)||death_voices::verdict(hit.target)!=death_voices::Voice::Undecided;
             const bool jet=beating&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
-            const float size=std::clamp(hit.damage/25.0f,0.6f,2.0f);
             sites[siteCount++]={.victim=hit.target,.bone=bone,.local=wound_bones::toLocal(frame,point),.normal=wound_bones::directionToLocal(frame,normal),
                 .start=now,.size=size,.phase=spatter.next(),.jet=jet,.stream=nextStream++};
             ++sitesStarted;if(jet)++jetsStarted;
             // The skin around an open wound soaks with its blood, and blood runs down from it.
             surface_paint::soak(*actor,point,kSoakRadius+kSoakPerSize*size,jet?1.0f:0.8f);
-            openHole(*actor,hit,opening,point,normal,size);
             for(int run=0;run<(jet?2:1);++run)
                 body_runs::start(*actor,point,kRunVolume+kRunVolumePerSize*size,static_cast<std::uint32_t>(spatter.next()*1e6f));
         }
@@ -2015,7 +2065,12 @@ namespace scissors::blood {
             }
             if(!on||!artBound.load(std::memory_order_acquire))return;
             for(std::size_t i=0;i<laidCount;++i)if(auto* actor=woundable(laid[i].first.target))placeAlong(*actor,laid[i].first,laid[i].second);
-            for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)){placeNow(*actor,due[i],cutting);if(due[i].plan.spray==Spray::Cut)carveAt(*actor,due[i]);}
+            // A swing whose path never came is carved where it struck (carveAt, on the skin only).
+            for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)) {
+                const bool carved=due[i].plan.spray==Spray::Cut&&due[i].skin&&surface_paint::installed();
+                placeNow(*actor,due[i],carved,cutting);
+                if(due[i].plan.spray==Spray::Cut)carveAt(*actor,due[i]);
+            }
         }
         // The update's sections, for the report: where a hit frame's time goes.
         enum class Part {Hits,Paint,Swings,Arcs,Streams,Drawn,Sites,Runs,Spawn,Pools,Start,Count};
@@ -2041,17 +2096,17 @@ namespace scissors::blood {
             updateTotal+=updateMicroseconds;updatePeak=std::max(updatePeak,updateMicroseconds);poolTotal+=poolMicroseconds;poolPeak=std::max(poolPeak,poolMicroseconds);++updates;
             if(now-lastReport<5.0)return;
             lastReport=now;
-            const auto h=hits.exchange(0),w=wounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
+            const auto h=hits.exchange(0),w=wounds.exchange(0),pw=paintedWounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
             const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);

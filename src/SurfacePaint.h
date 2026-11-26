@@ -33,6 +33,9 @@ namespace scissors::surface_paint {
     // Load time. Verifies every engine site the pass reads or replaces and
     // installs the hook; false leaves surface paint off.
     bool install() noexcept;
+    // Any thread after load: the pass is installed, so the wounds, bruises
+    // and soaks laid below are drawn. Set once at load, before any hit.
+    bool installed() noexcept;
     // kGameDataReady, main thread. Loads the game's own flesh textures (the
     // human meat cap and collar texture sets of Fallout4.esm) that line wound
     // cavities; without them the cavities keep flat colours.
