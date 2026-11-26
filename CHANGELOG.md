@@ -2,31 +2,7 @@
 
 ## Unreleased
 
-### Fixed
-
-- The game's own blood effects on NPC hits play again, the red flesh spray
-  included; the setting that hid them is gone.
-- Blood drops land where they are seen fall: in crowded places they hung in the
-  air for up to a second and their stains appeared late.
-- The game's blood spray now leaves its stains where its squirts land.
-- Arterial wounds jet again: no wound had jetted since the stream jets were
-  added. A jet keeps beating through its fade even when the blow kills.
-- Blood drops show on the ground: small drops were hidden wherever a floor is
-  drawn a little off its collision, and faded out with distance everywhere.
-
-### Added
-
-- Blood lands on the NPC it came from: a weakening jet, a wound's gush and
-  drips fall onto his body, soak it and run down him before dripping off.
-
-### Changed
-
-- The patch for AnotherOne Brutal Death is its own download, the SCISSORS
-  Brutal Death Patch, and is now an ESL, so it takes no full plugin slot.
-
-## 1.0.0
-
-First release. This SCISSORS replaces the NPC features that used to live inside
+SCISSORS' first release. It replaces the NPC features that used to live inside
 ROCK 0.92, and the original SCISSORS mod of the same name: remove that mod
 before installing.
 
@@ -39,8 +15,12 @@ before installing.
   on to them, but not move them.
 - Blood and wounds: every hit leaves a wound shaped by what struck (a cut, a
   puncture, a blunt split, a bullet wound, a burn) and throws blood that flies
-  and stains the surfaces it lands on, on top of the game's own blood. Lost
-  limbs jet blood, and blood lasts across saves.
+  and stains the surfaces it lands on, near or far. It goes on top of the
+  game's own blood effects, whose spray also stains where its squirts land.
+  A wound that opens an artery jets blood with the heartbeat for up to ten
+  seconds, even after a killing blow, and lost limbs jet too. Blood that falls
+  on the NPC soaks into him and runs down his body before dripping off. Blood
+  lasts across saves.
 - Blade penetration: supported and measured blades stab in tip first, slide
   along their axis, and can be left lodged in an NPC.
 - Physical melee (experimental): only a moving weapon or free hand that touches
@@ -56,8 +36,8 @@ before installing.
 - Corpses: take worn equipment from a dead NPC with ROCK's far grab, and hold a
   corpse's bodies and detached parts.
 - Grenades: NPC proximity triggers and direct-impact damage.
-- Death lines chosen by the killing blow, with the optional patch for AnotherOne
-  Brutal Death in `data/patches/BrutalDeath`.
+- Death lines chosen by the killing blow, for AnotherOne Brutal Death through
+  the SCISSORS Brutal Death Patch, its own download and an ESL.
 - Settings are in `SCISSORS.toml` and `SCISSORS_Developer.toml` in
   `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS\` and apply while the game
   runs. The first start carries the options changed in earlier INI files over

@@ -303,7 +303,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Query(const F4SE::Query
         auto logger=std::make_shared<spdlog::logger>("SCISSORS",std::move(sink));
         logger->set_pattern("%Y-%m-%d %H:%M:%S.%e [%l] %v");logger->set_level(spdlog::level::info);logger->flush_on(spdlog::level::info);spdlog::set_default_logger(logger);
         if(f4se->IsEditor()||!REL::Module::IsVR()||REL::Module::get().version()!=F4SE::RUNTIME_VR_1_2_72){spdlog::error("Fallout4VR.exe 1.2.72 is required");return false;}
-        spdlog::info("SCISSORS 1.0.0 query passed: F4SE={} loader={} executable={}",f4se->F4SEVersion().string(),f4se->RuntimeVersion().string(),REL::Module::get().version().string());return true;
+        spdlog::info("SCISSORS {} query passed: F4SE={} loader={} executable={}",SCISSORS_VERSION,f4se->F4SEVersion().string(),f4se->RuntimeVersion().string(),REL::Module::get().version().string());return true;
     }catch(...){return false;}
 }
 extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* f4se) noexcept {
