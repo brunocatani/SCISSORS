@@ -219,44 +219,6 @@ Out main(In v) {
     return o;
 }
 )";
-        // The held weapon, drawn right after the engine drew it, with the
-        // engine's own per-object buffer still bound (b2, vs0099's layout):
-        // its per-eye world-view-projection (rows 4 * eye) and world rows
-        // less the eye's origin (rows 8 + 3 * eye), so the marks land on the
-        // pixels and depths the engine wrote. The clip z and w parts linear
-        // in the eye-relative point (depthOf) are the projection's less its
-        // value at the eye (the vertex frame point p0 whose world is the eye).
-        constexpr char kHeldVertexShader[]=R"(
-cbuffer Stereo : register(b8) { float4 stereo; };
-cbuffer Object : register(b2) { float4 object[14]; };
-cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
-struct In { float4 position : POSITION; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
-struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
-Out main(In v) {
-    Out o;
-    uint eye = v.instance & 1;
-    float4 r0 = object[8 + 3 * eye], r1 = object[9 + 3 * eye], r2 = object[10 + 3 * eye];
-    float4 p = float4(v.position.xyz, 1.0);
-    float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
-    uint m = 4 * eye;
-    float4 clip = float4(dot(object[m], p), dot(object[m + 1], p), dot(object[m + 2], p), dot(object[m + 3], p));
-    float3 c0 = cross(r1.xyz, r2.xyz), c1 = cross(r2.xyz, r0.xyz), c2 = cross(r0.xyz, r1.xyz);
-    float det = dot(r0.xyz, c0);
-    float4 p0 = float4(-(c0 * r0.w + c1 * r1.w + c2 * r2.w) / det, 1.0);
-    float zAtEye = dot(object[m + 2], p0), wAtEye = dot(object[m + 3], p0);
-    float side = eye == 0 ? -1.0 : 1.0, shift = eye == 0 ? 0.5 : -0.5;
-    o.cull = 1.0; o.clip = 1.0;
-    if (stereo.x > 0.0) { float seam = clip.x * side + clip.w; o.cull = seam; o.clip = seam; }
-    o.depthOf = float4(clip.z - zAtEye, zAtEye, clip.w - wAtEye, wAtEye);
-    clip.x = clip.x * (2.0 - stereo.x) * 0.5 - clip.w * shift * stereo.x;
-    o.position = clip;
-    o.bind = v.position.xyz;
-    o.view = (c0 * world.x + c1 * world.y + c2 * world.z) / det;
-    o.eye = world.xyz;
-    o.texcoord = v.texcoord * uv.zw + uv.xy;
-    return o;
-}
-)";
         // Every mark is a capsule in bind space (a soak is one of zero length,
         // a run a chain of them) that covers the skin within its radius, its
         // rim broken by value noise in bind space, so a soak never shows a
@@ -1109,10 +1071,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
-        ID3DBlob* vertexCode{};ID3DBlob* rigidCode{};ID3DBlob* heldCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};ID3DBlob* strandCode{};
+        ID3DBlob* vertexCode{};ID3DBlob* rigidCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};ID3DBlob* strandCode{};
         struct Resources {
             bool tried{},ready{};
-            ID3D11VertexShader* vs{};ID3D11VertexShader* rigidVs{};ID3D11VertexShader* heldVs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
+            ID3D11VertexShader* vs{};ID3D11VertexShader* rigidVs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
             ID3D11PixelShader* hairPs{};ID3D11BlendState* hairBlend{};ID3D11PixelShader* strandPs{};ID3D11BlendState* strandBlend{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
@@ -1147,7 +1109,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // range and first-person flag; the camera buffer against the G-buffer
         // end's; how far the shape moved between publish and draw.
         struct HeldTrace {std::uint64_t seen{},viaPass{},viaRecord{},gbuffer{},writableDepth{},readOnlyDepth{},otherDepth{},noDepth{},camera{},
-            sameCamera{},noObject{};float minDepth{-1.0f},maxDepth{-1.0f},moved{};std::uint32_t flag{0xFF};char name[48]{};} heldTrace;
+            sameCamera{};float minDepth{-1.0f},maxDepth{-1.0f},moved{};std::uint32_t flag{0xFF};char name[48]{};} heldTrace;
         std::atomic<std::uint64_t> heldOffThread{};
         ID3D11Buffer* gbufferCamera{};   // trace: b12 as bound at the last G-buffer end (compared only, never used)
         float gbufferMinDepth{-1.0f},gbufferMaxDepth{-1.0f};   // trace: the G-buffer end's viewport depth range
@@ -1182,11 +1144,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // What a query counted: an item draw (dropped or held), and the trace's
         // redraws of it without the depth test (cover) or without the scene
         // depth test (noScene), which write nothing.
-        // heldWorldCamera: the held marks drawn again (writing nothing) from the
-        // world camera (b12) and the shape's world, as before the engine's b2.
-        enum class Counted : std::uint8_t {Dropped,Held,DroppedCover,DroppedNoScene,HeldCover,HeldNoScene,HeldWorldCamera,Count};
-        // Trace (held weapon): b2 and b12 as bound at a held draw, read back every 5 s.
-        ID3D11Buffer* traceStaging{};std::uint64_t lastBufferTrace{};
+        enum class Counted : std::uint8_t {Dropped,Held,DroppedCover,DroppedNoScene,HeldCover,HeldNoScene,Count};
         std::array<std::uint64_t,static_cast<std::size_t>(Counted::Count)> tracePixels{};
         struct PixelQuery {ID3D11Query* query{};bool issued{};Counted kind{};};
         std::array<PixelQuery,48> pixelQueries{};std::size_t nextPixelQuery{};
@@ -1275,10 +1233,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
         bool create(ID3D11Device* device) {
             gpu.tried=true;
-            if(!vertexCode||!rigidCode||!heldCode||!pixelCode||!holeCode||!interiorCode||!hairCode||!strandCode)return false;
+            if(!vertexCode||!rigidCode||!pixelCode||!holeCode||!interiorCode||!hairCode||!strandCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
                 FAILED(device->CreateVertexShader(rigidCode->GetBufferPointer(),rigidCode->GetBufferSize(),nullptr,&gpu.rigidVs))||
-                FAILED(device->CreateVertexShader(heldCode->GetBufferPointer(),heldCode->GetBufferSize(),nullptr,&gpu.heldVs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
                 FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs))||
                 FAILED(device->CreatePixelShader(interiorCode->GetBufferPointer(),interiorCode->GetBufferSize(),nullptr,&gpu.interiorPs))||
@@ -1850,15 +1807,15 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto& h=heldTrace;const auto offThread=heldOffThread.exchange(0);
             if(h.seen||offThread)
                 spdlog::info("HELD_TRACE shape='{}' seen={} viaPass={} viaRecord={} offThread={} gbuffer={} writableDepth={} readOnlyDepth={} otherDepth={} noDepth={} camera={} sameCameraAsGBufferEnd={} "
-                    "viewportDepth={:.4f}..{:.4f} firstPersonFlag={} movedSincePublish={:.3f} noObjectBuffer={}",h.name,h.seen,h.viaPass,h.viaRecord,offThread,h.gbuffer,h.writableDepth,h.readOnlyDepth,h.otherDepth,h.noDepth,
-                    h.camera,h.sameCamera,h.minDepth,h.maxDepth,h.flag,h.moved,h.noObject);
+                    "viewportDepth={:.4f}..{:.4f} firstPersonFlag={} movedSincePublish={:.3f}",h.name,h.seen,h.viaPass,h.viaRecord,offThread,h.gbuffer,h.writableDepth,h.readOnlyDepth,h.otherDepth,h.noDepth,
+                    h.camera,h.sameCamera,h.minDepth,h.maxDepth,h.flag,h.moved);
             heldTrace=HeldTrace{};
             {
                 const auto px=[](Counted k){return tracePixels[static_cast<std::size_t>(k)];};
                 if(px(Counted::DroppedCover)||px(Counted::HeldCover)||px(Counted::DroppedNoScene)||px(Counted::HeldNoScene))
-                    spdlog::info("ITEM_TRACE pixels: dropped={} cover={} noSceneTest={}; held={} cover={} noSceneTest={} worldCamera={}; gbufferViewportDepth={:.4f}..{:.4f}",
+                    spdlog::info("ITEM_TRACE pixels: dropped={} cover={} noSceneTest={}; held={} cover={} noSceneTest={}; gbufferViewportDepth={:.4f}..{:.4f}",
                         px(Counted::Dropped),px(Counted::DroppedCover),px(Counted::DroppedNoScene),px(Counted::Held),px(Counted::HeldCover),px(Counted::HeldNoScene),
-                        px(Counted::HeldWorldCamera),gbufferMinDepth,gbufferMaxDepth);
+                        gbufferMinDepth,gbufferMaxDepth);
                 tracePixels={};
             }
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
@@ -2021,43 +1978,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // and stereo buffers (b12, b8) and viewport still bound: the
         // first-person pass has its own eye frustums and depth range, which a
         // redraw in the G-buffer end pass under the world camera cannot meet.
-        // The held VS takes the transform from the engine's per-object buffer
-        // (b2) as that draw left it, so the marks land where the engine drew
-        // the shape; a buffer too small for its rows is not drawn over. The marks test the depth through the scene's
+        // The rigid VS composes the shape's world transform, read on this
+        // thread as the G-buffer end pass reads a dropped weapon's, with
+        // those buffers. The marks test the depth through the scene's
         // read-only view with the scene depth beside it, so only a draw with
         // the scene's own depth bound is painted; its viewport's depth range
         // is handed to sceneBehind. Other draws of the shape (shadow and
         // depth passes) are passed over.
-        // Trace (held weapon): b2's rows 0-3 and 8-10 (eye 0) and b12's eye 0
-        // view-projection (12-15) and origin (59) as bound at a held draw,
-        // beside the shape's world, so the engine's transform can be compared
-        // with the one composed from the world camera.
-        void traceBuffers(ID3D11DeviceContext* c,ID3D11Buffer* object,ID3D11Buffer* camera,const DrawShape& d) {
-            const auto now=GetTickCount64();
-            if(now-lastBufferTrace<5000)return;
-            lastBufferTrace=now;
-            if(!traceStaging) {
-                ID3D11Device* device{};c->GetDevice(&device);
-                if(!device)return;
-                D3D11_BUFFER_DESC desc{};desc.ByteWidth=2*1280;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-                const auto made=device->CreateBuffer(&desc,nullptr,&traceStaging);device->Release();
-                if(FAILED(made))return;
-            }
-            D3D11_BUFFER_DESC objectDesc{},cameraDesc{};object->GetDesc(&objectDesc);camera->GetDesc(&cameraDesc);
-            const D3D11_BOX objectBox{0,0,0,std::min(objectDesc.ByteWidth,1280u),1,1},cameraBox{0,0,0,std::min(cameraDesc.ByteWidth,1280u),1,1};
-            c->CopySubresourceRegion(traceStaging,0,0,0,0,object,0,&objectBox);
-            c->CopySubresourceRegion(traceStaging,0,1280,0,0,camera,0,&cameraBox);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if(FAILED(c->Map(traceStaging,0,D3D11_MAP_READ,0,&mapped)))return;
-            const auto* o=static_cast<const float*>(mapped.pData);const auto* k=o+320;
-            const auto row=[](const float* r){return fmt::format("({:.4f},{:.4f},{:.4f},{:.4f})",r[0],r[1],r[2],r[3]);};
-            const auto& w=d.shape->world;
-            spdlog::info("HELD_TRACE buffers: b2 bytes={} wvp0={} {} {} {} world0={} {} {}; b12 bytes={} vp0={} {} {} {} origin0={}; shape world t=({:.2f},{:.2f},{:.2f}) r0=({:.4f},{:.4f},{:.4f}) s={:.3f}",
-                objectDesc.ByteWidth,row(o),row(o+4),row(o+8),row(o+12),row(o+32),row(o+36),row(o+40),
-                cameraDesc.ByteWidth,row(k+48),row(k+52),row(k+56),row(k+60),cameraDesc.ByteWidth>=60*16?row(k+236):std::string{},
-                w.translate.x,w.translate.y,w.translate.z,w.rotate.entry[0][0],w.rotate.entry[0][1],w.rotate.entry[0][2],w.scale);
-            c->Unmap(traceStaging,0);
-        }
         void drawHeld(const DrawShape& d,const Snapshot& frame,bool viaRecord) {
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
@@ -2080,18 +2007,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             ++(!depth?t.noDepth:depth==writable?t.writableDepth:depth==readOnly?t.readOnlyDepth:t.otherDepth);
             ID3D11Buffer* camera[1]{};ID3D11Buffer* stereoFlag[1]{};
             c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);
-            // The engine's per-object buffer (b2): the held VS reads its 14 rows.
-            ID3D11Buffer* object[1]{};
-            c->VSGetConstantBuffers(2,1,object);
-            D3D11_BUFFER_DESC objectDesc{};
-            if(object[0])object[0]->GetDesc(&objectDesc);
-            const bool objectBound=object[0]&&objectDesc.ByteWidth>=14*16;
-            if(!objectBound)++t.noObject;
-            const bool cameraBound=camera[0]&&stereoFlag[0]&&objectBound;
+            const bool cameraBound=camera[0]&&stereoFlag[0];
             if(cameraBound)++t.camera;
             if(camera[0]&&camera[0]==gbufferCamera)++t.sameCamera;
-            if(cameraBound)traceBuffers(c,object[0],camera[0],d);
-            release(camera[0]);release(stereoFlag[0]);release(object[0]);
+            release(camera[0]);release(stereoFlag[0]);
             D3D11_VIEWPORT viewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewports=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
             c->RSGetViewports(&viewports,viewport);
             const bool range=viewports>0&&viewport[0].MaxDepth>viewport[0].MinDepth;
@@ -2103,26 +2022,17 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->OMSetRenderTargets(3,targets,readOnly);
                 c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                c->VSSetShader(gpu.heldVs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
+                c->VSSetShader(gpu.rigidVs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 c->PSSetShaderResources(kSceneDepthSlot,1,&sceneDepth);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
-                const UINT eyes=renderer[1]&&renderer[2]?2u:1u;
                 const DepthRange heldRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)};
                 auto* counting=beginPixels(c,Counted::Held);
-                if(drawShape(c,device,d,frame.slots,eyes,frame.clock,heldRange))++weaponShapesDrawn;
+                if(drawShape(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,heldRange))++weaponShapesDrawn;
                 endPixels(c,counting);
-                traceItem(c,device,d,frame.slots,eyes,frame.clock,heldRange,true);
-                {
-                    // Trace: the same marks from the world camera and the shape's world.
-                    c->OMSetBlendState(gpu.noWrite,nullptr,0xFFFFFFFF);c->VSSetShader(gpu.rigidVs,nullptr,0);
-                    auto* world=beginPixels(c,Counted::HeldWorldCamera);
-                    (void)drawShape(c,device,d,frame.slots,eyes,frame.clock,heldRange);
-                    endPixels(c,world);
-                    c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
-                }
+                traceItem(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,heldRange,true);
                 // The depth's view leaves before the engine's writable depth goes back.
                 ID3D11ShaderResourceView* noDepth[1]{};
                 c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
@@ -2236,7 +2146,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
                 !compile(kRigidVertexShader,sizeof(kRigidVertexShader)-1,"SCISSORS rigid paint VS","vs_5_0",rigidCode)||
-                !compile(kHeldVertexShader,sizeof(kHeldVertexShader)-1,"SCISSORS held paint VS","vs_5_0",heldCode)||
                 !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
                 !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)||
                 !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode)||
