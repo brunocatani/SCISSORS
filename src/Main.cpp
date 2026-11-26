@@ -12,6 +12,7 @@
 #include "NativeMeleeBridge.h"
 #include "TestTargets.h"
 #include "PassiveNpcs.h"
+#include "SpawnedNpcs.h"
 #include "Telemetry.h"
 #include "Decals.h"
 #include "Blood.h"
@@ -114,6 +115,7 @@ namespace scissors {
             ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::steering());
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
+            spawned_npcs::update();
             blood::update(_services,frame);
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
@@ -281,7 +283,7 @@ namespace scissors {
         // Every plugin's DLL is loaded: Mods Config FO4 VR, when installed, takes SCISSORS' client.
         case F4SE::MessagingInterface::kPostLoad:mods_config_client::connect();break;
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;

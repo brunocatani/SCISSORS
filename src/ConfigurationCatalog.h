@@ -46,6 +46,7 @@ namespace scissors::configuration {
         DeathThrow = 10,
         MuscleForce = 11,
         BladeStabMode = 12,
+        SpawnedNpcReaction = 13,
     };
     struct Metadata {
         Setting id;
@@ -136,6 +137,8 @@ namespace scissors::configuration {
             "With ActiveRagdoll: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger), so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live."},
         NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
             "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
+        NumberMetadata{Number::SpawnedNpcReaction, Group::Consumer, "SpawnedNpcReaction", 2.0f, 0.0f, 2.0f, 1.0f,
+            "With the SCISSORS Spawn Grenades addon: what an NPC from a spawn grenade does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked."},
     };
 
     // The published on/off settings, a bit per Setting; revision advances

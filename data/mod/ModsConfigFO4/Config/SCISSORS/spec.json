@@ -74,6 +74,21 @@
           "default": true,
           "enabledWhen": { "setting": "npcCollisions", "equals": true },
           "storage": { "path": ["PhysicalMelee", "PhysicalMelee"] }
+        },
+        {
+          "type": "section",
+          "text": "Spawn Grenades",
+          "content": [
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Spawned NPC Reaction",
+              "help": "Needs the SCISSORS Spawn Grenades addon. What an NPC from a spawn grenade does once something attacks it; it never starts a fight, takes every hit and can die. 0: fights back. 1: runs away. 2: stays passive and never fights.",
+              "default": 2.0,
+              "valueOptions": { "min": 0.0, "max": 2.0, "step": 1.0 },
+              "storage": { "path": ["NpcInteractions", "SpawnedNpcReaction"] }
+            }
+          ]
         }
       ]
     },

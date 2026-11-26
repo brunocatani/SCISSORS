@@ -61,6 +61,7 @@ ModsConfigFO4/Config/SCISSORS/spec.json
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `NpcDynamicCollisions` or `BladePenetrationEnabled`, and SCISSORS never reads ROCK's settings. Set them in `SCISSORS.toml`.
 - **Upgrading from a SCISSORS that used INI files:** the first start reads `SCISSORS.ini` and `SCISSORS_Developer.ini`, carries every option you changed into the TOML files, and deletes the INIs once the TOML files are written and read back. Nothing to do by hand.
 - **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With the SCISSORS Brutal Death Patch (its own download beside SCISSORS: `SCISSORS_BrutalDeath.esp`, an ESL; install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
+- **SCISSORS Spawn Grenades** (its own download beside SCISSORS: `SCISSORS_SpawnGrenades.esp`, an ESL, and its script; install it as its own mod) adds a spawn grenade for each of 41 NPCs, from raiders and synths to deathclaws, robots and the Far Harbor, Automatron and Nuka-World creatures. It needs all three of those DLCs. Each grenade is a free recipe at a Chemistry Station (Explosives, five a craft). Where it lands, it spawns one leveled NPC who never starts a fight, takes every hit and can die: no essential or protected flag, no health change, no follower. `SpawnedNpcReaction` decides what he does once something attacks him.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
 ## Configuration
@@ -84,6 +85,7 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | `BladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
 | `BloodEffects` | `true` | Blood and wounds. |
 | `HeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
+| `SpawnedNpcReaction` | `2` | With SCISSORS Spawn Grenades: what a spawned NPC does once attacked. 0 fights back, 1 runs away, 2 stays passive and never fights. Applies the next time one is attacked. |
 | `PhysicalMelee` | `true` | Physical melee: only a moving weapon or free hand that touches an NPC damages it. Off keeps the game's swing hits. |
 | `ActiveRagdoll` | `true` | Active ragdoll and held NPCs. Off keeps regular NPC collision. |
 | `ActiveRagdollShotImpacts` | `true` | With active ragdoll, a shot or blow pushes the limb it struck and the body flinches. |
@@ -202,6 +204,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | `src/Blood.cpp`, `src/Decals.cpp`, `src/ActorHits.cpp` | Wounds, blood and the hit hook |
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
 | `src/DeathVoices.cpp`, [data/patches/BrutalDeath](data/patches/BrutalDeath/), [tools/build_brutal_death_patch.py](tools/build_brutal_death_patch.py) | Death lines chosen by the killing blow, and the Brutal Death patch with its builder |
+| `src/SpawnedNpcs.cpp`, [data/patches/SpawnGrenades](data/patches/SpawnGrenades/), [tools/build_spawn_grenades.py](tools/build_spawn_grenades.py), [tools/spawn_grenades](tools/spawn_grenades/) | The Spawn Grenades addon: its reaction setting, plugin, builder and script source |
 | `src/ConfigurationCatalog.h`, `src/Configuration.cpp` | The settings catalog, the settings files (RPS Framework's `RPS::Settings`), their table layout and old INI keys, and the live preview layer |
 | `src/ModsConfigClient.cpp`, `src/ModsConfigFO4Api.h` | SCISSORS' client of Mods Config FO4 VR (live preview, Save, menu events); `ModsConfigFO4Api.h` is Mods Config's header, copied as is |
 | [tests](tests/) | Tests |

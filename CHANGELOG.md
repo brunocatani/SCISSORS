@@ -38,6 +38,10 @@ before installing.
 - Grenades: NPC proximity triggers and direct-impact damage.
 - Death lines chosen by the killing blow, for AnotherOne Brutal Death through
   the SCISSORS Brutal Death Patch, its own download and an ESL.
+- SCISSORS Spawn Grenades, its own download and an ESL: one grenade for each
+  of 41 base-game and DLC NPCs, crafted free at a Chemistry Station. The NPC it
+  spawns never starts a fight, takes every hit and can die; `SpawnedNpcReaction`
+  picks whether he fights back, runs away or stays passive once attacked.
 - Settings are in `SCISSORS.toml` and `SCISSORS_Developer.toml` in
   `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS\` and apply while the game
   runs. The first start carries the options changed in earlier INI files over

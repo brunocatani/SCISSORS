@@ -55,6 +55,7 @@ namespace scissors {
             setting(S::Penetration,"NpcInteractions",kNpc,"bBladePenetrationEnabled","false"),
             setting(S::Blood,"NpcInteractions",kNpc,"bBloodEffects"),
             setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc,"bHeldNpcCostsActionPoints","true"),
+            number(N::SpawnedNpcReaction,"NpcInteractions",kNpc,nullptr),
             setting(S::Visualizer,"Visualization",kVisualization,"bDebugShowColliders"),
             setting(S::NativeShapes,"Visualization",kVisualization,"bDebugDrawNpcNativeColliders"),
             setting(S::Supplements,"Visualization",kVisualization,"bDebugDrawNpcSupplementColliders"),

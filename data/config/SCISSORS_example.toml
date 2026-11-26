@@ -16,6 +16,10 @@ BloodEffects = true
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false
 
+## With the SCISSORS Spawn Grenades addon: what an NPC from a spawn grenade does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked.
+## Range: 0 to 2.
+SpawnedNpcReaction = 2.0
+
 ## === 02. Physical Melee ===
 [PhysicalMelee]
 ## Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires NpcDynamicCollisions. Applies live.
