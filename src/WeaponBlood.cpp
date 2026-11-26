@@ -207,8 +207,9 @@ namespace scissors::weapon_blood {
             const auto& m=w.mark;
             const auto& frame=node->world;
             if(!(frame.scale>1e-4f)||!std::isfinite(frame.scale))return 0;
+            // Weapon space is the Weapon node's own frame, which coatItem takes.
             const auto coat=[&](const Vec& from,const Vec& to,float radius,float strength) {
-                return surface_paint::coatItem(key,node,math::localPointToWorld(frame,from),math::localPointToWorld(frame,to),radius*frame.scale,strength,true);
+                return surface_paint::coatItem(key,node,from,to,radius,strength,true);
             };
             if(w.kind==Kind::Stab&&m.blade) {
                 // The depth is in game units, the blade in weapon space.

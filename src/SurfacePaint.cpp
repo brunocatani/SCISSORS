@@ -19,6 +19,7 @@
 #include <F4SE/Interfaces.h>
 #include <REL/Relocation.h>
 #include <RPS/Runtime/SavedForm.h>
+#include <ROCK/TransformMath.h>
 #include <Windows.h>
 #include <psapi.h>
 #include <d3d11.h>
@@ -2281,6 +2282,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             *slot=Painted{};
             return slot;
         }
+        // An actor's body 3D. The player's is his third-person 3D (FRIK's body:
+        // his hands, gloves and sleeves): in VR his Get3D() is the first-person
+        // skeleton, which holds the weapon and the Pip-Boy but no body.
+        RE::NiAVObject* bodyOf(RE::Actor& actor) {
+            return actor.GetFormID()==kPlayerForm?actor.Get3D(false):actor.Get3D();
+        }
         Painted* slotFor(RE::Actor& actor,RE::NiAVObject* shape) {
             Painted* slot=nullptr;
             for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
@@ -2354,8 +2361,25 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             slot->touched=++paintClock;changed(*slot);
             return slot;
         }
-        // Every rigid shape under root whose world bound reaches the segment within reach.
-        void rigidNear(RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float reach,std::array<RE::NiAVObject*,32>& out,std::size_t& count) {
+        // A shape's frame in root's, composed from the local transforms between
+        // them. The held weapon's Weapon node is placed by ROCK during the
+        // frame, and its world can run ahead of the worlds the engine has
+        // carried down to its shapes: the two worlds put a strike 40-50 units
+        // off the blade it struck, while the locals always agree.
+        bool shapeInRoot(RE::NiAVObject* root,RE::NiAVObject* shape,RE::NiTransform& out) {
+            RE::NiTransform t=shape->local;
+            int hops=0;
+            for(RE::NiAVObject* node=shape->parent;node&&hops<32;node=node->parent,++hops) {
+                if(node==root){out=t;return true;}
+                t=rock::transform_math::composeTransforms(node->local,t);
+            }
+            return false;
+        }
+        // A rigid shape near a segment, with the segment and reach in its vertex frame.
+        struct RigidHit {RE::NiAVObject* shape{};RE::NiPoint3 from{},to{};float reach{};};
+        // Every rigid shape under root whose model bound reaches the segment
+        // within reach (all in root's frame).
+        void rigidNear(RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float reach,std::array<RigidHit,32>& out,std::size_t& count) {
             std::array<RE::NiAVObject*,256> nodes{};nodes[0]=root;std::size_t queued=1;
             for(std::size_t cursor=0;cursor<queued;++cursor) {
                 auto* object=nodes[cursor];
@@ -2365,13 +2389,17 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     continue;
                 }
                 if(!rigidShape(object)||count==out.size())continue;
-                const auto& bound=object->worldBound;
-                const RE::NiPoint3 c{bound.center.x,bound.center.y,bound.center.z},ab{to.x-from.x,to.y-from.y,to.z-from.z};
+                auto* geometry=object->IsGeometry();
+                RE::NiTransform frame{};
+                if(!geometry||!shapeInRoot(root,object,frame)||!(frame.scale>1e-4f)||!std::isfinite(frame.scale))continue;
+                RigidHit hit{object,rock::transform_math::worldPointToLocal(frame,from),rock::transform_math::worldPointToLocal(frame,to),reach/frame.scale};
+                const auto& bound=geometry->modelBound;
+                const RE::NiPoint3 c{bound.center.x,bound.center.y,bound.center.z},ab{hit.to.x-hit.from.x,hit.to.y-hit.from.y,hit.to.z-hit.from.z};
                 const float span=ab.x*ab.x+ab.y*ab.y+ab.z*ab.z;
-                const float t=span>1e-8f?std::clamp(((c.x-from.x)*ab.x+(c.y-from.y)*ab.y+(c.z-from.z)*ab.z)/span,0.0f,1.0f):0.0f;
-                const RE::NiPoint3 q{from.x+ab.x*t-c.x,from.y+ab.y*t-c.y,from.z+ab.z*t-c.z};
-                const float limit=bound.fRadius+reach;
-                if(std::isfinite(bound.fRadius)&&q.x*q.x+q.y*q.y+q.z*q.z<=limit*limit)out[count++]=object;
+                const float t=span>1e-8f?std::clamp(((c.x-hit.from.x)*ab.x+(c.y-hit.from.y)*ab.y+(c.z-hit.from.z)*ab.z)/span,0.0f,1.0f):0.0f;
+                const RE::NiPoint3 q{hit.from.x+ab.x*t-c.x,hit.from.y+ab.y*t-c.y,hit.from.z+ab.z*t-c.z};
+                const float limit=bound.fRadius+hit.reach;
+                if(std::isfinite(bound.fRadius)&&q.x*q.x+q.y*q.y+q.z*q.z<=limit*limit)out[count++]=hit;
             }
         }
         // A world point in a shape's vertex frame (its world transform undone, scale included).
@@ -2771,39 +2799,29 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat) noexcept {
         if(!gbufferEnd||!key.valid()||!root||!(radius>0.0f))return 0;
         try {
-            std::array<RE::NiAVObject*,32> shapes{};std::size_t count{};
+            std::array<RigidHit,32> shapes{};std::size_t count{};
             rigidNear(root,from,to,radius,shapes,count);
             std::size_t laid{};
-            if(!count) {
-                // Trace (weapon blood): every geometry under the item's root, and why none took the mark.
-                std::array<RE::NiAVObject*,256> nodes{};nodes[0]=root;std::size_t queued=1;
-                for(std::size_t cursor=0;cursor<queued;++cursor) {
-                    auto* object=nodes[cursor];
-                    if(auto* node=object->IsNode()) {
-                        for(auto& child:node->GetRuntimeData().children)if(child&&queued<nodes.size())nodes[queued++]=child.get();
-                        continue;
-                    }
-                    if(!object->IsGeometry())continue;
-                    const auto& bound=object->worldBound;
-                    const float cx=bound.center.x-from.x,cy=bound.center.y-from.y,cz=bound.center.z-from.z;
-                    spdlog::info("WEAPON_TRACE census: '{}' triShape={} culled={} skin={} alpha={} type={} desc={:016X} rendererData={} boundRadius={:.1f} fromCentre={:.1f} reach={:.2f}",
-                        object->name.c_str()?object->name.c_str():"",object->IsTriShape()!=nullptr,object->GetAppCulled(),at<void*>(object,kSkin)!=nullptr,
-                        at<void*>(object,kAlphaProperty)!=nullptr,at<std::uint8_t>(object,kShapeType),at<std::uint64_t>(object,kVertexDesc),
-                        at<void*>(object,kGeometryRendererData)!=nullptr,bound.fRadius,std::sqrt(cx*cx+cy*cy+cz*cz),radius);
-                }
-            }
             for(std::size_t i=0;i<count;++i) {
-                auto* shape=shapes[i];
-                const auto& world=shape->world;
-                if(!(world.scale>1e-4f)||!std::isfinite(world.scale))continue;
+                const auto& hit=shapes[i];
+                auto* shape=hit.shape;
                 Painted* slot=itemSlotFor(key,shape);
-                const auto a=intoShape(world,from),b=intoShape(world,to),centre=intoShape(world,RE::NiPoint3{shape->worldBound.center.x,shape->worldBound.center.y,shape->worldBound.center.z});
-                spdlog::info("WEAPON_TRACE coat: '{}' slot={} from=({:.2f},{:.2f},{:.2f}) to=({:.2f},{:.2f},{:.2f}) radius={:.2f} boundCentre=({:.2f},{:.2f},{:.2f}) boundRadius={:.2f} coat={}",
-                    shape->name.c_str()?shape->name.c_str():"",slot!=nullptr,a.x,a.y,a.z,b.x,b.y,b.z,radius/world.scale,centre.x,centre.y,centre.z,shape->worldBound.fRadius/world.scale,coat);
+                {
+                    // Trace (weapon blood): the mark in the shape's frame against its model bound, and
+                    // how far root's world composed with the locals lies from the shape's own world.
+                    RE::NiTransform frame{};(void)shapeInRoot(root,shape,frame);
+                    const auto composed=rock::transform_math::composeTransforms(root->world,frame);
+                    const float dx=composed.translate.x-shape->world.translate.x,dy=composed.translate.y-shape->world.translate.y,dz=composed.translate.z-shape->world.translate.z;
+                    const auto& bound=shape->IsGeometry()->modelBound;
+                    spdlog::info("WEAPON_TRACE coat: '{}' slot={} from=({:.2f},{:.2f},{:.2f}) to=({:.2f},{:.2f},{:.2f}) radius={:.2f} modelBound=({:.2f},{:.2f},{:.2f}) r={:.2f} coat={} worldsApart={:.2f}",
+                        shape->name.c_str()?shape->name.c_str():"",slot!=nullptr,hit.from.x,hit.from.y,hit.from.z,hit.to.x,hit.to.y,hit.to.z,hit.reach,
+                        bound.center.x,bound.center.y,bound.center.z,bound.fRadius,coat,std::sqrt(dx*dx+dy*dy+dz*dz));
+                }
                 if(!slot)continue;
+                const auto& a=hit.from;const auto& b=hit.to;
                 const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
                 ++slot->next;
-                slot->marks[index]={a.x,a.y,a.z,radius/world.scale,b.x,b.y,b.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),
+                slot->marks[index]={a.x,a.y,a.z,hit.reach,b.x,b.y,b.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),
                     static_cast<float>(coat?MarkKind::Coat:MarkKind::Blood)};
                 if(++markClock==0)++markClock;
                 slot->generation[index]=markClock;
@@ -2842,7 +2860,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     std::size_t handSoak(RE::Actor& player,const RE::NiPoint3& point,float reach,float radius,float strength) noexcept {
         if(!gbufferEnd||!(reach>0.0f)||!(radius>0.0f))return 0;
         try {
-            auto* root=player.Get3D();
+            auto* root=bodyOf(player);
             if(!root)return 0;
             std::array<decals::BindPoint,8> found{};
             std::size_t count{};
@@ -3023,7 +3041,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const Stored& s=archive[i];
                 auto* form=RE::TESForm::GetFormByID(s.actor);
                 auto* actor=form?form->As<RE::Actor>():nullptr;
-                auto* root=actor&&!actor->IsDeleted()?actor->Get3D():nullptr;
+                auto* root=actor&&!actor->IsDeleted()?bodyOf(*actor):nullptr;
                 if(!root)continue;
                 auto* shape=root->GetObjectByName(RE::BSFixedString(s.name.c_str()));
                 if(!shape||!shape->parent||trianglesOf(shape)!=s.triangles)continue;

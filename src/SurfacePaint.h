@@ -165,8 +165,10 @@ namespace scissors::surface_paint {
     // paint of that key goes back onto it (restore).
     void heldItem(const ItemKey& key,RE::NiAVObject* root) noexcept;
     // Game thread. Blood on every rigid shape under root (the item's 3D)
-    // within radius of the segment from `from` to `to` (world): one mark per
-    // shape in its own frame, radius scaled by the shape's world scale.
+    // within radius of the segment from `from` to `to`, all in root's own
+    // frame (the held weapon's: ROCK's weapon space): one mark per shape in
+    // its own frame, carried there through the local transforms between root
+    // and the shape.
     // coat: a coat (mark kind 4), round at `from`, cut off in a clean line at
     // `to` and heavier toward `from`, as blood on a blade from its tip to
     // where the skin stopped it; otherwise blood as a soak lies. Returns the
