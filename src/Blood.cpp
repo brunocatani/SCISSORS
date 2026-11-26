@@ -709,8 +709,9 @@ namespace scissors::blood {
         // posed skin (paint opens nothing off it), the paint pass is installed
         // and the hit is in the game thread's queue. Shots open holes and
         // their exits, stabs and stings slits, cuts, grazes, rakes and claws
-        // grooves, blunt blows and fists bruise (and split). Burns and the
-        // syringe are never queued: their decal is their only mark. A bite's
+        // grooves, blunt blows and fists bruise (and split), lasers and plasma
+        // burn holes and flames char the skin (energyWound). The syringe is
+        // never queued: its decal is its only mark. A bite's
         // opening would be a knife's slit (slitOf: no blade bounds), not the
         // teeth, so bites keep their decal. A cut that waits for its swing
         // decides when its path comes (placeAlong, placeSwings); one with its
@@ -720,6 +721,7 @@ namespace scissors::blood {
             if(!sent||!hit.skin||!surface_paint::installed())return false;
             switch(hit.plan.spray) {
             case Spray::Shot:case Spray::Blunt:case Spray::Punch:return true;
+            case Spray::Burn:return hit.cause!=Cause::Syringe;
             case Spray::Cut:return !carvedLater(hit);
             case Spray::Stab:return hit.cause!=Cause::Bite&&hit.cause!=Cause::SmallBite;
             default:return false;
@@ -794,8 +796,10 @@ namespace scissors::blood {
                 }
                 // Queued before its wound is placed: a hit the game thread never
                 // takes is not painted, so its wound keeps its decal (paints).
+                // The syringe has nothing for the game thread: its decal is its
+                // only mark, and it throws no blood.
                 bool sent=false;
-                if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.plan.spray!=Spray::Burn)) {
+                if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.cause!=Cause::Syringe)) {
                     Hit queuedHit=hit;
                     if(hit.phase==native_melee::Phase::Skewer)queuedHit.plan.spray=Spray::Stab;
                     std::scoped_lock lock(queueLock);
@@ -2163,7 +2167,70 @@ namespace scissors::blood {
             if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
             ++craters;
         }
+        // Energy weapons leave cauterised wounds that never bleed: no bleeding
+        // site, soak, run or drop (spawn and bleed give a burn none), and no
+        // trauma halo, because the burn laid round each (surface_paint::burn,
+        // the red, blistered ring past the hole's own char lip and seared
+        // band) is its surround. Radii and depths in game units, against a
+        // bullet's entry (radius 0.32-0.57 from a 5.56 to a 10mm, kHoleShown
+        // included, 2.5 deep):
+        // - laser: a beam's narrow, clean hole, kLaserHole plus
+        //   kLaserHolePerDamage a point of damage (0.16-0.30), shallow
+        //   (1.0-1.3); its burn ring kLaserRing plus kLaserRingRadii radii
+        //   (about 3 units) at kLaserBurn, under the 0.5 a burn's char starts
+        //   at: the hole's lip is its char;
+        // - plasma: a bolt's wide, melted hole (0.5-0.9), deep (3.5-4.5) and
+        //   ragged; its burn about 5.5 units, strong enough to char past the lip;
+        // - plasma blast: one large burn, wide and shallow for its width
+        //   (1.6-2.4, 2.6-3.0 deep), its burn up to kSurroundLargest.
+        // A beam or bolt that crossed hair before the skin singes it along its
+        // line. Only a ballistic round's line reports an exit (onSkin), so a
+        // beam leaves none. A flame opens nothing: its area burn
+        // (surface_paint::flameBurn, kFlameRadius plus kFlameRadiusPerDamage,
+        // at kFlameStrength plus kFlameStrengthPerDamage) builds as the stream
+        // keeps hitting. Surface classes (cloth, armour, hair) are the paint's.
+        constexpr float kLaserHole=0.16f,kLaserHolePerDamage=0.004f,kLaserHoleMax=0.3f,kLaserDepth=1.0f,kLaserDepthPerDamage=0.005f,kLaserDepthMax=1.3f,kLaserRagged=0.08f;
+        constexpr float kLaserRing=2.0f,kLaserRingRadii=3.0f,kLaserBurn=0.5f,kLaserSinge=0.8f;
+        constexpr float kPlasmaHole=0.5f,kPlasmaHolePerDamage=0.008f,kPlasmaHoleMax=0.9f,kPlasmaDepth=3.5f,kPlasmaDepthPerDamage=0.01f,kPlasmaDepthMax=4.5f,kPlasmaRagged=0.55f;
+        constexpr float kPlasmaRing=3.0f,kPlasmaRingRadii=3.5f,kPlasmaBurn=0.85f,kPlasmaSinge=1.6f;
+        constexpr float kBlastHole=1.6f,kBlastHolePerDamage=0.008f,kBlastHoleMax=2.4f,kBlastDepth=2.0f,kBlastDepthRadii=0.4f,kBlastRagged=0.8f;
+        constexpr float kBlastRing=3.0f,kBlastRingRadii=3.0f,kBlastBurn=0.95f;
+        constexpr float kFlameRadius=3.5f,kFlameRadiusPerDamage=0.08f,kFlameRadiusMax=6.0f,kFlameStrength=0.35f,kFlameStrengthPerDamage=0.01f,kFlameStrengthMax=0.6f;
+        // Painted this report: energy wounds by cause, and the marks a flame laid and fed (flameBurn).
+        std::uint64_t burnsLaser{},burnsPlasma{},burnsFlame{},flameMarks{},flameFed{};
+        void energyWound(RE::Actor& actor,const Hit& hit) {
+            const float damage=hit.damage;
+            if(hit.cause==Cause::Flame) {
+                const auto burned=surface_paint::flameBurn(actor,hit.point,std::min(kFlameRadius+kFlameRadiusPerDamage*damage,kFlameRadiusMax),
+                    std::min(kFlameStrength+kFlameStrengthPerDamage*damage,kFlameStrengthMax));
+                flameMarks+=burned.laid;flameFed+=burned.fed;++burnsFlame;
+                return;
+            }
+            Vec into=mul(hit.outward,-1.0f),travel{};
+            // A beam or bolt goes in along its travel unless it runs nearly along the skin.
+            if(unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
+            const bool laser=hit.cause==Cause::Laser,blast=hit.cause==Cause::PlasmaBlast;
+            float radius{},side{},depth{},ragged{},ring{},strength{},singe{};
+            if(laser) {
+                radius=side=std::min(kLaserHole+kLaserHolePerDamage*damage,kLaserHoleMax);depth=std::min(kLaserDepth+kLaserDepthPerDamage*damage,kLaserDepthMax);
+                ragged=kLaserRagged;ring=kLaserRing+kLaserRingRadii*radius;strength=kLaserBurn;singe=kLaserSinge;
+            }else if(blast) {
+                radius=std::min(kBlastHole+kBlastHolePerDamage*damage,kBlastHoleMax);side=radius*spatter.range(0.8f,1.0f);depth=kBlastDepth+kBlastDepthRadii*radius;
+                ragged=kBlastRagged;ring=kBlastRing+kBlastRingRadii*radius;strength=kBlastBurn;
+            }else {
+                radius=side=std::min(kPlasmaHole+kPlasmaHolePerDamage*damage,kPlasmaHoleMax);depth=std::min(kPlasmaDepth+kPlasmaDepthPerDamage*damage,kPlasmaDepthMax);
+                ragged=kPlasmaRagged;ring=kPlasmaRing+kPlasmaRingRadii*radius;strength=kPlasmaBurn;singe=kPlasmaSinge;
+            }
+            surface_paint::hole(actor,hit.point,into,Vec{},radius,side,depth,ragged,laser?surface_paint::HoleProfile::LaserBurn:surface_paint::HoleProfile::PlasmaBurn);
+            surface_paint::burn(actor,hit.point,std::min(ring,kSurroundLargest),strength);
+            if(singe>0.0f)surface_paint::singeHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,singe,1.0f);
+            ++(laser?burnsLaser:burnsPlasma);
+        }
         void startSites(const Hit& hit,double now) {
+            if(hit.plan.spray==Spray::Burn) {
+                if(hit.skin&&hit.cause!=Cause::Syringe)if(auto* actor=woundable(hit.target))energyWound(*actor,hit);
+                return;
+            }
             if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit,now);
             const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
             if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
@@ -2383,14 +2450,14 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),pw=paintedWounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&poolPeak<1.0;
+            const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&!burnsLaser&&!burnsPlasma&&!burnsFlame&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
@@ -2400,7 +2467,7 @@ namespace scissors::blood {
                 spdlog::info("BLOOD skinning: meshes={} vertices={} readBack={:.1f}us skin={:.1f}us decode={:.1f}us (5 s, every thread)",
                     skin.meshes,skin.vertices,ticksToMicroseconds(skin.readBack),ticksToMicroseconds(skin.skin),ticksToMicroseconds(skin.decode));
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=knucklePrints=blackEyes=noseBleeds=splitLips=craters=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
+            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=knucklePrints=blackEyes=noseBleeds=splitLips=craters=burnsLaser=burnsPlasma=burnsFlame=flameMarks=flameFed=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
         }
     }
     bool install() {

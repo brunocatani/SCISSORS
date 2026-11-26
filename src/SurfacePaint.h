@@ -60,6 +60,23 @@ namespace scissors::surface_paint {
     // within radius (skin, clothing and hair alike), densest at point and
     // thinning to none at radius; strength 0..1 is how many there are.
     void speckle(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    // Game thread. Burns (a fourth mark kind, heat, never blood: not wet, not
+    // aged as blood, no blood cover) on every surface within radius, skin and
+    // hair alike: on bare skin a red, blistered flush that darkens over minutes
+    // round a char core that grows with strength (none under 0.5) and stays;
+    // on cloth a brown singe round the char; on hard armour soot; on hair a
+    // singe. burn lays one per shape (an energy wound's burn ring);
+    // flameBurn builds the burn a flame stream lays: a hit within reach of a
+    // burn the shape has feeds it (strength, radius, and its capsule stretched
+    // toward the hit) instead of laying a new mark, and a shape takes at most
+    // four new burns in one burst (its flame hits less than 1.5 s apart),
+    // every hit past them feeding the nearest.
+    // singeHair: the burn along a beam's line through the hair before it
+    // reaches the skin, as throughHair soaks it.
+    struct Burned {std::uint32_t laid{},fed{};};
+    void burn(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    Burned flameBurn(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    void singeHair(RE::Actor& actor,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float radius,float strength) noexcept;
     // Game thread. One mark on a shape: a capsule from `from` to `to` in the
     // shape's bind space (decals::PosedShape::bind). A shape keeps its last 1024
     // marks. The handle lets the caller move the mark's end while it is the
@@ -71,7 +88,12 @@ namespace scissors::surface_paint {
     // BulletExit, Crater: everted and torn, a wide irregular raw red lip.
     // Slit (a stab, a cut's link): a thin wet dark-red lip, almost no band.
     // Split (a blunt blow's split): bruised, swollen-looking red-purple edges.
-    enum class HoleProfile : std::uint32_t {BulletEntry,BulletExit,Crater,Slit,Split};
+    // LaserBurn, PlasmaBurn (energy weapons; a plasma blast is a wide, shallow
+    // PlasmaBurn): cauterised, a dry charred lip and a seared band, walls of
+    // char and cooked flesh, never the game's raw meat, never wet; plasma's lip
+    // melted to a glaze with a faint green residue. On cloth a scorched hole,
+    // on hard armour a soot ring round a shallow pit.
+    enum class HoleProfile : std::uint32_t {BulletEntry,BulletExit,Crater,Slit,Split,LaserBurn,PlasmaBurn};
     // Game thread. A wound's opening on the skin nearest point (world): a
     // cavity along `into` (world, into the body), elliptical with
     // radiusAcross along `across` and radiusSide perpendicular to it,
