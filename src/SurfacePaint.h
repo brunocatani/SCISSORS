@@ -183,6 +183,11 @@ namespace scissors::surface_paint {
     // still wet by kBloodAgeing's fresh time, or open wound younger than its
     // crust time, on the shapes whose skin lies nearest point.
     float wetBloodAt(RE::Actor& actor,const RE::NiPoint3& point,float reach) noexcept;
+    // Game thread. Blood on the player's own skinned shapes (bare hands,
+    // gloves, sleeves; never hair) whose skin lies within reach of point
+    // (world): a soak of radius at the skin point nearest point on each, as
+    // soak lays it. Returns the marks laid, counted for the report.
+    std::size_t handSoak(RE::Actor& player,const RE::NiPoint3& point,float reach,float radius,float strength) noexcept;
     // Co-save record WBLD: item paint, the weapon form and the owner as saved forms.
     void saveItems(const F4SE::SerializationInterface& io) noexcept;
     void loadItems(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t length) noexcept;

@@ -6,6 +6,7 @@
 #include "NativeMeleeBridge.h"
 #include "MeleeHitVisualization.h"
 #include "BladeVisualization.h"
+#include "WeaponBlood.h"
 #include <ROCK/Hands.h>
 #include <RE/NetImmerse/NiNode.h>
 #include <RE/NetImmerse/NiCollisionObject.h>
@@ -272,6 +273,8 @@ namespace scissors {
                 emit(frameIndex,contact,Outcome::Unresolved,actor->GetFormID(),nullptr);continue;
             }
             const auto* bone=node->name.c_str();
+            // A palm or finger on him, struck or not, can take his blood (weapon_blood).
+            if(_striker==Striker::Hand&&!contact.rejected)weapon_blood::handTouch(actor->GetFormID(),contact.point,_index);
             if(contact.rejected){emit(frameIndex,contact,contact.reason,actor->GetFormID(),bone);continue;}
             // A blocked weapon clash must not consume the actor's flesh-hit
             // latch: the striker can subsequently slide onto an actual limb.

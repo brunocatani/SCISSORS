@@ -1088,8 +1088,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // did not render in the world, and the pixels their marks wrote (an
         // occlusion query over the first-person draws, read back frames later).
         std::uint64_t weaponShapesDrawn{},weaponPassSkipped{},weaponPixels{};
-        // Game thread: marks laid on the player's weapon since the last report.
-        std::atomic<std::uint32_t> weaponMarks{};
+        // Game thread: marks laid on the player's weapon and hands since the last report.
+        std::atomic<std::uint32_t> weaponMarks{},handMarks{};
         // Game thread: marks laid on hair since the last report (soaks through
         // it and over wounds, speckles, run trails), read by the render thread's report.
         std::atomic<std::uint32_t> hairSoaks{},hairSpeckles{},hairTrails{},hairSinges{};
@@ -1721,11 +1721,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const double samples=gpuSamples?static_cast<double>(gpuSamples):1.0;
             const auto took=[](Classed c){return classed[static_cast<std::size_t>(c)].exchange(0);};
             spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} hairSinges={} "
-                "classed: skin={} nakedSkin={} cloth={} unowned={} power={} plate={} helmet={} weaponMarks={} weaponShapesDrawn={} weaponPassSkipped={} weaponPixels={} "
+                "classed: skin={} nakedSkin={} cloth={} unowned={} power={} plate={} helmet={} handMarks={} weaponMarks={} weaponShapesDrawn={} weaponPassSkipped={} weaponPixels={} "
                 "shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
                 calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,strandsDrawn,hairPassed,hairFaults,hairSoaks.exchange(0),hairSpeckles.exchange(0),hairTrails.exchange(0),hairSinges.exchange(0),
                 took(Classed::Skin),took(Classed::NakedSkin),took(Classed::Cloth),took(Classed::Unowned),took(Classed::Power),took(Classed::Plate),took(Classed::Helmet),
-                weaponMarks.exchange(0),weaponShapesDrawn,weaponPassSkipped,weaponPixels,
+                handMarks.exchange(0),weaponMarks.exchange(0),weaponShapesDrawn,weaponPassSkipped,weaponPixels,
                 shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=0;weaponShapesDrawn=weaponPassSkipped=weaponPixels=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
             // Trace (scalp wounds): frame = not skinned this frame (not rendered);
@@ -2692,6 +2692,27 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         return false;
     }
     void countWeaponMarks(std::uint32_t marks) noexcept {weaponMarks.fetch_add(marks,std::memory_order_relaxed);}
+    std::size_t handSoak(RE::Actor& player,const RE::NiPoint3& point,float reach,float radius,float strength) noexcept {
+        if(!gbufferEnd||!(reach>0.0f)||!(radius>0.0f))return 0;
+        try {
+            auto* root=player.Get3D();
+            if(!root)return 0;
+            std::array<decals::BindPoint,8> found{};
+            std::size_t count{};
+            {
+                const decals::SkinSession posedOnce;
+                count=decals::bindPoints(root,point,reach,decals::Surfaces::Skin,found.data(),found.size());
+            }
+            std::size_t laid{};
+            for(std::size_t i=0;i<count;++i) {
+                const auto& hit=found[i];
+                const float reached=std::clamp(1.0f-hit.distance/reach,0.3f,1.0f);
+                if(markOf(player,hit.shape,hit.bind,hit.bind,radius,strength*reached,MarkKind::Blood).generation)++laid;
+            }
+            handMarks.fetch_add(static_cast<std::uint32_t>(laid),std::memory_order_relaxed);
+            return laid;
+        }catch(...){spdlog::error("Surface paint: laying blood on the player's hands failed");return 0;}
+    }
     float wetBloodAt(RE::Actor& actor,const RE::NiPoint3& point,float reach) noexcept {
         try {
             auto* root=actor.Get3D();

@@ -44,10 +44,12 @@ namespace scissors::weapon_blood {
         struct IdentityEvent {std::uint32_t oldOwner{},newOwner{},weapon{};std::uint16_t oldId{},newId{};};
         static_assert(sizeof(IdentityEvent)==16&&offsetof(IdentityEvent,oldId)==12);
         struct Pickup {std::uint32_t weapon{},reference{},container{},unique{};};
+        struct Touch {std::uint32_t target{},hand{};Vec point{};};
 
         // ---- Queues: values only, filled on any thread ----
         std::mutex lock;
         std::array<Wound,32> wounds{};std::size_t woundCount{};
+        std::array<Touch,32> touches{};std::size_t touchCount{};
         std::array<IdentityEvent,256> identities{};std::size_t identityCount{};
         std::array<Pickup,64> pickups{};std::size_t pickupCount{};
         std::uint64_t queueFull{};
@@ -68,15 +70,21 @@ namespace scissors::weapon_blood {
         Sinks sinks; // resident: the engine's sources keep it until the game ends
 
         // ---- Report (game thread) ----
-        struct Counts {std::uint64_t wounds{},marks{},noIdentity{},notHeld{},noNode{},rekeyed{},pickedUp{},pickupRefused{};} counts;
+        // hand*: the hand rules' events that laid blood (knuckles, touches,
+        // holds, guard) and the marks they laid; handsDry: touches and holds
+        // where no fresh blood lay.
+        struct Counts {std::uint64_t wounds{},marks{},noIdentity{},notHeld{},noNode{},rekeyed{},pickedUp{},pickupRefused{},
+            knuckles{},touched{},held{},guard{},handMarks{},handsDry{};} counts;
         std::uint64_t lastReport{};
         void report() {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            if(!counts.wounds&&!counts.rekeyed&&!counts.pickedUp&&!counts.pickupRefused&&!queueFull)return;
-            spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} queueFull={}",
-                counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,queueFull);
+            if(!counts.wounds&&!counts.rekeyed&&!counts.pickedUp&&!counts.pickupRefused&&!counts.handMarks&&!counts.handsDry&&!queueFull)return;
+            spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} "
+                "hands: knuckles={} touches={} holds={} guard={} marks={} dry={} queueFull={}",
+                counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,
+                counts.knuckles,counts.touched,counts.held,counts.guard,counts.handMarks,counts.handsDry,queueFull);
             counts={};queueFull=0;
         }
 
@@ -217,6 +225,77 @@ namespace scissors::weapon_blood {
             return coat(m.contact,m.contact,kSplat+kSplatGrowth*severity,kSplatStrength+(1.0f-kSplatStrength)*severity);
         }
 
+        // ---- The player's hands ----
+        // Every hand mark lies on his skin within kHandReach of where it
+        // happened. Knuckles: kKnuckleRadius, plus kKnuckleGrowth at full
+        // severity. Touch and hold: fresh blood of wet w (at least kWetEnough)
+        // lays kTouchRadius plus kTouchGrowth w, strength kTouchStrength up to
+        // 1 at w = 1; a hand takes one touch every kTouchEveryMs, a hold one
+        // every kHoldEveryMs. Guard: a stab past kGuardShare of the blade's
+        // length lays kGuardRadius at kGuardStrength within kGuardReach of the
+        // guard, where the weapon hand grips.
+        constexpr float kHandReach=2.5f,kKnuckleRadius=1.0f,kKnuckleGrowth=0.6f,kKnuckleStrength=0.7f;
+        constexpr float kTouchRadius=0.9f,kTouchGrowth=0.8f,kTouchStrength=0.4f;
+        constexpr std::uint64_t kTouchEveryMs=250,kHoldEveryMs=500;
+        constexpr float kGuardShare=0.9f,kGuardRadius=1.2f,kGuardStrength=0.45f,kGuardReach=3.0f;
+        struct HandClock {std::uint64_t touched{},held{};};
+        std::array<HandClock,2> handClocks{};
+        RE::Actor* actorOf(std::uint32_t id) {
+            auto* form=id&&id!=kPlayer?RE::TESForm::GetFormByID(id):nullptr;
+            return form?form->As<RE::Actor>():nullptr;
+        }
+        void wetHand(RE::PlayerCharacter& player,RE::Actor& target,const Vec& point,std::uint64_t& counter) {
+            const float wet=surface_paint::wetBloodAt(target,point,kWetReach);
+            if(wet<kWetEnough){++counts.handsDry;return;}
+            counts.handMarks+=surface_paint::handSoak(player,point,kHandReach,kTouchRadius+kTouchGrowth*wet,kTouchStrength+(1.0f-kTouchStrength)*wet);
+            ++counter;
+        }
+        void knuckles(RE::PlayerCharacter& player,const Wound& w) {
+            if(!w.split) {
+                auto* target=actorOf(w.target);
+                if(!target||surface_paint::wetBloodAt(*target,w.point,kWetReach)<kWetEnough)return;
+            }
+            const float severity=std::clamp(w.severity,0.0f,1.0f);
+            counts.handMarks+=surface_paint::handSoak(player,w.point,kHandReach,kKnuckleRadius+kKnuckleGrowth*severity,kKnuckleStrength+(1.0f-kKnuckleStrength)*severity);
+            ++counts.knuckles;
+        }
+        void guardBlood(RE::PlayerCharacter& player,const Wound& w,RE::NiAVObject* node) {
+            const auto& m=w.mark;const auto& frame=node->world;
+            if(w.kind!=Kind::Stab||!m.blade||!(frame.scale>1e-4f))return;
+            if(w.phase!=native_melee::Phase::Skewer&&w.depth/frame.scale<kGuardShare*m.length)return;
+            const auto at=math::localPointToWorld(frame,sub(m.tip,mul(m.axis,m.length)));
+            counts.handMarks+=surface_paint::handSoak(player,at,kGuardReach,kGuardRadius,kGuardStrength);
+            ++counts.guard;
+        }
+        // Touches queued since the last update, and every hand ROCK says holds an NPC by his surface.
+        void touchesAndHolds(Services& services,RE::PlayerCharacter& player,std::uint64_t now) {
+            std::array<Touch,32> batch{};std::size_t count{};
+            {std::scoped_lock guard(lock);count=touchCount;std::copy_n(touches.begin(),count,batch.begin());touchCount=0;}
+            for(std::size_t i=0;i<count;++i) {
+                const auto& t=batch[i];
+                auto& clock=handClocks[t.hand&1];
+                if(now-clock.touched<kTouchEveryMs)continue;
+                auto* target=actorOf(t.target);
+                if(!target)continue;
+                clock.touched=now;
+                wetHand(player,*target,t.point,counts.touched);
+            }
+            if(!services.grab)return;
+            namespace grab=rock::api::grab;
+            for(std::uint32_t h=0;h<2;++h) {
+                auto& clock=handClocks[h];
+                if(now-clock.held<kHoldEveryMs)continue;
+                grab::HandInteractionState state{};
+                if(services.grab->getHandInteractionState(services.owner,h==0?rock::api::Hand::Right:rock::api::Hand::Left,&state)!=Status::Ok)continue;
+                const auto has=[&](grab::HandInteractionFlag f){return (state.flags&static_cast<std::uint32_t>(f))!=0;};
+                if(!has(grab::HandInteractionFlag::Valid)||state.phase!=grab::HandInteractionPhase::Holding||!has(grab::HandInteractionFlag::SurfaceAnchorValid))continue;
+                auto* target=actorOf(state.targetFormId);
+                if(!target)continue;
+                clock.held=now;
+                wetHand(player,*target,fromApi(state.surfaceAnchorGame),counts.held);
+            }
+        }
+
         void applyIdentities(RE::PlayerCharacter& player) {
             std::array<IdentityEvent,256> moved{};std::size_t movedCount{};
             std::array<Pickup,64> picked{};std::size_t pickedCount{};
@@ -271,24 +350,29 @@ namespace scissors::weapon_blood {
         }catch(...){identityReady=false;spdlog::error("Weapon blood: install failed; weapons take no blood");}
     }
     void wounded(const Wound& wound) noexcept {
-        if(!identityReady)return;
+        if(!identityReady&&!wound.hand)return;
         std::scoped_lock guard(lock);
         if(woundCount<wounds.size())wounds[woundCount++]=wound;else ++queueFull;
     }
+    void handTouch(std::uint32_t target,const RE::NiPoint3& point,std::uint32_t hand) noexcept {
+        std::scoped_lock guard(lock);
+        if(touchCount<touches.size())touches[touchCount++]={target,hand,point};else ++queueFull;
+    }
     void clearSession() noexcept {
         std::scoped_lock guard(lock);
-        woundCount=identityCount=pickupCount=0;
-        held={};spans={};
+        woundCount=identityCount=pickupCount=touchCount=0;
+        held={};spans={};handClocks={};
     }
-    void update() noexcept {
+    void update(Services& services) noexcept {
         try {
             auto* player=RE::PlayerCharacter::GetSingleton();
-            if(!identityReady||!player){surface_paint::heldItem({},nullptr);return;}
-            applyIdentities(*player);
-            auto* node=weaponNode(*player);
-            auto* item=equippedItem(*player,0);
-            const std::uint32_t form=item?item->item.object->GetFormID():0;
+            if(!player){surface_paint::heldItem({},nullptr);return;}
             const auto now=GetTickCount64();
+            touchesAndHolds(services,*player,now);
+            if(identityReady)applyIdentities(*player);
+            auto* node=identityReady?weaponNode(*player):nullptr;
+            auto* item=identityReady?equippedItem(*player,0):nullptr;
+            const std::uint32_t form=item?item->item.object->GetFormID():0;
             if(form!=held.form||now-held.checked>=kHeldCheckMs) {
                 held.form=form;held.checked=now;
                 held.key=item?heldIdentity(*player,*item,false):Key{};
@@ -298,10 +382,12 @@ namespace scissors::weapon_blood {
             {std::scoped_lock guard(lock);count=woundCount;std::copy_n(wounds.begin(),count,batch.begin());woundCount=0;}
             for(std::size_t i=0;i<count;++i) {
                 const auto& w=batch[i];
+                if(w.hand){knuckles(*player,w);continue;}
                 ++counts.wounds;
                 // Only the weapon ROCK's primary slot holds, the one under the Weapon node.
                 if(w.slot!=0||!item||w.weaponForm!=form){++counts.notHeld;continue;}
                 if(!node){++counts.noNode;continue;}
+                guardBlood(*player,w,node);
                 if(w.kind==Kind::Blunt&&!w.split) {
                     auto* target=RE::TESForm::GetFormByID(w.target);
                     auto* actor=target?target->As<RE::Actor>():nullptr;

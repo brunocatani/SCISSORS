@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeMeleeBridge.h"
+#include "Services.h"
 #include <RE/NetImmerse/NiPoint.h>
 #include <cstdint>
 
@@ -34,14 +35,30 @@
 //   only, and a downward smear without a surface walk is not blood running.
 // Shooting never bloodies a gun.
 //
-// Thread model: wounded and the identity event sinks only copy values into
-// locked queues (hit thread, engine event threads); update applies them on
-// the game thread, which alone touches surface paint and engine objects.
+// The player's hands (his own skinned shapes, FRIK's body: bare hands,
+// gloves, sleeves; surface paint classes each by what he wears there) take
+// blood, laid near the point on his skin nearest where it happened, never on
+// his hair, and never as a wound (Blood leaves the player unwounded):
+// knuckles: a bare-fist strike that split the skin or landed on fresh blood;
+// palm and fingers: a hand touching an NPC (any palm or finger contact
+//   PhysicalMelee records, a strike or not) or holding one (ROCK's grab, at
+//   its surface anchor, checked twice a second), where fresh blood or an open
+//   wound lies on his skin (surface_paint::wetBloodAt);
+// the weapon hand, a little: a stab driven to the guard (a skewer, or a depth
+//   within kGuardShare of the blade's length), at the guard.
+// Hand blood ages as all blood does and stays until its slot gives way; it
+// saves with the body paint (BPNT, the player as a saved form).
+//
+// Thread model: wounded, handTouch and the identity event sinks only copy
+// values into locked queues (hit thread, ROCK's update thread, engine event
+// threads); update applies them on the game thread, which alone touches
+// surface paint and engine objects.
 namespace scissors::weapon_blood {
     enum class Kind : std::uint8_t {Stab,Cut,Blunt};
     struct Wound {
-        std::uint32_t target{},weaponForm{},slot{},swing{};
+        std::uint32_t target{},weaponForm{},slot{},swing{};  // slot: the ROCK weapon slot, or the hand (0 right, 1 left) when hand is set
         Kind kind{};native_melee::Phase phase{};
+        bool hand{};           // a free hand's strike (bare fist): blood on its knuckles, not a weapon
         bool split{};          // a blunt blow that split his skin
         float depth{},severity{};
         RE::NiPoint3 point{};  // world, where it struck
@@ -49,10 +66,12 @@ namespace scissors::weapon_blood {
     };
     // kGameDataReady: verifies the identity natives and registers the event sinks.
     void install() noexcept;
-    // Hit thread: a player weapon strike that opened a wound (or drove a blade deeper).
+    // Hit thread: a player weapon or fist strike that opened a wound (or drove a blade deeper).
     void wounded(const Wound& wound) noexcept;
+    // Any thread: a palm or finger of the player's hand (0 right, 1 left) touching this actor at point (world).
+    void handTouch(std::uint32_t target,const RE::NiPoint3& point,std::uint32_t hand) noexcept;
     // Game thread, each Blood update before surface paint publishes.
-    void update() noexcept;
+    void update(Services& services) noexcept;
     // Game thread, first frame of a loaded or new game.
     void clearSession() noexcept;
 }

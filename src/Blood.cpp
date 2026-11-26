@@ -756,14 +756,22 @@ namespace scissors::blood {
             default:return false;
             }
         }
-        // Hit thread: a strike of the player's weapon that drew blood, for
-        // the weapon. An opening stroke counts when it reached the skin with
-        // a wound; a deep or skewering insertion always, as a stab.
+        // Hit thread: a strike of the player's weapon or bare fist that drew
+        // blood, for the weapon or the knuckles. An opening stroke counts when
+        // it reached the skin with a wound; a deep or skewering insertion of a
+        // blade always, as a stab.
         void weaponWound(const Hit& hit,const native_melee::Submitted& strike) {
             using Phase=native_melee::Phase;
             weapon_blood::Wound w{};
             w.target=hit.target;w.weaponForm=strike.weaponForm;w.slot=strike.weaponSlot;w.swing=hit.swing;
             w.phase=hit.phase;w.depth=hit.depth;w.severity=hit.plan.t;w.point=hit.point;w.mark=strike.mark;
+            w.hand=strike.unarmed;
+            if(w.hand) {
+                // A bare fist: its knuckles, only from a blow that reached the skin.
+                if(!opens(hit.phase)||!hit.skin||!hit.plan.valid||(hit.plan.spray!=Spray::Punch&&hit.plan.spray!=Spray::Blunt))return;
+                w.kind=weapon_blood::Kind::Blunt;w.split=splits(hit.plan.family);
+                weapon_blood::wounded(w);return;
+            }
             if(hit.phase==Phase::Deep||hit.phase==Phase::Skewer) {
                 if(!strike.mark.blade)return;
                 w.kind=weapon_blood::Kind::Stab;
@@ -825,9 +833,9 @@ namespace scissors::blood {
                     hit.prior=priorBlows(hit.target);
                     hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
                 }
-                // The player's weapon keeps the blood of a wound it opened, and
-                // of a blade driven deeper (weapon_blood).
-                if(strike&&strike->mark.weapon&&!strike->unarmed&&melee(hit.cause))weaponWound(hit,*strike);
+                // The player's weapon keeps the blood of a wound it opened and
+                // of a blade driven deeper, his fist's knuckles theirs (weapon_blood).
+                if(strike&&(strike->unarmed||strike->mark.weapon)&&melee(hit.cause))weaponWound(hit,*strike);
                 // Queued before its wound is placed: a hit the game thread never
                 // takes is not painted, so its wound keeps its decal (paints).
                 // The syringe has nothing for the game thread: its decal is its
@@ -2627,7 +2635,7 @@ namespace scissors::blood {
             {
                 const PartTimer timing{Part::Paint};
                 body_cuts::update();
-                weapon_blood::update();
+                weapon_blood::update(services);
                 surface_paint::restore();
                 surface_paint::publish();
                 world_paint::publish();
