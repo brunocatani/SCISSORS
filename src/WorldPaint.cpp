@@ -32,6 +32,13 @@ namespace scissors::world_paint {
         constexpr std::uint32_t kProbes=16;
         constexpr std::uint32_t kNoNode=0xFFFFFFFFu;
         constexpr float kWetSeconds=60.0f,kDrySeconds=180.0f;
+        // A stain shows on the drawn surface within this of its plane, and of
+        // its half size for a big one; a pool within it of its ground. The
+        // plane is the collision surface the drop landed on, which can lie a
+        // few units off what is drawn: the Quick Test Cell's floor is drawn 1-3
+        // units below its collision (bench trace), where a 1-unit tolerance hid
+        // every small drop.
+        constexpr float kSameSurface=4.0f,kSameSurfacePerHalf=0.35f;
         constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
 
         // ---- Shaders ----
@@ -41,7 +48,7 @@ namespace scissors::world_paint {
         // and hands it to the pixel shader with the eye's origin relative to
         // the stains' anchor.
         constexpr char kCommon[]=R"(
-cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; };
+cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; float4 surface; };
 struct VOut {
     float4 position : SV_POSITION;
     nointerpolation float4 i0 : TEXCOORD0; nointerpolation float4 i1 : TEXCOORD1;
@@ -127,7 +134,6 @@ Out main(VOut v) {
     if (!found && table.z == 0) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
-    bool traceAny = false, traceRound = false; float traceAnyOff = 0.0, traceAnyFacing = 1.0, traceRoundOff = 0.0, traceRoundFacing = 1.0;
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -146,16 +152,8 @@ Out main(VOut v) {
         Stain s = stains[nd.x];
         float3 d = p - s.centre.xyz;
         float halfWidth = s.centre.w, halfLength = s.normal.w;
-        {
-            float3 acrossT = cross(s.normal.xyz, s.along.xyz);
-            float2 uvT = float2(dot(d, acrossT) / halfWidth, dot(d, s.along.xyz) / halfLength);
-            if (all(abs(uvT) <= 1.0)) {
-                traceAny = true; traceAnyOff = dot(d, s.normal.xyz); traceAnyFacing = abs(dot(n, s.normal.xyz));
-                if (s.along.w < 11.5) { traceRound = true; traceRoundOff = traceAnyOff; traceRoundFacing = traceAnyFacing; }
-            }
-        }
         // The same surface: near the stain's plane and facing as it does.
-        if (abs(dot(d, s.normal.xyz)) > max(1.0, 0.35 * max(halfWidth, halfLength))) continue;
+        if (abs(dot(d, s.normal.xyz)) > max(surface.x, surface.y * max(halfWidth, halfLength))) continue;
         if (abs(dot(n, s.normal.xyz)) < 0.6) continue;
         float3 across = cross(s.normal.xyz, s.along.xyz);
         float2 uv = float2(dot(d, across) / halfWidth, dot(d, s.along.xyz) / halfLength);
@@ -187,7 +185,7 @@ Out main(VOut v) {
         uint first = (uint)pool.shape.z + (uint)i0.y * (uint)g + (uint)i0.x;
         float2 c00 = poolCells[first], c10 = poolCells[first + 1], c01 = poolCells[first + (uint)g], c11 = poolCells[first + (uint)g + 1];
         float2 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
-        if (abs(q.z - c.y) > 3.0) continue;
+        if (abs(q.z - c.y) > surface.x) continue;
         float slope = max(abs(c10.x - c00.x), abs(c01.x - c00.x)) / cell;
         float a = saturate(c.x / max(slope * footprint, 1e-4) + 0.5);
         if (a <= 0.0) continue;
@@ -200,21 +198,6 @@ Out main(VOut v) {
         keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
-    // TEMPORARY TRACE: a pixel a stain's rectangle covers, whatever its plane
-    // (left eye every stain, right eye round drops only), coloured by how far
-    // the rendered surface lies off the stain's plane: green within 1 unit,
-    // yellow 1-3 above, red more above, cyan 1-3 below, blue more below;
-    // magenta where it faces another way.
-    bool traceShow = v.origin.w < 0.5 ? traceAny : traceRound;
-    if (traceShow) {
-        float off = v.origin.w < 0.5 ? traceAnyOff : traceRoundOff;
-        float facing = v.origin.w < 0.5 ? traceAnyFacing : traceRoundFacing;
-        float3 c = abs(off) <= 1.0 ? float3(0, 1, 0) : (off > 3.0 ? float3(1, 0, 0) : (off > 1.0 ? float3(1, 1, 0) : (off < -3.0 ? float3(0, 0, 1) : float3(0, 1, 1))));
-        if (facing < 0.6) c = float3(1, 0, 1);
-        Out t;
-        t.albedo = float4(c, 1.0); t.material = float4(0, 0, 0, 0); t.specular = float4(0, 0, 0, 0);
-        return t;
-    }
     if (cover <= 0.004) discard;
     Out o;
     o.albedo = float4(colour / cover, cover);
@@ -337,7 +320,7 @@ Out main(VOut v) {
             // The box the shader accepts a pixel in: the rectangle across and
             // along the stain, and its plane's tolerance along the normal.
             const RE::NiPoint3 across{k.normal.y*k.along.z-k.normal.z*k.along.y,k.normal.z*k.along.x-k.normal.x*k.along.z,k.normal.x*k.along.y-k.normal.y*k.along.x};
-            const float plane=std::max(1.0f,0.35f*std::max(k.halfWidth,k.halfLength));
+            const float plane=std::max(kSameSurface,kSameSurfacePerHalf*std::max(k.halfWidth,k.halfLength));
             const auto reach=[&](float a,float l,float n){return std::fabs(a)*k.halfWidth+std::fabs(l)*k.halfLength+std::fabs(n)*plane+0.5f;};
             const float rx=reach(across.x,k.along.x,k.normal.x),ry=reach(across.y,k.along.y,k.normal.y),rz=reach(across.z,k.along.z,k.normal.z);
             const auto low=[&](float v,float r){return static_cast<std::int32_t>(std::floor((v-r)/kCube));};
@@ -454,7 +437,7 @@ Out main(VOut v) {
             if(!vertexCode||!pixelCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps)))return false;
-            D3D11_BUFFER_DESC constants{};constants.ByteWidth=64;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_BUFFER_DESC constants{};constants.ByteWidth=80;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             constants.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             if(FAILED(device->CreateBuffer(&constants,nullptr,&gpu.constants)))return false;
             if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView,false)||
@@ -577,10 +560,6 @@ Out main(VOut v) {
                 kept[index]=k;keptNext=(keptNext+1)%kMaxStains;
             }
             ++laid;
-            // TEMPORARY TRACE: the first stains laid, with their layer and size.
-            static std::uint32_t traced{};
-            if(traced<300){++traced;spdlog::info("WORLD_PAINT TRACE stain at=({:.1f},{:.1f},{:.1f}) up=({:.2f},{:.2f},{:.2f}) half={:.2f}x{:.2f} layer={}",
-                point.x,point.y,point.z,up.x,up.y,up.z,k.halfWidth,k.halfLength,k.layer);}
             if(!gridDue&&space==cubes.space) {
                 outgoing.recordAt.push_back(index);outgoing.records.push_back(recordOf(k));
                 file(index,false);
@@ -709,11 +688,12 @@ Out main(VOut v) {
                         !upload(c,gpu.poolCellBuffer,pools.cells.data(),pools.cells.size()*8)){++failures;return;}
                     gpu.poolsUploaded=pools.version;gpu.poolCount=static_cast<std::uint32_t>(pools.records.size());
                 }
-                const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];} constants{
+                const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];float surface[4];} constants{
                     {gpu.anchor[0],gpu.anchor[1],gpu.anchor[2],kCube},
                     {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
                     {publishedClock.load(std::memory_order_acquire),kWetSeconds,kDrySeconds,0.0f},
-                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor}};
+                    {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor},
+                    {kSameSurface,kSameSurfacePerHalf,0.0f,0.0f}};
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
                 D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
                 c->RSSetViewports(1,&viewport);
