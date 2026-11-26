@@ -130,4 +130,8 @@ namespace scissors::decals {
     // holds a node and meshes for every kept wound. Scene walks for limbs,
     // bones or body parts skip it: it grows without bound while decals stay.
     bool isDecalNode(const RE::NiAVObject* object) noexcept;
+    // Temporary trace of the vanilla environment blood decal: the decal
+    // manager's world-decal counter (manager +0x04, which AddDecal's world
+    // path raises for each accepted decal), 0 without the manager. Any thread.
+    std::int32_t worldDecalCount() noexcept;
 }
