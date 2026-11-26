@@ -1278,7 +1278,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // refused. Game side (publish): the hair slots and why some were left out.
         struct HairTrace {
             std::array<std::atomic<std::uint64_t>,7> site{},siteWaiting{};
-            std::array<std::atomic<std::uint64_t>,4> recordSite{},recordSiteOther{};std::atomic<std::uint64_t> groups{},groupsOther{},recordUnmapped{},recordNoGroup{};
+            std::array<std::atomic<std::uint64_t>,4> recordSite{},recordSiteOther{};std::atomic<std::uint64_t> groups{},groupsOther{},recordUnmapped{},recordNoGroup{},recordOutside{};
             std::atomic<std::uint64_t> overlayDepthWrite{},overlayNoDepthWrite{},strandDepthWrite{},strandNoDepthWrite{};
             std::atomic<std::uint64_t> otherThread{},pointerMatch{},pointerMatchOther{},nameMatch{},nameMatchOther{},hairNamed{},nameFaults{},waitingFrames{};
             std::atomic<std::uint32_t> otherThreadId{};
@@ -1389,8 +1389,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 for(std::size_t i=0;i<s.size();++i){s[i]=take(t.site[i]);w[i]=take(t.siteWaiting[i]);}
                 std::array<std::uint64_t,4> r{},o{};
                 for(std::size_t i=0;i<r.size();++i){r[i]=take(t.recordSite[i]);o[i]=take(t.recordSiteOther[i]);}
-                spdlog::info("HAIR_TRACE records={}/{}/{}/{} recordsOther={}/{}/{}/{} groups={} groupsOther={} recordUnmapped={} recordNoGroup={} overlayDepthWrite={} overlayNoDepthWrite={} strandDepthWrite={} strandNoDepthWrite={}",
-                    r[0],r[1],r[2],r[3],o[0],o[1],o[2],o[3],take(t.groups),take(t.groupsOther),take(t.recordUnmapped),take(t.recordNoGroup),
+                spdlog::info("HAIR_TRACE records={}/{}/{}/{} recordsOther={}/{}/{}/{} groups={} groupsOther={} recordUnmapped={} recordNoGroup={} recordOutside={} overlayDepthWrite={} overlayNoDepthWrite={} strandDepthWrite={} strandNoDepthWrite={}",
+                    r[0],r[1],r[2],r[3],o[0],o[1],o[2],o[3],take(t.groups),take(t.groupsOther),take(t.recordUnmapped),take(t.recordNoGroup),take(t.recordOutside),
                     take(t.overlayDepthWrite),take(t.overlayNoDepthWrite),take(t.strandDepthWrite),take(t.strandNoDepthWrite));
                 spdlog::info("HAIR_TRACE sites={}/{}/{}/{}/{}/{}/{} waiting={}/{}/{}/{}/{}/{}/{} waitingFrames={} paintThread={} otherThread={}(tid {}) pointerMatch={} pointerMatchOther={} nameMatch={} nameMatchOther={} hairNamed={} nameFaults={}"
                     " | refused notReady={} strandNoDepth={} strandNotGbuffer={} overlayGbuffer={} overlayNoTarget={} overlaySize={} noCamera={} bindFailed={}"
@@ -1491,10 +1491,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         std::array<ReplayGroup,kReplayGroupSites.size()> replayGroups{};
         std::array<RecordDraw,kRecordDrawSites.size()> recordDraws{};
         // The group this thread is replaying, for the length of its replay
-        // call: its passes and records, and how far its records have been drawn.
-        struct Replay {void* const* passes{};void* const* records{};std::uint32_t count{},cursor{};};
+        // call, and how far its records have been drawn. Its arrays are read
+        // at each record draw, never as the replay starts: the replay first
+        // has the pass list rebuild its cache when it changed (1428AAD50 on
+        // [group], 1428B0C40), which can replace the records and batches.
+        struct Arrays {void* const* passes{};void* const* records{};std::uint32_t count{};};
+        struct Replay {void* group{};void* const* records{};std::uint32_t cursor{};};
         thread_local Replay replay{};
-        Replay replayOf(void* group) {
+        Arrays arraysOf(void* group) {
             __try {
                 const auto* g=static_cast<const std::byte*>(group);
                 const void* owner=*reinterpret_cast<void* const*>(g);
@@ -1505,7 +1509,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 auto* const* passes=*reinterpret_cast<void* const* const*>(static_cast<const std::byte*>(owner)+kGroupPasses);
                 const std::int32_t count=ends[batches-1];
                 if(!passes||count<=0)return {};
-                return {passes,records,static_cast<std::uint32_t>(count),0};
+                return {passes,records,static_cast<std::uint32_t>(count)};
             }__except(EXCEPTION_EXECUTE_HANDLER) {return {};}
         }
         // Whether the published frame holds hair, so other draws pass at once.
@@ -1623,11 +1627,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
         // A replayed record's pass, found from where the last one was.
         void afterRecordDraw(void* record,std::uint32_t site,bool onPaintThread) {
+            const Arrays now=arraysOf(replay.group);
+            if(!now.records){hairTrace.recordNoGroup.fetch_add(1,std::memory_order_relaxed);return;}
+            if(now.records!=replay.records){replay.records=now.records;replay.cursor=0;}
             std::uint32_t i=replay.cursor;
-            while(i<replay.count&&replay.records[i]!=record)++i;
-            if(i>=replay.count){hairTrace.recordUnmapped.fetch_add(1,std::memory_order_relaxed);return;}
+            while(i<now.count&&now.records[i]!=record)++i;
+            if(i>=now.count){hairTrace.recordUnmapped.fetch_add(1,std::memory_order_relaxed);return;}
             replay.cursor=i+1;
-            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<const std::byte*>(replay.passes[i])+kPassGeometry),site,onPaintThread);
+            afterGeometryDraw(*reinterpret_cast<void* const*>(static_cast<const std::byte*>(now.passes[i])+kPassGeometry),site,onPaintThread);
         }
         bool guardedAfterRecordDraw(void* record,std::uint32_t site,bool onPaintThread) {
             __try {afterRecordDraw(record,site,onPaintThread);return true;}
@@ -1636,7 +1643,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // At 1428AA8D0's calls: the group's arrays for its record draws.
         template<std::size_t N> void replayGroup(void* group,std::uintptr_t flag,void* context) {
             const Replay outer=replay;
-            replay=group?replayOf(group):Replay{};
+            replay=Replay{group};
             const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
             (onPaintThread?hairTrace.groups:hairTrace.groupsOther).fetch_add(1,std::memory_order_relaxed);
             replayGroups[N](group,flag,context);
@@ -1646,7 +1653,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             recordDraws[N](renderer,record,state);
             const bool onPaintThread=GetCurrentThreadId()==paintThread.load(std::memory_order_relaxed);
             (onPaintThread?hairTrace.recordSite[N]:hairTrace.recordSiteOther[N]).fetch_add(1,std::memory_order_relaxed);
-            if(!replay.records){if(onPaintThread)hairTrace.recordNoGroup.fetch_add(1,std::memory_order_relaxed);return;}
+            if(!replay.group){if(onPaintThread)hairTrace.recordOutside.fetch_add(1,std::memory_order_relaxed);return;}
             if(!record||!hairWaiting.load(std::memory_order_relaxed))return;
             if(!guardedAfterRecordDraw(record,static_cast<std::uint32_t>(7+N),onPaintThread))++hairFaults;
         }
