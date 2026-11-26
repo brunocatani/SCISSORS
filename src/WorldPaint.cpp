@@ -127,6 +127,7 @@ Out main(VOut v) {
     if (!found && table.z == 0) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
+    bool traceInside = false; float traceLayer = 0.0, traceMip0 = 0.0, traceProd = 0.0, traceLod = 0.0;
     if (found) {
     // The surface's facing from the smaller neighbour step on each axis.
     float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
@@ -156,6 +157,8 @@ Out main(VOut v) {
         float2 gy = float2(dot(pdy, across) / halfWidth, -dot(pdy, s.along.xyz) / halfLength) * 0.5;
         float4 texel = art.SampleGrad(artSampler, float3(st, s.along.w), gx, gy);
         float a = texel.a * s.look.y;
+        traceInside = true; traceLayer = s.along.w; traceMip0 = art.SampleLevel(artSampler, float3(st, s.along.w), 0).a;
+        traceProd = texel.a; traceLod = log2(max(max(length(gx), length(gy)) * 256.0, 1e-4));
         float w = wetness(s.look.x);
         colour += keep * a * pow(saturate(texel.rgb), 2.2) * lerp(0.55, 1.0, w);
         wet = max(wet, a * w);
@@ -191,6 +194,19 @@ Out main(VOut v) {
         keep *= 1.0 - a;
     }
     float cover = 1.0 - keep;
+    // TEMPORARY TRACE: a pixel inside a stain's rectangle shows, in the left
+    // eye, its layer's family range (red round drops, green tailed and
+    // grazing, blue other world families, white past them) and, in the right
+    // eye, red where its art at mip 0 is covered, green where the sampled
+    // coverage is, blue where the footprint's mip passes 4.
+    if (traceInside) {
+        Out t;
+        float3 c = v.origin.w < 0.5
+            ? (traceLayer < 11.5 ? float3(1, 0, 0) : (traceLayer < 31.5 ? float3(0, 1, 0) : (traceLayer < 71.5 ? float3(0, 0, 1) : float3(1, 1, 1))))
+            : float3(traceMip0 > 0.5 ? 1.0 : 0.0, traceProd > 0.5 ? 1.0 : 0.0, traceLod > 4.0 ? 1.0 : 0.0);
+        t.albedo = float4(c, 1.0); t.material = float4(0, 0, 0, 0); t.specular = float4(0, 0, 0, 0);
+        return t;
+    }
     if (cover <= 0.004) discard;
     Out o;
     o.albedo = float4(colour / cover, cover);
@@ -553,6 +569,10 @@ Out main(VOut v) {
                 kept[index]=k;keptNext=(keptNext+1)%kMaxStains;
             }
             ++laid;
+            // TEMPORARY TRACE: the first stains laid, with their layer and size.
+            static std::uint32_t traced{};
+            if(traced<300){++traced;spdlog::info("WORLD_PAINT TRACE stain at=({:.1f},{:.1f},{:.1f}) up=({:.2f},{:.2f},{:.2f}) half={:.2f}x{:.2f} layer={}",
+                point.x,point.y,point.z,up.x,up.y,up.z,k.halfWidth,k.halfLength,k.layer);}
             if(!gridDue&&space==cubes.space) {
                 outgoing.recordAt.push_back(index);outgoing.records.push_back(recordOf(k));
                 file(index,false);
