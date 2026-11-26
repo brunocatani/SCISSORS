@@ -1925,9 +1925,55 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // depth it writes is not the one this composition gives, so the scene
         // test passes on only a few hundred of the shape's pixels; the engine's
         // b2 does not hold vs0099's 14 rows here either.
+        // Trace (held weapon): what the engine left bound at a held draw, every
+        // 5 s: the VS, every VS constant buffer's size, the viewports, b2's
+        // first seven rows and b12's eye 0 view-projection and both origins
+        // (read back through a staging copy), beside the shape's world rows as
+        // the rigid VS composes them.
+        ID3D11Buffer* traceStaging{};std::uint64_t lastHeldTrace{};
+        void traceHeld(ID3D11DeviceContext* c,const DrawShape& d) {
+            const auto now=GetTickCount64();
+            if(now-lastHeldTrace<5000)return;
+            lastHeldTrace=now;
+            if(!traceStaging) {
+                ID3D11Device* device{};c->GetDevice(&device);
+                if(!device)return;
+                D3D11_BUFFER_DESC desc{};desc.ByteWidth=2048;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                const auto made=device->CreateBuffer(&desc,nullptr,&traceStaging);device->Release();
+                if(FAILED(made))return;
+            }
+            ID3D11VertexShader* vs{};c->VSGetShader(&vs,nullptr,nullptr);
+            ID3D11Buffer* cbs[14]{};c->VSGetConstantBuffers(0,14,cbs);
+            std::string slots,rows;
+            UINT sizes[14]{};
+            for(UINT i=0;i<14;++i)if(cbs[i]){D3D11_BUFFER_DESC b{};cbs[i]->GetDesc(&b);sizes[i]=b.ByteWidth;slots+=fmt::format(" b{}={}",i,b.ByteWidth);}
+            D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewports=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+            c->RSGetViewports(&viewports,vp);
+            if(cbs[2]&&cbs[12]) {
+                const D3D11_BOX box2{0,0,0,std::min(sizes[2],288u),1,1},box12{0,0,0,std::min(sizes[12],1232u),1,1};
+                c->CopySubresourceRegion(traceStaging,0,0,0,0,cbs[2],0,&box2);
+                c->CopySubresourceRegion(traceStaging,0,512,0,0,cbs[12],0,&box12);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if(SUCCEEDED(c->Map(traceStaging,0,D3D11_MAP_READ,0,&mapped))) {
+                    const auto* o=static_cast<const float*>(mapped.pData);const auto* k=o+128;
+                    const auto row=[](const float* r){return fmt::format("({:.4f},{:.4f},{:.4f},{:.4f})",r[0],r[1],r[2],r[3]);};
+                    for(UINT r=0;r<7&&16*(r+1)<=sizes[2];++r)rows+=fmt::format(" b2[{}]={}",r,row(o+4*r));
+                    for(const UINT r:{12u,13u,14u,15u,59u,60u})if(16*(r+1)<=sizes[12])rows+=fmt::format(" b12[{}]={}",r,row(k+4*r));
+                    c->Unmap(traceStaging,0);
+                }
+            }
+            const auto& w=d.shape->world;
+            std::string world;
+            for(int r=0;r<3;++r)world+=fmt::format(" ({:.4f},{:.4f},{:.4f},{:.4f})",w.rotate.entry[r][0]*w.scale,w.rotate.entry[r][1]*w.scale,w.rotate.entry[r][2]*w.scale,(&w.translate.x)[r]);
+            spdlog::info("HELD_DRAW shape='{}' vs={} viewports={} vp0=({:.0f},{:.0f},{:.0f}x{:.0f} depth {:.4f}..{:.4f}) cbs:{}{}; shape world:{}",d.name,static_cast<const void*>(vs),viewports,
+                vp[0].TopLeftX,vp[0].TopLeftY,vp[0].Width,vp[0].Height,vp[0].MinDepth,vp[0].MaxDepth,slots,rows,world);
+            for(auto*& b:cbs)release(b);
+            release(vs);
+        }
         void drawHeld(const DrawShape& d,const Snapshot& frame) {
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
+            traceHeld(c,d);
             const bool stereoView=stereo();
             ID3D11RenderTargetView* bound[4]{};ID3D11DepthStencilView* depth{};
             c->OMGetRenderTargets(4,bound,&depth);

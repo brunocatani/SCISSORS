@@ -48,6 +48,51 @@ namespace scissors {
             }
             return nullptr;
         }
+        // Trace (blade sources): every ROCK source of a newly equipped weapon,
+        // its bounds and the support points along its long axis (away from the
+        // grip) and tilted 15, 30, 50 and 70 degrees toward each edge (the
+        // middle extent) and each flat (the thinnest), so the tip's taper reads
+        // from the log. Once per weapon generation, on the weapon update.
+        void traceSources(Services& api,std::uint32_t slot,const ni::WeaponFrame& frame) {
+            std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
+            if(api.native->copyWeaponSources(api.owner,slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return;
+            count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
+            const RE::NiPoint3 grip=frame.primaryGripValid?fromApi(frame.primaryGripLocal):RE::NiPoint3{};
+            for(std::uint32_t i=0;i<count;++i) {
+                const auto query=[&](const RE::NiPoint3& d,ni::SourceGeometry& g) {
+                    const rock::api::Point3 asked{d.x,d.y,d.z};
+                    return api.native->getSourceGeometry(api.owner,slot,sources[i].body,&asked,&g)==Status::Ok&&g.valid&&g.boundsLocal.valid;
+                };
+                ni::SourceGeometry g{};
+                if(!query(RE::NiPoint3{0,1,0},g))continue;
+                const auto inWeapon=fromApi(g.sourceInWeapon);
+                const auto lo=fromApi(g.boundsLocal.min),hi=fromApi(g.boundsLocal.max);
+                const RE::NiPoint3 extent=hi-lo;
+                int longest=0,thinnest=0;
+                for(int k=1;k<3;++k){if((&extent.x)[k]>(&extent.x)[longest])longest=k;if((&extent.x)[k]<(&extent.x)[thinnest])thinnest=k;}
+                const int across=longest==thinnest?0:3-longest-thinnest;
+                const auto gripSource=math::worldPointToLocal(inWeapon,grip);
+                const float gl=(&gripSource.x)[longest];
+                const float sign=(&hi.x)[longest]-gl>=gl-(&lo.x)[longest]?1.0f:-1.0f;
+                RE::NiPoint3 tip{},edge{},flat{};(&tip.x)[longest]=sign;(&edge.x)[across]=1.0f;(&flat.x)[thinnest]=1.0f;
+                std::string supports;
+                const auto add=[&](const char* label,const RE::NiPoint3& d) {
+                    ni::SourceGeometry s{};
+                    if(query(d,s))supports+=fmt::format(" {}=({:.3f},{:.3f},{:.3f})",label,s.supportPointLocal.x,s.supportPointLocal.y,s.supportPointLocal.z);
+                };
+                add("tip",tip);
+                for(const float degrees:{15.0f,30.0f,50.0f,70.0f}) {
+                    const float r=degrees*0.017453293f,c=std::cos(r),s=std::sin(r);
+                    const auto n=static_cast<int>(degrees);
+                    add(fmt::format("edge+{}",n).c_str(),tip*c+edge*s);add(fmt::format("edge-{}",n).c_str(),tip*c-edge*s);
+                    add(fmt::format("flat+{}",n).c_str(),tip*c+flat*s);add(fmt::format("flat-{}",n).c_str(),tip*c-flat*s);
+                }
+                spdlog::info("BLADE_SOURCE slot={} form={:08X} source='{}' triangles={} bounds=({:.3f},{:.3f},{:.3f})-({:.3f},{:.3f},{:.3f}) scale={:.4f} "
+                    "inWeapon=({:.2f},{:.2f},{:.2f}) grip=({:.2f},{:.2f},{:.2f}) axes long={}{} edge={} flat={}{}",
+                    slot,frame.form,sources[i].name,g.triangleCount,lo.x,lo.y,lo.z,hi.x,hi.y,hi.z,inWeapon.scale,inWeapon.translate.x,inWeapon.translate.y,inWeapon.translate.z,
+                    gripSource.x,gripSource.y,gripSource.z,sign>0.0f?'+':'-',"XYZ"[longest],"XYZ"[across],"XYZ"[thinnest],supports);
+            }
+        }
     }
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;_family=blade::Family::None;
@@ -60,6 +105,7 @@ namespace scissors {
         if(!frame.form)return Surface::None;
         if(_generation!=frame.generation||_form!=frame.form) {
             _generation=frame.generation;_form=frame.form;_source=ni::kInvalidBody;
+            if(_striker==Striker::Weapon)traceSources(api,_index,frame);
             const auto owner=native_melee::classify(frame.form);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
