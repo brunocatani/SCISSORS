@@ -169,12 +169,11 @@ Out main(VOut v) {
     float crusted = 0.0, crustMost = 0.0;
     float2 crackAt = float2(0, 0);
     if (found) {
-    // The surface's facing from the smaller neighbour step on each axis.
-    float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
-    float3 u = positionAt(px - int2(0, 1), v), b = positionAt(px + int2(0, 1), v);
-    float3 sx = length(r - p) < length(p - l) ? r - p : p - l;
-    float3 sy = length(b - p) < length(p - u) ? b - p : p - u;
-    float3 n = normalize(cross(sx, sy));
+    // The surface's facing, found for the first stain whose plane the pixel
+    // lies on: four more depth reads, which most pixels of a cube that holds
+    // stains (on another surface, or all gone) never need.
+    float3 n = float3(0, 0, 1);
+    bool faced = false;
     // The cube's list, newest stain first. Sequences fall along a list; one
     // that does not, or is older than the oldest kept stain (table.w), is a
     // node reused or a stain gone, and the list ends there.
@@ -188,6 +187,15 @@ Out main(VOut v) {
         float halfWidth = s.centre.w, halfLength = s.normal.w;
         // The same surface: near the stain's plane and facing as it does.
         if (abs(dot(d, s.normal.xyz)) > max(surface.x, surface.y * max(halfWidth, halfLength))) continue;
+        if (!faced) {
+            // From the smaller neighbour step on each axis.
+            float3 l = positionAt(px - int2(1, 0), v), r = positionAt(px + int2(1, 0), v);
+            float3 u = positionAt(px - int2(0, 1), v), b = positionAt(px + int2(0, 1), v);
+            float3 sx = length(r - p) < length(p - l) ? r - p : p - l;
+            float3 sy = length(b - p) < length(p - u) ? b - p : p - u;
+            n = normalize(cross(sx, sy));
+            faced = true;
+        }
         if (abs(dot(n, s.normal.xyz)) < 0.6) continue;
         float3 across = cross(s.normal.xyz, s.along.xyz);
         float2 uv = float2(dot(d, across) / halfWidth, dot(d, s.along.xyz) / halfLength);
