@@ -201,7 +201,7 @@
               "valueType": "bool",
               "id": "deathFalls",
               "text": "Death Falls",
-              "help": "A dying NPC fights the fall for about a second: his knees give way, a hand may go to the wound or reach out toward the fall, and he may struggle once down. Needs Shot Impacts. Off: the game's own dead ragdoll.",
+              "help": "A killed NPC drops limp, with nothing holding him up. A hand may go to the wound, he may struggle once down, and the game's throw along the killing blow is cut to Death Throw for every NPC. Needs Shot Impacts. Off: the game's own dead ragdoll and throw.",
               "default": true,
               "enabledWhen": { "setting": "shotImpacts", "equals": true },
               "storage": { "path": ["ActiveRagdoll", "ActiveRagdollDeathFalls"] }
@@ -220,7 +220,7 @@
               "type": "slider",
               "valueType": "float",
               "text": "Death Throw",
-              "help": "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it.",
+              "help": "How much of the game's throw along a killing blow a body keeps, for every NPC; 1 is all of it. Very heavy hits keep all of it.",
               "default": 0.2,
               "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
               "enabledWhen": { "setting": "deathFalls", "equals": true },
@@ -358,15 +358,6 @@
               "default": 0.7,
               "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
               "storage": { "path": ["RagdollReactions", "RagdollClutchChance"] }
-            },
-            {
-              "type": "slider",
-              "valueType": "float",
-              "text": "Death Support",
-              "help": "How long and how hard a dying NPC's legs hold him up; 0 drops him at once. Applies to later deaths.",
-              "default": 1.0,
-              "valueOptions": { "min": 0.0, "max": 1.5, "step": 0.1 },
-              "storage": { "path": ["RagdollReactions", "RagdollDeathSupport"] }
             },
             {
               "type": "slider",

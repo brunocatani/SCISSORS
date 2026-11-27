@@ -40,10 +40,6 @@ RagdollHunch = 1.0
 ## Range: 0 to 1.
 RagdollClutchChance = 0.7
 
-## How long and how hard a dying NPC's legs hold him up; 0 drops him at once. Applies to later deaths.
-## Range: 0 to 1.5.
-RagdollDeathSupport = 1.0
-
 ## The chance that a dying NPC's hand goes to the wound. Applies to later deaths.
 ## Range: 0 to 1.
 RagdollDeathClutchChance = 0.75

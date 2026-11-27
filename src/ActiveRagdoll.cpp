@@ -461,7 +461,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // Update thread only: filled by Runtime::update as owners die.
         std::array<Death,kMaxDeaths> deaths{};std::size_t deathCount{};
-        void noteDeath(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& rootVelocity) noexcept {if(deathCount<deaths.size())deaths[deathCount++]={handle,form,rootVelocity};}
+        void noteDeath(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {if(deathCount<deaths.size())deaths[deathCount++]={handle,form};}
         void clearInputs(std::size_t owner) noexcept;
         // What the drive changed in one palette track to loosen bones: the
         // entries in use before (base), after (count), and each loose bone with
@@ -3180,8 +3180,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // (release removes only while SCISSORS still holds the owner), never
             // left in the world undriven for the native add to find.
             if(actor->IsDead(false)) {
-                const auto moving=rootVelocities[static_cast<std::size_t>(&slot-_owned.data())].load(std::memory_order_relaxed);
-                noteDeath(actor->GetHandle(),slot.form,{bitsFloat(static_cast<std::uint32_t>(moving)),bitsFloat(static_cast<std::uint32_t>(moving>>32)),0.0f});
+                noteDeath(actor->GetHandle(),slot.form);
                 release(slot,true,"dead");continue;
             }
             // release() empties the slot: the form is kept for the block.

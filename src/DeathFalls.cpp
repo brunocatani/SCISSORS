@@ -23,31 +23,19 @@ namespace scissors::death_falls {
         constexpr float kGravity=9.81f;
         // A hit noticed before the death is confirmed, or a dead ragdoll that never turns up.
         constexpr float kUnconfirmedSeconds=0.5f,kWaitSeconds=1.0f;
-        // The fall: how long the support lasts and how much of his weight it carries at first.
-        constexpr float kFallSecondsMin=1.0f,kFallSecondsMax=1.5f,kSupportMin=0.7f,kSupportMax=0.9f;
-        // Running deaths carry their speed into the ground (m/s).
-        constexpr float kCatchSpeed=4.0f,kCatchRange=4.0f;
-        // Torso over the feet: acceleration per metre off and per m/s, cap.
-        constexpr float kUprightMin=0.5f,kUprightMax=0.8f,kUprightKp=30.0f,kUprightKd=7.0f,kUprightCap=15.0f;
-        // Knees forward as the support fades (m/s^2).
-        constexpr float kKneeStart=2.0f,kKneeEnd=14.0f;
-        // Down: the pelvis this low over the ground the feet stood on.
-        constexpr float kDownHeight=0.38f;
+        // Down: the pelvis this low over the ground the feet stood on, or this long after the death
+        // (a body hung on something never gets that low).
+        constexpr float kDownHeight=0.38f,kFallSeconds=1.5f;
         // A hand on its way: acceleration per metre off and per m/s, cap. Bodies share the arm's weight.
         constexpr float kReachKp=70.0f,kReachKd=11.0f,kReachCap=70.0f;
         // How long after he is down the clutch and the spasms fade.
         constexpr float kDyingSecondsMin=2.0f,kDyingSecondsMax=5.0f;
-        // The free hand braces toward the fall once he leans this far (radians).
-        constexpr float kBraceLean=0.45f,kBraceFull=0.9f;
         // Spasms: time between them and the speed they give a limb.
         constexpr float kSpasmGapMin=0.2f,kSpasmGapMax=0.7f,kSpasmSpeedMin=0.8f,kSpasmSpeedMax=2.2f;
         // The killing hit: impulse per point of damage for a 4 kg body, by the square root of its mass, as a live hit but less.
         constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
-        // Hit this hard, no fight at all; a head shot gets almost none.
-        constexpr float kOverwhelmDamage=120.0f,kHeadFallSeconds=0.3f,kHeadSupport=0.3f;
-        // A throw: the whole body this much faster along the hit than he was moving (m/s),
-        // looked for this long into the fall, because it can arrive a few frames after the first.
-        constexpr float kThrowSpeed=1.5f,kThrowSeconds=0.3f;
+        // Hit this hard, no fight at all.
+        constexpr float kOverwhelmDamage=120.0f;
         constexpr float kWoundReach=0.45f,kTraceSeconds=0.1f;
         // The struggle: how long each kind of death fights (s) and how hard (share of full effort).
         constexpr float kLoudSecondsMin=6.0f,kLoudSecondsMax=14.0f,kQuietSecondsMin=3.0f,kQuietSecondsMax=7.0f,kLoudEffort=1.0f,kQuietEffort=0.65f;
@@ -103,8 +91,8 @@ namespace scissors::death_falls {
         }
         return nullptr;
     }
-    void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& rootVelocity) noexcept {
-        if(auto* fall=claim(handle,form)){fall->confirmed=true;fall->walked=rootVelocity;}
+    void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {
+        if(auto* fall=claim(handle,form))fall->confirmed=true;
     }
     void Runtime::hit(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& point,const RE::NiPoint3& direction,float damage) noexcept {
         auto* fall=claim(handle,form);
@@ -159,10 +147,6 @@ namespace scissors::death_falls {
             if(!fall.confirmed||!root||!actor->IsDead(false)||!collect(api,fall,root))continue;
             fall.root=reinterpret_cast<std::uintptr_t>(root);
             const float heading=actor->data.angle.z;fall.forward={std::sin(heading),std::cos(heading),0.0f};
-            const float hold=Configuration::instance().tuning(config::Number::DeathSupport);
-            fall.fallSeconds=between(fall.random,kFallSecondsMin,kFallSecondsMax)*hold;
-            fall.support=(std::min)(between(fall.random,kSupportMin,kSupportMax)*hold,1.0f);
-            fall.upright=(std::min)(between(fall.random,kUprightMin,kUprightMax)*hold,1.0f);
             fall.dyingSeconds=between(fall.random,kDyingSecondsMin,kDyingSecondsMax);
             fall.spasm=between(fall.random,0.0f,1.0f)<Configuration::instance().tuning(config::Number::DeathSpasmChance)?1.0f:0.0f;
             fall.nextSpasm=between(fall.random,kSpasmGapMin,kSpasmGapMax);
@@ -235,8 +219,6 @@ namespace scissors::death_falls {
                 const bool first=fall.wound==kParts;
                 if(first) {
                     fall.wound=nearest<kParts?nearest:Chest;
-                    if(fall.wound==Head||fall.wound==Neck){fall.fallSeconds=kHeadFallSeconds;fall.support*=kHeadSupport;fall.upright*=kHeadSupport;}
-                    if(fall.damage>=kOverwhelmDamage)fall.support=0.0f;
                     if(fall.wound!=Head&&clutchable(fall.wound)&&between(fall.random,0.0f,1.0f)<Configuration::instance().tuning(config::Number::DeathClutchChance)) {
                         float nearestHand=1.0e6f;
                         for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
@@ -245,7 +227,7 @@ namespace scissors::death_falls {
                             if(d<nearestHand){nearestHand=d;fall.grip=hand;}
                         }
                     }
-                    say(fall,"began",fall.damage,fall.support,fall.fallSeconds);
+                    say(fall,"began",fall.damage,mass,s[Pelvis].at.z-fall.ground);
                 }
                 if(!fall.pushed&&nearest<kParts) {
                     const float strength=std::clamp(kPushPerDamage*fall.damage,kMinPush,kMaxPush);
@@ -259,15 +241,14 @@ namespace scissors::death_falls {
             fall.elapsed+=delta;
             const auto up=unit(sub(s[Chest].at,s[Pelvis].at),{0.0f,0.0f,1.0f});
             const float lean=std::acos(std::clamp(up.z,-1.0f,1.0f));
-            const float t=std::clamp(fall.elapsed/(std::max)(fall.fallSeconds,0.05f),0.0f,1.0f);
-            // The whole body's own speed, and the line of the last hit.
-            Vec momentum{};
-            for(std::size_t part=0;part<kParts;++part)if(s[part].live)momentum=add(momentum,mul(s[part].velocity,fall.bodies[part].mass));
-            const Vec whole=mul(momentum,mass>0.0f?1.0f/mass:0.0f);
-            const Vec hitLine=unit({fall.direction.x,fall.direction.y,0.0f},{});
-            // Evidence under telemetry: how the support holds him up.
+            // Evidence under telemetry: how he falls.
             if(tracing.load(std::memory_order_relaxed)&&(fall.nextTrace-=delta)<=0.0f) {
                 fall.nextTrace=kTraceSeconds;
+                // The whole body's own speed, and the line of the last hit.
+                Vec momentum{};
+                for(std::size_t part=0;part<kParts;++part)if(s[part].live)momentum=add(momentum,mul(s[part].velocity,fall.bodies[part].mass));
+                const Vec whole=mul(momentum,mass>0.0f?1.0f/mass:0.0f);
+                const Vec hitLine=unit({fall.direction.x,fall.direction.y,0.0f},{});
                 // The fastest hand or foot against the pelvis: how much he moves on his own.
                 float limbs=0.0f;
                 for(const std::size_t end:{std::size_t{HandR},std::size_t{HandL},std::size_t{FootR},std::size_t{FootL}})
@@ -275,54 +256,7 @@ namespace scissors::death_falls {
                 if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
                     std::hypot(whole.x,whole.y),dot(whole,hitLine),limbs};
             }
-            // See DeathFalls.h: most of a thrown body's speed goes back, the same on every body.
-            if(!fall.throwTaken&&fall.wound<kParts&&fall.elapsed<kThrowSeconds&&fall.damage<kOverwhelmDamage) {
-                const Vec walked=mul({fall.walked.x,fall.walked.y,0.0f},toHavok);
-                const float thrown=dot(sub(whole,walked),hitLine);
-                if(thrown>kThrowSpeed) {
-                    const float taken=thrown*(1.0f-std::clamp(Configuration::instance().tuning(config::Number::DeathThrow),0.0f,1.0f));
-                    for(std::size_t part=0;part<kParts;++part) {
-                        if(!s[part].live)continue;
-                        push(part,mul(hitLine,-taken*fall.bodies[part].mass));
-                        s[part].velocity=add(s[part].velocity,mul(hitLine,-taken));
-                    }
-                    fall.throwTaken=true;
-                    say(fall,"throw taken back",thrown,taken,fall.elapsed);
-                }
-            }
-
-            if(fall.stage==Stage::Falling) {
-                Vec feet{};float feetCount=0.0f;
-                for(const std::size_t foot:{std::size_t{FootR},std::size_t{FootL}})if(s[foot].live){feet=add(feet,s[foot].at);feetCount+=1.0f;}
-                if(feetCount>0.0f)feet=mul(feet,1.0f/feetCount);else feet=s[Pelvis].at;
-                const float speed=std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y);
-                const float help=1.0f-std::clamp((speed-kCatchSpeed)/kCatchRange,0.0f,1.0f);
-                const float left=1.0f-t;
-                // Support: of his weight, under the pelvis and chest.
-                const float carry=fall.support*left*help*mass*kGravity*delta;
-                push(Pelvis,{0.0f,0.0f,carry*0.6f});push(Chest,{0.0f,0.0f,carry*0.4f});
-                // Over the feet.
-                const auto uprightOf=[&](std::size_t part,float share) {
-                    if(!s[part].live)return;
-                    const float strength=fall.upright*left*help*share;
-                    Vec accel{(feet.x-s[part].at.x)*kUprightKp-s[part].velocity.x*kUprightKd,(feet.y-s[part].at.y)*kUprightKp-s[part].velocity.y*kUprightKd,0.0f};
-                    if(const float size=length(accel);size>kUprightCap)accel=mul(accel,kUprightCap/size);
-                    push(part,mul(accel,strength*fall.bodies[part].mass*delta));
-                };
-                uprightOf(Chest,1.0f);uprightOf(Pelvis,0.7f);uprightOf(Spine2,0.7f);
-                // Knees: forward as the support fades, against the pelvis and feet.
-                if(fall.support>0.0f) {
-                    const float accel=kKneeStart+(kKneeEnd-kKneeStart)*t;
-                    const auto knee=[&](std::size_t thigh,std::size_t calf,std::size_t foot) {
-                        if(!s[thigh].live||!s[calf].live)return;
-                        const auto impulse=mul(fall.forward,accel*(fall.bodies[thigh].mass+fall.bodies[calf].mass)*delta);
-                        push(calf,mul(impulse,0.5f));push(thigh,mul(impulse,0.5f));
-                        push(Pelvis,mul(impulse,-0.6f));push(foot,mul(impulse,-0.4f));
-                    };
-                    knee(ThighR,CalfR,FootR);knee(ThighL,CalfL,FootL);
-                }
-            }
-            // Each hand on the way somewhere carries its arm's weight, paid by the chest.
+            // A hand on its way somewhere carries its arm's weight, paid by the chest.
             const auto reach=[&](std::size_t hand,const Vec& target,const Vec& targetVelocity,std::size_t against,float strength) {
                 if(!s[hand].live||!(strength>0.0f))return;
                 const std::size_t fore=kParent[hand],upper=kParent[fore];
@@ -336,22 +270,11 @@ namespace scissors::death_falls {
             const float fade=fall.stage==Stage::Down?1.0f-std::clamp((fall.elapsed-fall.downAt)/fall.dyingSeconds,0.0f,1.0f):1.0f;
             if(fall.grip<kParts&&fall.wound<kParts&&s[fall.wound].live)
                 reach(fall.grip,s[fall.wound].at,s[fall.wound].velocity,fall.wound,fade);
-            if(fall.stage==Stage::Falling&&fall.support>0.0f&&lean>kBraceLean) {
-                const float strength=std::clamp((lean-kBraceLean)/(kBraceFull-kBraceLean),0.0f,1.0f);
-                const auto fallsTo=unit({s[Chest].at.x-s[Pelvis].at.x,s[Chest].at.y-s[Pelvis].at.y,0.0f},fall.forward);
-                for(const std::size_t hand:{std::size_t{HandR},std::size_t{HandL}}) {
-                    if(hand==fall.grip)continue;
-                    const float side=rightSide(hand)?1.0f:-1.0f;
-                    const Vec across{fallsTo.y*side,-fallsTo.x*side,0.0f};
-                    const auto target=add(add(s[Chest].at,mul(fallsTo,0.35f)),add(mul(across,0.2f),{0.0f,0.0f,-0.25f}));
-                    reach(hand,target,s[Chest].velocity,Chest,strength);
-                }
-            }
             if(fall.stage==Stage::Falling) {
                 const bool low=s[Pelvis].at.z-fall.ground<kDownHeight;
-                if(low||t>=1.0f) {
+                if(low||fall.elapsed>=kFallSeconds) {
                     fall.stage=Stage::Down;fall.downAt=fall.elapsed;
-                    say(fall,low?"down":"support gone",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);
+                    say(fall,low?"down":"down, off the ground",fall.elapsed,s[Pelvis].at.z-fall.ground,lean);
                     // How he dies decides whether and how long he fights it (DeathFalls.h).
                     using death_voices::Voice;
                     auto voice=death_voices::verdict(fall.form);

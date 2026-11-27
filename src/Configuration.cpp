@@ -68,7 +68,6 @@ namespace scissors {
             number(N::Flinch,"RagdollReactions",kReactions),
             number(N::Hunch,"RagdollReactions",kReactions),
             number(N::ClutchChance,"RagdollReactions",kReactions),
-            number(N::DeathSupport,"RagdollReactions",kReactions),
             number(N::DeathClutchChance,"RagdollReactions",kReactions),
             number(N::DeathSpasmChance,"RagdollReactions",kReactions),
             number(N::DeathThrow,"RagdollReactions",kReactions),

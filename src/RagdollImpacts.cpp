@@ -265,7 +265,7 @@ namespace scissors::ragdoll_impacts {
         std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
         const auto died=active_ragdoll::takeDeaths(deaths);
         const bool falling=enabled.load(std::memory_order_acquire)&&api.settings.deathFalls;
-        for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form,deaths[i].rootVelocity);
+        for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
         if(count&&(!enabled.load(std::memory_order_acquire)||!frame.worldReady||frame.menuBlocked||!api.havok.ready()||
@@ -293,8 +293,10 @@ namespace scissors::ragdoll_impacts {
     void Runtime::process(Services& api,const Shot* const* shots,std::size_t count) {
         const auto* first=shots[0];
         // Update ran first in this callback and keeps only live actors with
-        // the same 3D, so an owned pointer is a live actor here.
-        if(!active_ragdoll::owns(first->actor)) {
+        // the same 3D, so an owned pointer is a live actor here. A dead owner (one who
+        // died seated keeps SCISSORS' ragdoll, limp) takes his shots as any corpse: a
+        // live hit's push and shoves would throw a body nothing holds.
+        if(!active_ragdoll::owns(first->actor)||static_cast<RE::Actor*>(const_cast<void*>(first->actor))->IsDead(false)) {
             for(std::size_t s=0;s<count;++s)_falls.hit(shots[s]->handle,shots[s]->form,shots[s]->point,shots[s]->direction,shots[s]->damage);
             _counts.notOwned+=count;return;
         }

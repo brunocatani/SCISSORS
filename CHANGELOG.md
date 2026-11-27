@@ -29,8 +29,9 @@ before installing.
   arm or a leg bleeds to death.
 - Active ragdoll (experimental): the limbs of NPCs and creatures near you
   become physical bodies pulled toward their animation, so hands, weapons and
-  shots push them while they keep acting. Hits make them flinch and stumble,
-  and a dying NPC fights the fall.
+  shots push them while they keep acting. Hits make them flinch and stumble.
+  A killed NPC drops limp and may fight death on the ground, and the game's
+  throw along a killing blow is cut for every NPC.
 - Held NPCs: grab and lead a living NPC by a limb.
 - Thrown objects hurt the NPCs they hit.
 - Corpses: take worn equipment from a dead NPC with ROCK's far grab, and hold a

@@ -1,5 +1,6 @@
 #include "Services.h"
 #include "BulletForce.h"
+#include "DeathForce.h"
 #include "Dismemberments.h"
 #include "BodyCuts.h"
 #include "GoreInsides.h"
@@ -122,6 +123,7 @@ namespace scissors {
             blood::enable(_services.settings.blood);
             blood::enableCraterCuts(_services.settings.craterMeshCuts);
             bullet_force::enable(_services.settings.caliberForce);
+            death_force::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&_services.settings.deathFalls);
             ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
             // The wound test mode promises hits never push NPCs.
             ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::available());
@@ -330,6 +332,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::thrown_hits::install();
         // Optional: a failed preflight leaves every round its record's force.
         (void)scissors::bullet_force::install();
+        // Optional: a failed preflight leaves a killed body the engine's whole throw.
+        (void)scissors::death_force::install();
         (void)scissors::body_cuts::install();
         (void)scissors::gore_insides::install();
         (void)scissors::saved_blood::install();
