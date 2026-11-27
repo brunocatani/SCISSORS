@@ -896,7 +896,7 @@ namespace scissors::blood {
         // A cluster drop is the bulk of a heavy blow and stains as a directional
         // spatter cluster instead of a single drop.
         // scene: the Scene id its last chord was tested against; 0 until one is
-        // found or made, kNoScene where none could be (raycasts only).
+        // found or made, kNoScene where none could be (the drop is then gone).
         // shown: drawn in flight; a squirt of the game's own spray that died in
         // the air flies on unseen, because the game drew it.
         constexpr std::uint32_t kSceneUnassigned=0,kNoScene=0xFFFFFFFFu;
@@ -910,7 +910,7 @@ namespace scissors::blood {
         std::array<Drop,1024> drops{};std::size_t dropCount{};
         std::array<Stain,1536> stains{};std::size_t stainCount{};
         Random spatter{};
-        std::uint64_t spawned{},casts{},castRefusals{},landed{},placed{},refusedStains{},lost{};
+        std::uint64_t spawned{},sceneless{},landed{},placed{},refusedStains{},lost{};
         double lastReport{};
         double seconds(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
         Vec at(const Drop& d,float t){return {d.origin.x+d.velocity.x*t,d.origin.y+d.velocity.y*t,d.origin.z+d.velocity.z*t-0.5f*kGravity*t*t};}
@@ -1001,25 +1001,17 @@ namespace scissors::blood {
             }
             if(heavy&&first<dropCount){drops[first].cluster=true;drops[first].size=std::min(1.0f,m.closing/6.0f+0.3f);}
         }
-        collision::WorldRaycastRequest ray(const Vec& start,const Vec& direction,float distance,const rock::api::core::Snapshot& frame,collision::WorldRaycastFilter filter) {
-            collision::WorldRaycastRequest request{};
-            request.startGame={start.x,start.y,start.z};request.directionGame={direction.x,direction.y,direction.z};
-            request.maxDistanceGame=std::min(distance,collision::kMaxRaycastDistanceGame);
-            request.worldGeneration=frame.sample.worldGeneration;request.skeletonGeneration=frame.sample.skeletonGeneration;
-            request.providerGeneration=frame.sample.providerGeneration;
-            request.filter=filter;
-            return request;
-        }
         // The scene around a burst of blood: ROCK's surface triangles within a
         // radius of where its drops fly (Collision 2.1), gathered once, so they
         // land on them with no raycast per drop per frame. A chord that leaves
         // its scene takes the scene around it, a live one or a new one, and a
         // spot so dense that ROCK truncates its 128-unit scene takes a 64- or a
-        // 32-unit one: on the raycasts' 8 a frame, the drops of a burst there
-        // hung in the air for over a second and their stains came that late
-        // (bench, Diamond City market). Only a spot too dense at 32 units, a
-        // chord too long for its spot, or a refused query uses the Surfaces
-        // raycast.
+        // 32-unit one. Scenes are the only way a drop lands: one whose chord
+        // no scene can hold (a spot too dense at 32 units, a chord too long
+        // for its spot, a refused query) is gone, counted as sceneless. On a
+        // raycast each instead, 8 a frame, the drops of a burst hung in the
+        // air for over a second and their stains came that late (bench,
+        // Diamond City market).
         constexpr float kSceneRadius=collision::kMaxSurfaceTriangleRadiusGame,kSmallestSceneRadius=kSceneRadius/4.0f;
         constexpr double kSceneSeconds=2.0; // longer than any drop flies
         // Triangles are filed in kGridCells cubes a side over the scene's
@@ -1234,11 +1226,10 @@ namespace scissors::blood {
         std::uint64_t bodyLandings{},bodyStains{},bodyRuns{},bodyGone{};
         constexpr double kUnseenLagSeconds=0.25;
         std::uint64_t unseenLate{};
-        void castArcs(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget) {
+        void castArcs(Services& services,const rock::api::core::Snapshot& frame) {
             const double now=seconds();
-            bool raysRefused=false;
-            // The drops in sight first: they take this frame's scene queries and
-            // raycasts before the unseen ones (the game's squirts flying on).
+            // The drops in sight first: they take this frame's scene queries
+            // before the unseen ones (the game's squirts flying on).
             // A drop moved into a slot is of either kind: one this pass skips
             // is still ahead of the other pass.
             for(const bool pass:{true,false}) {
@@ -1259,24 +1250,11 @@ namespace scissors::blood {
                     if(id==kSceneUnassigned){++i;continue;} // this frame's scene queries are spent
                     d.scene=id;scene=sceneOf(id,now);
                 }
+                // No scene can hold its chord: the drop is gone, with nothing to land on.
+                if(!scene){d=drops[--dropCount];++sceneless;continue;}
                 bool hit=false;float fraction=1.0f;Vec point{},normal{};std::uint32_t triangle{},landedScene{kNoScene};
-                if(scene) {
-                    float along{};
-                    if(crossScene(*scene,a,direction,distance,along,normal,triangle)) {
-                        hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;landedScene=scene->id;
-                    }
-                }else {
-                    // The rays pass actors; the body the drop came from is tested below.
-                    if(budget==0||raysRefused){++i;continue;} // waits for a later frame's casts
-                    auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
-                    collision::WorldRaycastResult result{};
-                    --budget;++casts;
-                    if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;raysRefused=true;++i;continue;}
-                    if(result.hit&&(result.flags&static_cast<std::uint32_t>(collision::WorldRaycastResultFlag::NormalValid))) {
-                        hit=true;fraction=result.hitFraction;
-                        point={result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
-                        normal={result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z};
-                    }
+                if(float along{};crossScene(*scene,a,direction,distance,along,normal,triangle)) {
+                    hit=true;fraction=along/distance;point=add(a,mul(direction,along));++sceneLandings;landedScene=scene->id;
                 }
                 // His own body, where the chord meets it before the world. The
                 // game's squirts (unseen) fly as the game threw them.
@@ -1332,11 +1310,10 @@ namespace scissors::blood {
         std::uint64_t squirtsSeen{},squirtsStained{},squirtsFlownOn{},squirtsBelow{};
         constexpr float kUnderFloor=64.0f; // how far above a squirt a floor's top marks it as under it
         std::size_t slotOf(std::uintptr_t system,std::uint32_t key){return static_cast<std::size_t>(((system>>4)^(key*2654435761u))&(kMaxSquirts-1));}
-        void followSquirts(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget,double now) {
+        void followSquirts(Services& services,const rock::api::core::Snapshot& frame,double now) {
             auto& previous=squirtTables[squirtTable];auto& next=squirtTables[squirtTable^1];
             if(squirtCounts[squirtTable^1]){for(auto& e:next)e={};squirtCounts[squirtTable^1]=0;}
             const std::size_t count=vanilla_blood::sample(sampled);
-            bool raysRefused=false;
             for(std::size_t k=0;k<count;++k) {
                 const auto& p=sampled[k];
                 const Vec position{p.position.x,p.position.y,p.position.z},velocity{p.velocity.x,p.velocity.y,p.velocity.z};
@@ -1359,22 +1336,10 @@ namespace scissors::blood {
                     if(scene) {
                         float at{};tested=true;
                         if(crossScene(*scene,a,direction,distance,at,normal,triangle)){hit=true;point=add(a,mul(direction,at));}
-                    }else if(e.scene==kNoScene&&budget>0&&!raysRefused) {
-                        auto request=ray(a,direction,distance,frame,collision::WorldRaycastFilter::Surfaces);
-                        collision::WorldRaycastResult result{};
-                        --budget;++casts;
-                        if(services.collision->queryWorldRaycast(services.owner,&request,&result)!=Status::Ok){++castRefusals;raysRefused=true;}
-                        else {
-                            tested=true;
-                            if(result.hit&&(result.flags&static_cast<std::uint32_t>(collision::WorldRaycastResultFlag::NormalValid))) {
-                                hit=true;point={result.hitPointGame.x,result.hitPointGame.y,result.hitPointGame.z};
-                                normal={result.hitNormalGame.x,result.hitNormalGame.y,result.hitNormalGame.z};
-                            }
-                        }
                     }
                     if(hit) {
                         const float size=spatter.range(0.8f,2.0f);
-                        if(stainCount<stains.size()){stains[stainCount++]={point,normal,velocity,now,size,0,false,scene?e.scene:kNoScene,triangle,false};++squirtsStained;}
+                        if(stainCount<stains.size()){stains[stainCount++]={point,normal,velocity,now,size,0,false,e.scene,triangle,false};++squirtsStained;}
                         else ++lost;
                         e.landed=true;
                     }else if(tested)e.tested=position;
@@ -2615,17 +2580,17 @@ namespace scissors::blood {
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
                 spdlog::info("BLOOD hits={} bloodless={} plated={} plateMarks={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
-                    "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
+                    "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} sceneless={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
                     h,b,platedHits.exchange(0),std::exchange(plateMarks,0),w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
-                    spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
+                    spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,sceneless,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
                 spdlog::info("BLOOD skinning: meshes={} vertices={} readBack={:.1f}us skin={:.1f}us decode={:.1f}us (5 s, every thread)",
                     skin.meshes,skin.vertices,ticksToMicroseconds(skin.readBack),ticksToMicroseconds(skin.skin),ticksToMicroseconds(skin.decode));
             }
-            spawned=casts=castRefusals=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=knucklePrints=blackEyes=noseBleeds=splitLips=craters=burnsLaser=burnsPlasma=burnsFlame=flameMarks=flameFed=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
+            spawned=sceneless=landed=placed=refusedStains=lost=0;bodyLandings=bodyStains=bodyRuns=bodyGone=0;groovesCut=grooveLinks=bruisesLaid=splitsLaid=knucklePrints=blackEyes=noseBleeds=splitLips=craters=burnsLaser=burnsPlasma=burnsFlame=flameMarks=flameFed=streamPieces=streamPredictions=splashes=0;squirtsSeen=squirtsStained=squirtsFlownOn=squirtsBelow=unseenLate=0;sitesStarted=jetsStarted=stumpsStarted=sitesLost=0;sceneQueries=sceneRefusals=sceneTruncated=sceneLandings=0;updateTotal=updatePeak=poolTotal=poolPeak=0;updates=0;partTotal={};partPeak={};
         }
     }
     bool install() {
@@ -2782,7 +2747,7 @@ namespace scissors::blood {
                 world_paint::publish();
             }
             {const PartTimer timing{Part::Swings};placeSwings(enabled.load(std::memory_order_acquire));decals::followHeads();}
-            {const PartTimer timing{Part::Arcs};castArcs(services,frame,budget);if(enabled.load(std::memory_order_acquire))followSquirts(services,frame,budget,seconds());}
+            {const PartTimer timing{Part::Arcs};castArcs(services,frame);if(enabled.load(std::memory_order_acquire))followSquirts(services,frame,seconds());}
             {const PartTimer timing{Part::Streams};predictStreams(services,frame,now);stepStreams(now);}
             // Every drop in the air, drawn where it is now, and the streams.
             // castArcs runs ahead of the flight (a chord a frame), so a drop
