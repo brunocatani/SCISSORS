@@ -47,17 +47,20 @@ namespace scissors::world_paint {
         constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
 
         // ---- Shaders ----
-        // The pass draws boxes, never the whole screen: one round every cube
-        // that holds a kept stain (the grid's live cells) and one round every
-        // pool, per eye, into that eye's half of the double-wide target (the
-        // whole target when mono). A full-screen draw cost every pixel of
+        // The pass draws boxes, never the whole screen: one round every block
+        // of kBlockCubes cubes a side that holds a kept stain and one round
+        // every pool, per eye, into that eye's half of the double-wide target
+        // (the whole target when mono). A full-screen draw cost every pixel of
         // both eyes a depth read, a position and a table probe for the rest of
         // a playthrough once a worldspace held one stain (0.27 to 4.85 ms of
-        // GPU a frame); boxes cost the pixels blood can be on.
+        // GPU a frame); boxes cost the pixels blood can be near. A box per
+        // cube was no better: 20491 stains made 5600 of them, whose vertices
+        // alone cost 0.22 ms a frame with no blood in view, and seen along a
+        // floor they lay a dozen deep over each pixel (bench).
         // Every pixel is still shaded once, by the same arithmetic: a pixel is
         // a pool box's when that pool is the first whose box holds its
         // surface point, and that box runs the whole flow (the pixel's cube
-        // through the table, then every pool); any other pixel is its cube's
+        // through the table, then every pool); any other pixel is its block's
         // box's, which runs the stains alone, since no pool can show outside
         // its box. Boxes are drawn larger than they are (a quarter unit and
         // two thousandths of their distance), so rounding at a silhouette
@@ -69,8 +72,8 @@ namespace scissors::world_paint {
         // The vertex shader inverts the eye's view-projection (the camera
         // rows the engine's own shaders use, b12) and hands it to the pixel
         // shader with the eye's origin relative to the stains' anchor.
-        // item: a cube's table entry (cube x, y, z; its newest node + 1), or
-        // for a pool's box its index and a zero there.
+        // item: a block's x, y, z (its cubes' divided by counts.z, rounded
+        // down) and a one, or for a pool's box its index and a zero there.
         constexpr char kCommon[]=R"(
 cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; float4 surface; uint4 counts; };
 struct Pool { float4 origin; float4 shape; float4 ground; };   // origin: world, cell size; shape: age, grid, first cell; ground: its lowest and highest ground height
@@ -102,10 +105,9 @@ float4x4 inverse4(float4x4 m) {
         a10 * b10 - a11 * b08 + a13 * b06, a01 * b08 - a00 * b10 - a03 * b06, a30 * b04 - a31 * b02 + a33 * b00, a21 * b02 - a20 * b04 - a23 * b00,
         a11 * b07 - a10 * b09 - a12 * b06, a00 * b09 - a01 * b07 + a02 * b06, a31 * b01 - a30 * b03 - a32 * b00, a20 * b03 - a21 * b01 + a22 * b00) / det;
 }
-StructuredBuffer<uint4> cells : register(t0);
-StructuredBuffer<uint> live : register(t1);     // the table slots of the cubes to draw
-StructuredBuffer<Pool> pools : register(t2);
-// 36 vertices a box (six faces of two triangles), the cubes first, then the
+StructuredBuffer<int4> blocks : register(t0);   // the blocks to draw
+StructuredBuffer<Pool> pools : register(t1);
+// 36 vertices a box (six faces of two triangles), the blocks first, then the
 // pools, each once per eye.
 VOut main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     static const float2 corner[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
@@ -116,10 +118,11 @@ VOut main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     // The box, relative to the anchor as the pixel shader's positions are.
     float3 low, high;
     if (index < counts.x) {
-        uint4 entry = cells[live[index]];
-        low = float3(asint(entry.xyz)) * anchor.w - anchor.xyz;
-        high = low + anchor.w;
-        o.item = entry;
+        int4 block = blocks[index];
+        float span = anchor.w * float(counts.z);
+        low = float3(block.xyz) * span - anchor.xyz;
+        high = low + span;
+        o.item = uint4(asuint(block.xyz), 1);
     } else {
         uint which = index - counts.x;
         Pool pool = pools[which];
@@ -219,8 +222,8 @@ Out main(VOut v) {
     float3 p = positionAt(px, v);
     float3 pdx = ddx(p), pdy = ddy(p);
     int3 cube = int3(floor((p + anchor.xyz) / anchor.w));
-    // Whose pixel: the first pool whose box holds the point, else its cube
-    // (kCommon). The box is the vertex shader's, less its padding: across,
+    // Whose pixel: the first pool whose box holds the point, else its cube's
+    // block (kCommon). The box is the vertex shader's, less its padding: across,
     // the pool's own grid test below; in height, every ground it has.
     uint owner = 0xFFFFFFFFu;
     [loop] for (uint b = 0; b < table.z; ++b) {
@@ -233,18 +236,16 @@ Out main(VOut v) {
     }
     bool pooled = v.item.w == 0;
     if (pooled) { if (owner != v.item.x) discard; }
-    else if (owner != 0xFFFFFFFFu || any(cube != asint(v.item.xyz))) discard;
-    // A cube's box brings its own entry; a pool's box finds the pixel's cube in the table.
-    uint4 entry = v.item;
-    bool found = !pooled;
-    if (pooled) {
-        uint slot = hashOf(cube) & table.x;
-        [loop] for (uint k = 0; k < table.y; ++k) {
-            entry = cells[(slot + k) & table.x];
-            if (entry.w == 0) break;
-            if (all(asint(entry.xyz) == cube)) { found = true; break; }
-        }
+    else if (owner != 0xFFFFFFFFu || any(int3(floor(float3(cube) / float(counts.z))) != asint(v.item.xyz))) discard;
+    uint slot = hashOf(cube) & table.x;
+    uint4 entry = uint4(0, 0, 0, 0);
+    bool found = false;
+    [loop] for (uint k = 0; k < table.y; ++k) {
+        entry = cells[(slot + k) & table.x];
+        if (entry.w == 0) break;
+        if (all(asint(entry.xyz) == cube)) { found = true; break; }
     }
+    if (!found && !pooled) discard;
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
     // A thick crust's share of the pixel, and where in its own plane (with
@@ -376,17 +377,72 @@ Out main(VOut v) {
         struct Node {std::uint32_t record,next,sequence;};
         static_assert(sizeof(Node)==12);
         using Cell=std::array<std::uint32_t,4>;  // cube x, y, z; its newest node + 1 (0: empty)
+        // A block of kBlockCubes cubes a side: its x, y, z (a cube's divided
+        // by kBlockCubes, rounded down). Four cubes are TTWVR's 0.508 m: a
+        // floor's blood takes one layer of blocks, a few boxes over a pixel
+        // seen along it.
+        using Block=std::array<std::int32_t,4>;
+        constexpr std::int32_t kBlockCubes=4;
+        constexpr std::size_t kBlockSlots=kTableSize*2; // power of two; a listed cell holds one block, so the held ones fill at most half
         struct Grid {
             std::uint32_t space{};RE::NiPoint3 anchor{};
             std::vector<Cell> cells;std::vector<std::uint32_t> cellNewest; // the newest sequence filed in each cell
             std::vector<std::uint32_t> nodeSequence;std::size_t nextNode{};
             std::uint32_t shown{};                                        // kept stains of this space
-            // The cells the pass draws a box for: every cell a stain was filed
-            // in (listed), less those whose newest stain is gone, taken out
-            // when the floor has moved (liveFloor: where it stood then).
+            // live: every cell a stain was filed in (listed), less those whose
+            // newest stain is gone, taken out when the floor has moved
+            // (liveFloor: where it stood then).
             std::vector<std::uint32_t> live;std::vector<std::uint8_t> listed;
-            std::uint32_t liveFloor{};bool liveDirty{};
+            std::uint32_t liveFloor{};
+            // The blocks the pass draws a box for (drawn): those a listed cell
+            // lies in. Each has an entry found by its key (linear probes from
+            // its hash) counting its listed cells. An entry is never taken
+            // out, so no probe chain breaks: a block whose cells have all left
+            // keeps its entry at count 0 and leaves only `drawn`, and the
+            // table is built again from `live` when three quarters are used.
+            struct Blocks {
+                std::vector<std::uint64_t> key;        // 0: free
+                std::vector<std::uint32_t> count,at;   // its listed cells; its place in drawn (kNoNode: not drawn)
+                std::vector<Block> drawn;std::vector<std::uint32_t> slotOf; // each drawn block's entry
+                std::size_t used{};bool dirty{};
+            } blocks;
         } cubes;
+        Block blockOf(const Cell& cell) {
+            const auto part=[](std::uint32_t value){const auto c=static_cast<std::int32_t>(value);return (c-(c<0?kBlockCubes-1:0))/kBlockCubes;};
+            return {part(cell[0]),part(cell[1]),part(cell[2]),0};
+        }
+        void resetBlocks() {
+            auto& t=cubes.blocks;
+            t.key.assign(kBlockSlots,0);t.count.assign(kBlockSlots,0);t.at.assign(kBlockSlots,kNoNode);
+            t.drawn.clear();t.slotOf.clear();t.used=0;t.dirty=true;
+        }
+        // The block's entry, made when it has none.
+        std::size_t blockEntry(const Block& b) {
+            auto& t=cubes.blocks;
+            const auto bits=[](std::int32_t v){return static_cast<std::uint64_t>(static_cast<std::uint32_t>(v)&0x1FFFFFu);};
+            const std::uint64_t key=(std::uint64_t{1}<<63)|(bits(b[0])<<42)|(bits(b[1])<<21)|bits(b[2]);
+            std::size_t i=static_cast<std::size_t>((key*0x9E3779B97F4A7C15ull)>>40)&(kBlockSlots-1);
+            while(t.key[i]&&t.key[i]!=key)i=(i+1)&(kBlockSlots-1);
+            if(!t.key[i]){t.key[i]=key;++t.used;}
+            return i;
+        }
+        // A cell newly listed, or no longer: its block is drawn while it has any.
+        void holdBlock(const Cell& cell) {
+            auto& t=cubes.blocks;
+            const Block b=blockOf(cell);const auto i=blockEntry(b);
+            if(t.count[i]++)return;
+            t.at[i]=static_cast<std::uint32_t>(t.drawn.size());
+            t.drawn.push_back(b);t.slotOf.push_back(static_cast<std::uint32_t>(i));t.dirty=true;
+        }
+        void dropBlock(const Cell& cell) {
+            auto& t=cubes.blocks;
+            const auto i=blockEntry(blockOf(cell));
+            if(!t.count[i]||--t.count[i])return;
+            // The last drawn block takes its place.
+            const auto at=t.at[i];
+            t.drawn[at]=t.drawn.back();t.slotOf[at]=t.slotOf.back();t.at[t.slotOf[at]]=at;
+            t.drawn.pop_back();t.slotOf.pop_back();t.at[i]=kNoNode;t.dirty=true;
+        }
         bool gridDue{true};
         // What the render thread still has to copy into its buffers, in order:
         // the whole grid first when `full`, then single records, nodes and cells.
@@ -396,11 +452,11 @@ Out main(VOut v) {
             std::vector<std::uint32_t> recordAt;std::vector<Record> records;
             std::vector<std::uint32_t> nodeAt;std::vector<Node> nodes;
             std::vector<std::uint32_t> cellAt;std::vector<Cell> cells;
-            // The live cells, whole, whenever the list changed (liveSent).
-            bool liveSent{};std::vector<std::uint32_t> live;
+            // The blocks to draw, whole, whenever the list changed (blocksSent).
+            bool blocksSent{};std::vector<Block> blocks;
             void reset() {
-                fresh=full=liveSent=false;allRecords.clear();allNodes.clear();allCells.clear();
-                recordAt.clear();records.clear();nodeAt.clear();nodes.clear();cellAt.clear();cells.clear();live.clear();
+                fresh=full=blocksSent=false;allRecords.clear();allNodes.clear();allCells.clear();
+                recordAt.clear();records.clear();nodeAt.clear();nodes.clear();cellAt.clear();cells.clear();blocks.clear();
             }
         };
         Changes outgoing;   // game thread: since the last publish
@@ -495,7 +551,10 @@ Out main(VOut v) {
                         }
                         if(at==kTableSize) {
                             if(free==kTableSize){++overfull;continue;}
-                            at=free;cubes.cells[at]=key;
+                            at=free;
+                            // A listed cell taken over goes to its new cube's block.
+                            if(cubes.listed[at]){dropBlock(cubes.cells[at]);holdBlock(key);}
+                            cubes.cells[at]=key;
                         }
                         Cell& cell=cubes.cells[at];
                         // The cell's old head, unless its node went to a newer stain since.
@@ -507,7 +566,7 @@ Out main(VOut v) {
                         const Node n{index,next,k.sequence};
                         cubes.nodeSequence[node]=k.sequence;
                         cell[3]=node+1;cubes.cellNewest[at]=k.sequence;
-                        if(!cubes.listed[at]){cubes.listed[at]=1;cubes.live.push_back(static_cast<std::uint32_t>(at));cubes.liveDirty=true;}
+                        if(!cubes.listed[at]){cubes.listed[at]=1;cubes.live.push_back(static_cast<std::uint32_t>(at));holdBlock(cell);}
                         if(whole)outgoing.allNodes[node]=n;
                         else {
                             outgoing.nodeAt.push_back(node);outgoing.nodes.push_back(n);
@@ -522,7 +581,7 @@ Out main(VOut v) {
             cubes.space=space;cubes.anchor=player?player->GetPosition():RE::NiPoint3{};
             cubes.cells.assign(kTableSize,Cell{});cubes.cellNewest.assign(kTableSize,0);
             cubes.nodeSequence.assign(kNodes,0);cubes.nextNode=0;cubes.shown=0;
-            cubes.listed.assign(kTableSize,0);cubes.live.clear();cubes.liveDirty=true;
+            cubes.listed.assign(kTableSize,0);cubes.live.clear();resetBlocks();
             outgoing.reset();outgoing.full=true;
             outgoing.allRecords.assign(kMaxStains,Record{});outgoing.allNodes.assign(kNodes,Node{0,kNoNode,0});
             const std::size_t n=kept.size(),first=n<kMaxStains?0:keptNext;
@@ -545,8 +604,8 @@ Out main(VOut v) {
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11Buffer* constants{};
             ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* nodeBuffer{};
             ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* nodeView{};
-            // The live cells' table slots, one box each (kCommon).
-            ID3D11Buffer* liveBuffer{};ID3D11ShaderResourceView* liveView{};std::uint32_t liveCount{};
+            // The blocks to draw, one box each (kCommon).
+            ID3D11Buffer* blockBuffer{};ID3D11ShaderResourceView* blockView{};std::uint32_t blockCount{};
             float anchor[3]{};std::uint32_t floor{};
             ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
             ID3D11Buffer* poolBuffer{};ID3D11Buffer* poolCellBuffer{};ID3D11ShaderResourceView* poolView{};ID3D11ShaderResourceView* poolCellView{};
@@ -602,7 +661,7 @@ Out main(VOut v) {
             if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView,false)||
                 !structured(device,sizeof(Cell),kTableSize,gpu.cellBuffer,gpu.cellView,false)||
                 !structured(device,sizeof(Node),kNodes,gpu.nodeBuffer,gpu.nodeView,false)||
-                !structured(device,sizeof(std::uint32_t),kTableSize,gpu.liveBuffer,gpu.liveView)||
+                !structured(device,sizeof(Block),kTableSize,gpu.blockBuffer,gpu.blockView)||
                 !structured(device,sizeof(PoolRecord),kMaxPools,gpu.poolBuffer,gpu.poolView)||
                 !structured(device,8,static_cast<UINT>(kMaxPools*kMaxPoolGrid*kMaxPoolGrid),gpu.poolCellBuffer,gpu.poolCellView))return false;
             if(!createArt(device)){spdlog::error("World paint: the stain art could not be made into a texture");return false;}
@@ -661,7 +720,7 @@ Out main(VOut v) {
             put(c,gpu.nodeBuffer,taken.nodeAt,taken.nodes);
             put(c,gpu.cellBuffer,taken.cellAt,taken.cells);
             // A list that did not go up leaves no box drawn until the next one does.
-            if(taken.liveSent)gpu.liveCount=upload(c,gpu.liveBuffer,taken.live.data(),taken.live.size()*sizeof(std::uint32_t))?static_cast<std::uint32_t>(taken.live.size()):(++failures,0u);
+            if(taken.blocksSent)gpu.blockCount=upload(c,gpu.blockBuffer,taken.blocks.data(),taken.blocks.size()*sizeof(Block))?static_cast<std::uint32_t>(taken.blocks.size()):(++failures,0u);
             gpu.floor=taken.floor;gpu.stainCount=taken.shown;
             taken.reset();
         }
@@ -672,8 +731,8 @@ Out main(VOut v) {
             // A failed draw is told to everyone; the counts are the developer profiler's (DebugProfile).
             if(failures)spdlog::warn("World paint: {} draws failed in the last 5 s; that blood was not drawn",failures);
             if(profile::enabled.load(std::memory_order_relaxed)&&(drawn||failures||laid))
-                spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} cubeBoxes={} poolBoxes={} framesDrawn={} failures={}",
-                    laid,dropped,rebuilds,overfull,gpu.stainCount,gpu.liveCount,gpu.poolCount,drawn,failures);
+                spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} blockBoxes={} poolBoxes={} framesDrawn={} failures={}",
+                    laid,dropped,rebuilds,overfull,gpu.stainCount,gpu.blockCount,gpu.poolCount,drawn,failures);
             laid=dropped=rebuilds=overfull=drawn=failures=0;
         }
         bool compile(const char* body,const char* name,const char* target,ID3DBlob*& code) {
@@ -752,11 +811,12 @@ Out main(VOut v) {
                 cubes.liveFloor=floor;
                 const auto gone=std::remove_if(cubes.live.begin(),cubes.live.end(),[&](std::uint32_t at) {
                     if(cubes.cellNewest[at]>=floor)return false;
-                    cubes.listed[at]=0;return true;
+                    cubes.listed[at]=0;dropBlock(cubes.cells[at]);return true;
                 });
-                if(gone!=cubes.live.end()){cubes.live.erase(gone,cubes.live.end());cubes.liveDirty=true;}
+                cubes.live.erase(gone,cubes.live.end());
             }
-            if(cubes.liveDirty){outgoing.live=cubes.live;outgoing.liveSent=true;cubes.liveDirty=false;}
+            if(cubes.blocks.used>kBlockSlots/4*3){resetBlocks();for(const auto at:cubes.live)holdBlock(cubes.cells[at]);}
+            if(cubes.blocks.dirty){outgoing.blocks=cubes.blocks.drawn;outgoing.blocksSent=true;cubes.blocks.dirty=false;}
             outgoing.fresh=true;outgoing.floor=floorOf();outgoing.shown=cubes.shown;
             outgoing.anchor[0]=cubes.anchor.x;outgoing.anchor[1]=cubes.anchor.y;outgoing.anchor[2]=cubes.anchor.z;
             {
@@ -768,7 +828,7 @@ Out main(VOut v) {
                     append(handed.recordAt,outgoing.recordAt);append(handed.records,outgoing.records);
                     append(handed.nodeAt,outgoing.nodeAt);append(handed.nodes,outgoing.nodes);
                     append(handed.cellAt,outgoing.cellAt);append(handed.cells,outgoing.cells);
-                    if(outgoing.liveSent){std::swap(handed.live,outgoing.live);handed.liveSent=true;}
+                    if(outgoing.blocksSent){std::swap(handed.blocks,outgoing.blocks);handed.blocksSent=true;}
                     handed.floor=outgoing.floor;handed.shown=outgoing.shown;
                 }
             }
@@ -917,8 +977,8 @@ Out main(VOut v) {
                         !upload(c,gpu.poolCellBuffer,pools.cells.data(),pools.cells.size()*8)){++failures;return;}
                     gpu.poolsUploaded=pools.version;gpu.poolCount=static_cast<std::uint32_t>(pools.records.size());
                 }
-                // A box for every live cube and every pool, each once per eye.
-                const std::uint32_t boxes=gpu.liveCount+gpu.poolCount;
+                // A box for every block and every pool, each once per eye.
+                const std::uint32_t boxes=gpu.blockCount+gpu.poolCount;
                 if(!boxes)return;
                 const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];float surface[4];std::uint32_t counts[4];} constants{
                     {gpu.anchor[0],gpu.anchor[1],gpu.anchor[2],kCube},
@@ -926,7 +986,7 @@ Out main(VOut v) {
                     {publishedClock.load(std::memory_order_acquire),0.0f,0.0f,0.0f},
                     {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor},
                     {kSameSurface,kSameSurfacePerHalf,0.0f,0.0f},
-                    {gpu.liveCount,gpu.poolCount,0u,0u}};
+                    {gpu.blockCount,gpu.poolCount,static_cast<std::uint32_t>(kBlockCubes),0u}};
                 static_assert(sizeof(constants)==96);
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
                 D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
@@ -939,12 +999,12 @@ Out main(VOut v) {
                 ID3D11ShaderResourceView* views[7]{frame.depth,gpu.stainView,gpu.cellView,gpu.nodeView,gpu.artView,gpu.poolView,gpu.poolCellView};
                 c->PSSetShaderResources(0,7,views);c->PSSetSamplers(0,1,&gpu.sampler);
                 // The vertex shader reads the boxes; what the engine had bound there goes back.
-                ID3D11ShaderResourceView* engineViews[3]{};
-                c->VSGetShaderResources(0,3,engineViews);
-                ID3D11ShaderResourceView* boxViews[3]{gpu.cellView,gpu.liveView,gpu.poolView};
-                c->VSSetShaderResources(0,3,boxViews);
+                ID3D11ShaderResourceView* engineViews[2]{};
+                c->VSGetShaderResources(0,2,engineViews);
+                ID3D11ShaderResourceView* boxViews[2]{gpu.blockView,gpu.poolView};
+                c->VSSetShaderResources(0,2,boxViews);
                 c->DrawInstanced(36,boxes*(frame.stereo?2u:1u),0,0);
-                c->VSSetShaderResources(0,3,engineViews);
+                c->VSSetShaderResources(0,2,engineViews);
                 for(auto*& view:engineViews)release(view);
                 ID3D11ShaderResourceView* none[7]{};
                 c->PSSetShaderResources(0,7,none);
