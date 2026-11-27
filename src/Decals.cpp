@@ -2,6 +2,7 @@
 #include "BodyCuts.h"
 #include "HookSites.h"
 #include "Configuration.h"
+#include "SkinSearch.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RPS/Runtime/Memory.h>
@@ -322,10 +323,19 @@ namespace scissors::decals {
         // cannot be read without the GPU, remembered so it is not asked again.
         // bind: each vertex's stored position (the skin's bind space, which the
         // skinning shader reads), decoded from the CPU copy (block 5).
+        // bind, normals, indices: the decoded-mesh store's own vectors while the
+        // mesh is kept there (pinned for this set of poses, so nothing is
+        // copied per pose), else this entry's (own*).
+        // order: the triangles in search order (StoredMesh::order), empty for
+        // the index list's own order. boxes: the posed box of each run of
+        // triangles in that order (skin_search), made on the first search of this pose.
+        using skin_search::Box;
         struct SkinnedMesh {
             void* mesh{};void* rendererData{};std::uint16_t vertices{};bool usable{};std::uint32_t triangles{};
-            mutable float longestEdge{-1.0f};   // posed, found on the first search of this pose
-            std::vector<RE::NiPoint3> world,bind,normals;std::vector<std::uint16_t> indices;
+            std::vector<RE::NiPoint3> world;
+            std::span<const RE::NiPoint3> bind,normals;std::span<const std::uint16_t> indices;std::span<const std::uint32_t> order;
+            std::vector<RE::NiPoint3> ownBind,ownNormals;std::vector<std::uint16_t> ownIndices;
+            mutable std::vector<Box> boxes;mutable bool boxed{};
         };
         constexpr std::uint64_t kFullPrecision=1ull<<54;
         float halfToFloat(std::uint16_t h) {
@@ -386,7 +396,11 @@ namespace scissors::decals {
             engine.unlock(mesh);
             return positions&&finite;
         }
-        struct SkinCache {std::uint32_t sessions{};std::size_t used{};std::vector<SkinnedMesh> entries;};
+        // epoch names the current set of poses: a new one whenever the set is dropped.
+        struct SkinCache {
+            std::uint32_t sessions{};std::size_t used{};std::uint64_t epoch{1};std::vector<SkinnedMesh> entries;
+            void drop(){used=0;++epoch;}
+        };
         std::atomic<std::uint64_t> skinMeshes{},skinVertices{},skinReadBack{},skinSkin{},skinDecode{};
         std::uint64_t ticksNow(){LARGE_INTEGER t{};QueryPerformanceCounter(&t);return static_cast<std::uint64_t>(t.QuadPart);}
         // A static mesh's stored vertices, normals and drawn index list never
@@ -396,10 +410,14 @@ namespace scissors::decals {
         // format and the index list it draws (a cut or dismembered shape's
         // own buffer is a new key). FaceGen parts are never kept: their
         // stored positions carry the face's expression.
+        // A pose refers to a kept mesh's vectors without copying them, so a
+        // mesh a pose of the current set uses (pinned: that set's epoch) is
+        // never given to another mesh.
+        // order: the mesh's search order (skin_search::searchOrder), made once here.
         constexpr std::size_t kStoredMeshes=48;
         struct StoredMesh {
-            void* mesh{};void* rendererData{};void* indexSource{};std::uint16_t vertices{};std::uint32_t triangles{};std::uint64_t desc{},used{};
-            std::vector<RE::NiPoint3> bind,normals;std::vector<std::uint16_t> indices;
+            void* mesh{};void* rendererData{};void* indexSource{};std::uint16_t vertices{};std::uint32_t triangles{};std::uint64_t desc{},used{},pinned{};
+            std::vector<RE::NiPoint3> bind,normals;std::vector<std::uint16_t> indices;std::vector<std::uint32_t> order;
         };
         struct MeshStore {std::vector<StoredMesh> meshes;std::uint64_t clock{};};
         MeshStore& meshStore() {thread_local MeshStore store;return store;}
@@ -411,10 +429,14 @@ namespace scissors::decals {
                 }
             return nullptr;
         }
-        StoredMesh& storeMesh() {
+        // A slot for a mesh to keep: a new one, else the least recently used
+        // that no pose of this set uses; null when every one is in use.
+        StoredMesh* storeSlot(std::uint64_t epoch) {
             auto& store=meshStore();
-            if(store.meshes.size()<kStoredMeshes)return store.meshes.emplace_back();
-            return *std::min_element(store.meshes.begin(),store.meshes.end(),[](const StoredMesh& a,const StoredMesh& b){return a.used<b.used;});
+            if(store.meshes.size()<kStoredMeshes){store.meshes.reserve(kStoredMeshes);return &store.meshes.emplace_back();}
+            StoredMesh* oldest=nullptr;
+            for(auto& m:store.meshes)if(m.pinned!=epoch&&(!oldest||m.used<oldest->used))oldest=&m;
+            return oldest;
         }
         SkinCache& skinCache() {thread_local SkinCache cache;return cache;}
         // A buffer holder 141D9FE20 copies from without the GPU: CPU copy kept
@@ -430,14 +452,15 @@ namespace scissors::decals {
             const auto vertices=at<std::uint16_t>(mesh,kVertices);
             void* rendererData=at<void*>(mesh,kRendererData);
             if(!vertices||!rendererData)return nullptr;
-            if(!cache.sessions)cache.used=0;
+            if(!cache.sessions)cache.drop();
             for(std::size_t i=0;i<cache.used;++i) {
                 const auto& known=cache.entries[i];
                 if(known.mesh==mesh&&known.rendererData==rendererData&&known.vertices==vertices)return known.usable?&known:nullptr;
             }
             if(cache.used==cache.entries.size())cache.entries.emplace_back();
             auto& entry=cache.entries[cache.used++];
-            entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;entry.longestEdge=-1.0f;
+            entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;entry.boxed=false;
+            entry.bind={};entry.normals={};entry.indices={};entry.order={};
             if(!onCpu(at<void*>(rendererData,0x8))||!onCpu(at<void*>(rendererData,0x10)))return nullptr;
             void* customBuffer=vcall<void*>(mesh,0x200);
             void* subIndex=vcall<void*>(mesh,0x68);
@@ -455,7 +478,8 @@ namespace scissors::decals {
             if(indices&&blocks[0]==0&&blocks[5]&&triangles) {
                 const auto desc=engine.vertexDesc(mesh);
                 void* indexSource=custom?customBuffer:rendererData;
-                const StoredMesh* known=(desc&kHasPosition)?storedMesh(mesh,rendererData,indexSource,vertices,triangles,desc):nullptr;
+                const bool storable=(desc&kHasPosition)!=0;
+                StoredMesh* known=storable?storedMesh(mesh,rendererData,indexSource,vertices,triangles,desc):nullptr;
                 thread_local std::vector<float> positions;
                 positions.resize(static_cast<std::size_t>(vertices)*4);
                 engine.skinOnCpu(mesh,positions.data(),nullptr,*engine.frame,blocks);
@@ -464,20 +488,27 @@ namespace scissors::decals {
                 entry.world.resize(vertices);
                 for(std::size_t i=0;i<vertices;++i)entry.world[i]={positions[i*4]+origin.x,positions[i*4+1]+origin.y,positions[i*4+2]+origin.z};
                 entry.triangles=triangles;entry.usable=true;
-                if(known) {
-                    entry.indices=known->indices;entry.bind=known->bind;entry.normals=known->normals;
+                if(!known) {
+                    // Decoded straight into the store's slot when the mesh can be kept and one is free.
+                    StoredMesh* slot=storable?storeSlot(cache.epoch):nullptr;
+                    auto& bind=slot?slot->bind:entry.ownBind;auto& normals=slot?slot->normals:entry.ownNormals;auto& list=slot?slot->indices:entry.ownIndices;
+                    list.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
+                    const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
+                    const bool decoded=storable?decodeBind(records,desc,vertices,bind,normals):decodeDynamic(mesh,records,desc,vertices,bind,normals);
+                    if(!decoded){bind.clear();normals.clear();}
+                    if(slot) {
+                        // A mesh that did not decode leaves the slot nameless: this pose alone reads it.
+                        slot->mesh=decoded?mesh:nullptr;
+                        slot->rendererData=rendererData;slot->indexSource=indexSource;slot->vertices=vertices;slot->triangles=triangles;slot->desc=desc;
+                        slot->used=decoded?++meshStore().clock:0;slot->pinned=cache.epoch;
+                        if(decoded)skin_search::searchOrder<RE::NiPoint3>(bind,list,slot->order);else slot->order.clear();
+                        entry.order=slot->order;
+                    }
+                    entry.bind=bind;entry.normals=normals;entry.indices=list;
                 }
                 else {
-                    entry.indices.assign(indices,indices+static_cast<std::size_t>(triangles)*3);
-                    const auto* records=reinterpret_cast<const std::byte*>(blocks[5]);
-                    const bool decoded=(desc&kHasPosition)?decodeBind(records,desc,vertices,entry.bind,entry.normals):
-                        decodeDynamic(mesh,records,desc,vertices,entry.bind,entry.normals);
-                    if(!decoded){entry.bind.clear();entry.normals.clear();}
-                    else if(desc&kHasPosition) {
-                        auto& slot=storeMesh();
-                        slot.mesh=mesh;slot.rendererData=rendererData;slot.indexSource=indexSource;slot.vertices=vertices;slot.triangles=triangles;
-                        slot.desc=desc;slot.used=++meshStore().clock;slot.bind=entry.bind;slot.normals=entry.normals;slot.indices=entry.indices;
-                    }
+                    known->pinned=cache.epoch;
+                    entry.bind=known->bind;entry.normals=known->normals;entry.indices=known->indices;entry.order=known->order;
                 }
                 skinDecode+=ticksNow()-t2;
             }
@@ -485,24 +516,11 @@ namespace scissors::decals {
             engine.releaseReadBack(engine.renderer,blocks);
             return entry.usable?&entry:nullptr;
         }
-        // The pose's longest triangle edge, found once per pose: the searches
-        // below skip every triangle with no corner that close to what they seek.
-        float longestEdgeOf(const SkinnedMesh& mesh) {
-            if(mesh.longestEdge>=0.0f)return mesh.longestEdge;
-            const auto& world=mesh.world;
-            const std::size_t count=world.size();
-            const auto* indices=mesh.indices.data();
-            float longest=0.0f;
-            for(std::size_t t=0;t<mesh.triangles;++t) {
-                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                if(i0>=count||i1>=count||i2>=count)continue;
-                const RE::NiPoint3 e0{world[i1].x-world[i0].x,world[i1].y-world[i0].y,world[i1].z-world[i0].z};
-                const RE::NiPoint3 e1{world[i2].x-world[i1].x,world[i2].y-world[i1].y,world[i2].z-world[i1].z};
-                const RE::NiPoint3 e2{world[i0].x-world[i2].x,world[i0].y-world[i2].y,world[i0].z-world[i2].z};
-                longest=std::max({longest,e0.x*e0.x+e0.y*e0.y+e0.z*e0.z,e1.x*e1.x+e1.y*e1.y+e1.z*e1.z,e2.x*e2.x+e2.y*e2.y+e2.z*e2.z});
-            }
-            mesh.longestEdge=std::sqrt(longest);
-            return mesh.longestEdge;
+        // The pose as skin_search reads it, its runs boxed on the first search of this pose.
+        skin_search::Mesh<RE::NiPoint3> searchOf(const SkinnedMesh& mesh) {
+            const skin_search::Mesh<RE::NiPoint3> view{mesh.world,mesh.indices,mesh.triangles,mesh.order};
+            if(!mesh.boxed){skin_search::boxRuns(view,mesh.boxes);mesh.boxed=true;}
+            return view;
         }
         // A mesh this thread's open session has already posed, or null.
         const SkinnedMesh* posedInSession(void* mesh,std::uint16_t vertices) {
@@ -695,34 +713,22 @@ namespace scissors::decals {
                 const auto* indices=skinned->indices.data();
                 const auto point=[&](std::uint16_t i)->const RE::NiPoint3&{return skinned->world[i];};
                 const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
-                // A triangle the segment crosses has every corner within its
-                // longest edge of the segment: only triangles with such a corner
-                // are tested, for the same crossings.
-                thread_local std::vector<std::uint8_t> byLine;
-                byLine.resize(vertices);
-                const float edge=longestEdgeOf(*skinned),edge2=edge*edge;
-                for(std::uint32_t i=0;i<vertices;++i) {
-                    const auto rel=minus(point(static_cast<std::uint16_t>(i)),start);
-                    const float along=std::clamp(dot(rel,direction),0.0f,length);
-                    const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
-                    byLine[i]=dot(aside,aside)<=edge2;
-                }
-                for(std::uint32_t t=0;t<triangles;++t) {
-                    const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                    if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
-                    if(!(byLine[i0]|byLine[i1]|byLine[i2]))continue;
-                    const auto p0=point(i0),e1=minus(point(i1),p0),e2=minus(point(i2),p0);
-                    // Moller-Trumbore, both faces.
-                    const auto pv=cross(direction,e2);const float det=dot(e1,pv);
-                    if(std::abs(det)<1.0e-8f)continue;
-                    const float inverse=1.0f/det;const auto s=minus(start,p0);
-                    const float u=dot(s,pv)*inverse;if(u<0.0f||u>1.0f)continue;
-                    const auto q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
-                    const float distance=dot(e2,q)*inverse;if(distance<0.0f||distance>length)continue;
-                    RE::NiPoint3 normal{};if(!unit(cross(e1,e2),normal))continue;
+                // This mesh's nearest and farthest crossing, among the triangles
+                // that have a normal; each takes the line's entry or exit only
+                // when it lies beyond what the meshes before it gave.
+                const auto normalOf=[&](std::uint32_t t,RE::NiPoint3& normal) {
+                    const auto p0=point(indices[t*3]);
+                    if(!unit(cross(minus(point(indices[t*3+1]),p0),minus(point(indices[t*3+2]),p0)),normal))return false;
                     if(dot(normal,direction)>0.0f)normal={-normal.x,-normal.y,-normal.z}; // against the line
-                    if(!crossing.found||distance<crossing.entry){crossing.entry=distance;crossing.entryNormal=normal;}
-                    if(!crossing.found||distance>crossing.exit){crossing.exit=distance;crossing.exitNormal={-normal.x,-normal.y,-normal.z};}
+                    return true;
+                };
+                const auto search=searchOf(*skinned);
+                skin_search::Crossed first{},last{};
+                if(skin_search::crossings(search,skinned->boxes,start,direction,length,first,last,
+                    [](const RE::NiPoint3& e1,const RE::NiPoint3& e2){RE::NiPoint3 normal{};return unit(cross(e1,e2),normal);})) {
+                    RE::NiPoint3 normal{};
+                    if((!crossing.found||first.distance<crossing.entry)&&normalOf(first.triangle,normal)){crossing.entry=first.distance;crossing.entryNormal=normal;}
+                    if((!crossing.found||last.distance>crossing.exit)&&normalOf(last.triangle,normal)){crossing.exit=last.distance;crossing.exitNormal={-normal.x,-normal.y,-normal.z};}
                     crossing.found=true;
                 }
                 // The vertex nearest the line, for a line that crosses no skin.
@@ -1083,8 +1089,10 @@ namespace scissors::decals {
     SkinTimes takeSkinTimes() noexcept {
         return {skinMeshes.exchange(0),skinVertices.exchange(0),skinReadBack.exchange(0),skinSkin.exchange(0),skinDecode.exchange(0)};
     }
-    SkinSession::SkinSession() noexcept {++skinCache().sessions;}
-    SkinSession::~SkinSession() {auto& cache=skinCache();if(!--cache.sessions)cache.used=0;}
+    // The outermost one starts from no pose: a search made on this thread with
+    // none open leaves its pose behind, which is another moment's.
+    SkinSession::SkinSession() noexcept {auto& cache=skinCache();if(!cache.sessions++)cache.drop();}
+    SkinSession::~SkinSession() {auto& cache=skinCache();if(!--cache.sessions)cache.drop();}
     bool crossSkin(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,float reach,Crossing& crossing) noexcept {
         crossing={};
         RE::NiPoint3 along{};
@@ -1094,25 +1102,6 @@ namespace scissors::decals {
         return crossing.found||crossing.nearby;
     }
     namespace {
-        // Closest point of triangle abc to p (Ericson, Real-Time Collision
-        // Detection 5.1.5) as barycentric weights.
-        RE::NiPoint3 closestWeights(const RE::NiPoint3& p,const RE::NiPoint3& a,const RE::NiPoint3& b,const RE::NiPoint3& c) {
-            const auto ab=difference(b,a),ac=difference(c,a),ap=difference(p,a);
-            const float d1=dot(ab,ap),d2=dot(ac,ap);
-            if(d1<=0.0f&&d2<=0.0f)return {1,0,0};
-            const auto bp=difference(p,b);const float d3=dot(ab,bp),d4=dot(ac,bp);
-            if(d3>=0.0f&&d4<=d3)return {0,1,0};
-            const float vc=d1*d4-d3*d2;
-            if(vc<=0.0f&&d1>=0.0f&&d3<=0.0f){const float v=d1/(d1-d3);return {1-v,v,0};}
-            const auto cp=difference(p,c);const float d5=dot(ab,cp),d6=dot(ac,cp);
-            if(d6>=0.0f&&d5<=d6)return {0,0,1};
-            const float vb=d5*d2-d1*d6;
-            if(vb<=0.0f&&d2>=0.0f&&d6<=0.0f){const float w=d2/(d2-d6);return {1-w,0,w};}
-            const float va=d3*d6-d5*d4;
-            if(va<=0.0f&&(d4-d3)>=0.0f&&(d5-d6)>=0.0f){const float w=(d4-d3)/((d4-d3)+(d5-d6));return {0,1-w,w};}
-            const float denominator=1.0f/(va+vb+vc);const float v=vb*denominator,w=vc*denominator;
-            return {1-v-w,v,w};
-        }
         struct BindOut {BindPoint* points{};std::size_t capacity{},count{};Surfaces surfaces{Surfaces::Skin};};
         void bindTree(void* object,const RE::NiPoint3& point,float reach,BindOut& out,int depth) {
             if(!object||depth>16||out.count==out.capacity||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
@@ -1136,45 +1125,13 @@ namespace scissors::decals {
             if(!std::isfinite(bound[3])||dot(offset,offset)>(bound[3]+reach)*(bound[3]+reach))return;
             const auto* mesh=skinnedMesh(object);
             if(!mesh||mesh->bind.size()!=mesh->world.size())return;
-            const auto& world=mesh->world;
-            const std::size_t vertexCount=world.size();
-            const auto* indices=mesh->indices.data();
-            // A point of a triangle within reach has every corner within reach
-            // plus the triangle's longest edge, so only triangles with a corner
-            // that near are searched: the same answer for a fraction of the work.
-            thread_local std::vector<std::uint8_t> inReach;
-            inReach.resize(vertexCount);
-            const float limit=reach+longestEdgeOf(*mesh),limit2=limit*limit;
-            bool anyNear=false;
-            for(std::size_t i=0;i<vertexCount;++i) {
-                const auto d=difference(world[i],point);
-                inReach[i]=dot(d,d)<=limit2;anyNear|=inReach[i]!=0;
-            }
-            if(!anyNear)return;
-            float best=reach*reach;std::size_t bestTriangle=SIZE_MAX;RE::NiPoint3 weights{};
-            for(std::size_t t=0;t<mesh->triangles;++t) {
-                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                if(i0>=vertexCount||i1>=vertexCount||i2>=vertexCount)continue;
-                if(!(inReach[i0]|inReach[i1]|inReach[i2]))continue;
-                const auto &a=world[i0],&b=world[i1],&c=world[i2];
-                // The triangle's box first: no point of it is nearer than its box,
-                // so a box past the best so far is skipped with the same answer.
-                const auto gap=[](float p,float u,float v,float w){
-                    const float low=std::min({u,v,w}),high=std::max({u,v,w});
-                    return p<low?low-p:(p>high?p-high:0.0f);
-                };
-                const float gx=gap(point.x,a.x,b.x,c.x),gy=gap(point.y,a.y,b.y,c.y),gz=gap(point.z,a.z,b.z,c.z);
-                if(gx*gx+gy*gy+gz*gz>=best)continue;
-                const auto w=closestWeights(point,a,b,c);
-                const RE::NiPoint3 q{a.x*w.x+b.x*w.y+c.x*w.z,a.y*w.x+b.y*w.y+c.y*w.z,a.z*w.x+b.z*w.y+c.z*w.z};
-                const auto d=difference(q,point);const float distance=dot(d,d);
-                if(distance<best){best=distance;bestTriangle=t;weights=w;}
-            }
-            if(bestTriangle==SIZE_MAX)return;
-            const auto &a=mesh->bind[mesh->indices[bestTriangle*3]],&b=mesh->bind[mesh->indices[bestTriangle*3+1]],&c=mesh->bind[mesh->indices[bestTriangle*3+2]];
+            skin_search::Nearest<RE::NiPoint3> found{};
+            if(!skin_search::nearest(searchOf(*mesh),mesh->boxes,point,reach,found))return;
+            const auto& weights=found.weights;
+            const auto &a=mesh->bind[mesh->indices[found.triangle*3]],&b=mesh->bind[mesh->indices[found.triangle*3+1]],&c=mesh->bind[mesh->indices[found.triangle*3+2]];
             out.points[out.count++]={static_cast<RE::NiAVObject*>(object),
-                {a.x*weights.x+b.x*weights.y+c.x*weights.z,a.y*weights.x+b.y*weights.y+c.y*weights.z,a.z*weights.x+b.z*weights.y+c.z*weights.z},std::sqrt(best),
-                static_cast<std::uint32_t>(bestTriangle),weights};
+                {a.x*weights.x+b.x*weights.y+c.x*weights.z,a.y*weights.x+b.y*weights.y+c.y*weights.z,a.z*weights.x+b.z*weights.y+c.z*weights.z},std::sqrt(found.distance2),
+                found.triangle,weights};
         }
     }
     bool posedShape(RE::NiAVObject* shape,PosedShape& out) noexcept {
@@ -1292,37 +1249,11 @@ namespace scissors::decals {
         void crossHairMesh(void* object,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairOut& out) {
             const auto* mesh=skinnedMesh(object);
             if(!mesh||mesh->bind.size()!=mesh->world.size())return;
-            const auto& world=mesh->world;
-            const std::uint32_t vertices=mesh->vertices,triangles=mesh->triangles;
             const auto* indices=mesh->indices.data();
-            thread_local std::vector<std::uint8_t> byLine;
-            byLine.resize(vertices);
-            const float edge=longestEdgeOf(*mesh),edge2=edge*edge;
-            for(std::uint32_t i=0;i<vertices;++i) {
-                const auto rel=difference(world[i],start);
-                const float along=std::clamp(dot(rel,direction),0.0f,length);
-                const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
-                byLine[i]=dot(aside,aside)<=edge2;
-            }
-            struct Hit {float distance{};std::uint32_t triangle{};float u{},v{};};
-            Hit first{},last{};bool found=false;
-            for(std::uint32_t t=0;t<triangles;++t) {
-                const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                if(i0>=vertices||i1>=vertices||i2>=vertices||!(byLine[i0]|byLine[i1]|byLine[i2]))continue;
-                const auto& p0=world[i0];const auto e1=difference(world[i1],p0),e2=difference(world[i2],p0);
-                // Moller-Trumbore, both faces: hair cards are two-sided.
-                const auto pv=cross(direction,e2);const float det=dot(e1,pv);
-                if(std::abs(det)<1.0e-8f)continue;
-                const float inverse=1.0f/det;const auto s=difference(start,p0);
-                const float u=dot(s,pv)*inverse;if(u<0.0f||u>1.0f)continue;
-                const auto q=cross(s,e1);const float v=dot(direction,q)*inverse;if(v<0.0f||u+v>1.0f)continue;
-                const float distance=dot(e2,q)*inverse;if(distance<0.0f||distance>length)continue;
-                if(!found||distance<first.distance)first={distance,t,u,v};
-                if(!found||distance>last.distance)last={distance,t,u,v};
-                found=true;
-            }
-            if(!found)return;
-            const auto bindOf=[&](const Hit& h) {
+            // Its nearest and farthest crossing, both faces: hair cards are two-sided.
+            skin_search::Crossed first{},last{};
+            if(!skin_search::crossings(searchOf(*mesh),mesh->boxes,start,direction,length,first,last,[](const RE::NiPoint3&,const RE::NiPoint3&){return true;}))return;
+            const auto bindOf=[&](const skin_search::Crossed& h) {
                 const auto &a=mesh->bind[indices[h.triangle*3]],&b=mesh->bind[indices[h.triangle*3+1]],&c=mesh->bind[indices[h.triangle*3+2]];
                 const float w=1.0f-h.u-h.v;
                 return RE::NiPoint3{a.x*w+b.x*h.u+c.x*h.v,a.y*w+b.y*h.u+c.y*h.v,a.z*w+b.z*h.u+c.z*h.v};
