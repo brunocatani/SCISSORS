@@ -29,6 +29,11 @@ namespace scissors::active_ragdoll {
     // a limb in its bone map. This is what makes a body a limb, never its layer:
     // the same limbs can be on Biped (8) or BipedNoCC (33).
     bool isLimb(const void* actor,std::uint32_t body) noexcept;
+    // A body was given another shape (NpcCollision fits limbs to the NPC's
+    // skin). The shape is the witness that a lifted body is still the one
+    // whose weight has to go back, so it follows the body here. Called with
+    // the world's write lock held, right after the engine's setBodyShape.
+    void bodyReshaped(std::uint32_t body,std::uintptr_t was,std::uintptr_t now) noexcept;
     // The actor's sit/sleep state is set (sitting, sleeping, furniture):
     // Actor+0x134 bits 19-20, as ActorState slot 0x25 reads them.
     bool seated(const RE::Actor* actor) noexcept;

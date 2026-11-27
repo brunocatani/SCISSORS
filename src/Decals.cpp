@@ -4,6 +4,7 @@
 #include "Configuration.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
+#include <RPS/Runtime/Memory.h>
 #include <Windows.h>
 #include <algorithm>
 #include <array>
@@ -1183,6 +1184,50 @@ namespace scissors::decals {
             out.indices=std::span<const std::uint16_t>(mesh->indices.data(),static_cast<std::size_t>(mesh->triangles)*3);
             return true;
         }catch(...) {return false;}
+    }
+    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity) noexcept {
+        namespace memory=RPS::Runtime::Memory;
+        static const bool layout=[] {
+            constexpr std::array<std::uint8_t,6> expected{0x48,0x8B,0xC1,0x8B,0x49,0x10};
+            std::array<std::uint8_t,6> live{};
+            const bool valid=memory::copyFrom(reinterpret_cast<const void*>(REL::Module::get().base()+0x2888E0),live.data(),live.size())&&live==expected;
+            if(!valid)spdlog::error("Native skin count ABI mismatch; skin bone reads disabled");
+            return valid;
+        }();
+        if(!layout||!shape||!out||!capacity)return 0;
+        const auto* geometry=const_cast<RE::NiAVObject*>(shape)->IsGeometry();
+        const void* skin{};RE::NiAVObject** bones{};std::uint32_t count{};
+        if(!geometry||!memory::read(reinterpret_cast<const std::byte*>(geometry)+kSkin,skin)||!skin||
+            !memory::read(static_cast<const std::byte*>(skin)+0x10,bones)||!memory::read(static_cast<const std::byte*>(skin)+0x20,count)||
+            !bones||!count||count>capacity||!memory::copyFrom(bones,out,count*sizeof(out[0])))return 0;
+        return count;
+    }
+    bool skinInfluences(RE::NiAVObject* shape,std::vector<Influence>& out) noexcept {
+        out.clear();
+        if(!faces||!shape)return false;
+        try {
+            constexpr std::uint64_t kSkinned=1ull<<50;
+            if(!vcall<void*>(shape,0x50)||!at<void*>(shape,kSkin))return false;
+            const auto desc=engine.vertexDesc(shape);
+            const std::size_t stride=static_cast<std::size_t>(desc&0xF)*4,offset=static_cast<std::size_t>((desc>>28)&0xF)*4;
+            const auto vertices=at<std::uint16_t>(shape,kVertices);
+            void* rendererData=at<void*>(shape,kRendererData);
+            if(!(desc&kSkinned)||!vertices||!rendererData||offset+12>stride||!onCpu(at<void*>(rendererData,0x8)))return false;
+            auto* blocks=engine.readBack(engine.renderer,rendererData,true);
+            if(!blocks)return false;
+            const auto* records=blocks[0]==0?reinterpret_cast<const std::byte*>(blocks[5]):nullptr;
+            if(records) {
+                out.resize(vertices);
+                for(std::size_t i=0;i<vertices;++i) {
+                    const std::byte* skin=records+i*stride+offset;
+                    std::uint16_t halves[4];std::memcpy(halves,skin,8);
+                    for(int k=0;k<4;++k){const float w=halfToFloat(halves[k]);out[i].weight[k]=std::isfinite(w)&&w>0.0f?w:0.0f;}
+                    std::memcpy(out[i].bone.data(),skin+8,4);
+                }
+            }
+            engine.releaseReadBack(engine.renderer,blocks);
+            return records!=nullptr;
+        }catch(...) {out.clear();return false;}
     }
     IndexSource indexSource(RE::NiAVObject* shape) noexcept {
         if(!faces||!shape)return {};

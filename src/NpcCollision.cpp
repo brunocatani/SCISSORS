@@ -1,6 +1,8 @@
 #include "NpcCollision.h"
+#include "ActiveRagdoll.h"
 #include "ActorKinds.h"
 #include "Decals.h"
+#include "FittedShapes.h"
 #include "PhysicsMath.h"
 #include "Profile.h"
 #include <RE/Bethesda/Actor.h>
@@ -31,6 +33,37 @@ namespace scissors {
     void NpcCollision::release(Services& api,Actor& actor) {
         for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
         actor.handle={};actor.form=0;actor.root=0;actor.wearing={};actor.heavy=false;
+        actor.worn=0;actor.fittedLimbs=0;actor.fittedBuilt=false;actor.fitWait=actor.moved=0;
+    }
+    void NpcCollision::fit(Services& api,Actor& actor,RE::NiAVObject* root) {
+        LARGE_INTEGER begin{},end{},frequency{};QueryPerformanceCounter(&begin);
+        std::array<RE::NiAVObject*,npc::kBodyCapacity> nodes{};
+        std::array<RPS::Runtime::Physics::ShapeHandle,npc::kBodyCapacity> shapes{};
+        // Evidence for the hulls' frame: a body's frame is taken to be its
+        // bone node's, so how far the two stand apart now is reported.
+        std::size_t limbs=0;float offset=0,turn=0;
+        for(std::size_t i=0;i<actor.limbs.size();++i) {
+            const auto& source=actor.limbs[i].source;
+            havok::BodySample live{};
+            limbs+=npc::valid(source);
+            if(!npc::valid(source)||!api.read(source.body,live)||live.identity!=source)continue;
+            nodes[i]=reinterpret_cast<RE::NiAVObject*>(source.ownerNode);
+            offset=(std::max)(offset,physics_math::translationDeltaGameUnits(live.world,nodes[i]->world));
+            turn=(std::max)(turn,physics_math::rotationDeltaDegrees(live.world,nodes[i]->world));
+        }
+        fitted::Report report{};
+        fitted::build(api,root,nodes,shapes,report);
+        for(std::size_t i=0;i<actor.limbs.size();++i) {
+            auto& limb=actor.limbs[i];
+            limb.fitted=std::move(shapes[i]);
+            // A copy made with another shape is made again with this one.
+            if(limb.body.valid()){limb.body.retire(api.havok);limb.reset();limb.shape=0;}
+        }
+        actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;
+        QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
+        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms",
+            actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,actor.moved,offset,turn,
+            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart));
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
@@ -162,10 +195,15 @@ namespace scissors {
             // are made again on the next update.
             const auto wearing=power_armor::worn(api,actor.get());
             if(!first&&wearing!=slot->wearing) {
-                for(auto& limb:slot->limbs){limb.body.retire(api.havok);limb.reset();limb.shape=0;}
+                for(auto& limb:slot->limbs){limb.body.retire(api.havok);limb.reset();limb.shape=0;limb.fitted.reset();}
+                slot->fittedBuilt=false;
                 spdlog::info("NPC power armor changed: actor={:08X} inArmor={} pieces={:02X}",slot->form,wearing.inArmor,wearing.pieces);
             }
             slot->wearing=wearing;
+            // Other clothes, another head or a limb that came or went: his
+            // limbs are fitted again.
+            std::size_t known=0;for(const auto& limb:slot->limbs)known+=npc::valid(limb.source);
+            if(const auto worn=fitted::worn(root);worn!=slot->worn||known!=slot->fittedLimbs){slot->worn=worn;slot->fittedBuilt=false;}
             const auto kind=wearing.inArmor?actor_kinds::Kind::Heavy:actor_kinds::ofRace(actor.get());
             slot->heavy=kind==actor_kinds::Kind::Heavy;
             if(first) {
@@ -242,6 +280,11 @@ namespace scissors {
         _logInterval-=delta;_discovery-=delta;
         if(_discovery<=0){discover(api,frame);discoverCorpses(api,frame);_discovery=kDiscoverySeconds;}
         std::size_t creates=8;
+        // Skin and bones are read at slightly different moments of a frame,
+        // so an NPC is fitted once his bones have moved under kFitStill since
+        // the last update, or after kFitWaitSeconds whatever he does. One a frame.
+        constexpr float kFitStill=0.35f,kFitWaitSeconds=1.5f;
+        bool fits=true;
         for(auto& slot:_actors) {
             if(!slot.form)continue;
             // Evidence for the hulls' frame: they are built in each bone's bind
@@ -252,6 +295,11 @@ namespace scissors {
             const float distance=actor?distanceSquared(actor->GetPosition(),frame.hmdPosition):INFINITY;
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||
                 reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root||!std::isfinite(distance)||distance>kRetainGame*kRetainGame){release(api,slot);continue;}
+            if(api.settings.collision&&!slot.wearing.inArmor&&!slot.fittedBuilt) {
+                slot.fitWait+=delta;
+                if(fits&&(slot.moved<=kFitStill||slot.fitWait>=kFitWaitSeconds)){fits=false;fit(api,slot,actor->Get3D());}
+            }
+            float moved=0;std::size_t reshaped=0;
             for(auto& limb:slot.limbs) {
                 if(!npc::valid(limb.source))continue;
                 if(!api.settings.collision){limb.body.retire(api.havok);limb.reset();continue;}
@@ -260,7 +308,20 @@ namespace scissors {
                     if(_logInterval<=0)spdlog::warn("NPC source lost: actor={:08X} body={}",slot.form,limb.source.body);
                     limb.body.retire(api.havok);limb={};continue;
                 }
+                {
+                    const auto& at=reinterpret_cast<const RE::NiAVObject*>(live.identity.ownerNode)->world.translate;
+                    const auto step=at-limb.last;limb.last=at;
+                    moved=(std::max)(moved,std::sqrt(step.x*step.x+step.y*step.y+step.z*step.z));
+                }
                 const auto source=npc::SourceState::from(live);
+                // The engine's own limb body, while it is in the world, takes
+                // his fitted shape: a driven ragdoll's limbs are what hands,
+                // weapons and shots meet. The shape is part of the body's
+                // identity, so the source follows it.
+                if(const auto own=reinterpret_cast<std::uintptr_t>(limb.fitted.get());own&&live.identity.shape!=own&&source.hasNativePresence()&&
+                    api.havok.setBodyShape(limb.source.body,limb.fitted.get(),&active_ragdoll::bodyReshaped)) {
+                    limb.source.shape=own;++reshaped;
+                }
                 if(limb.state==Limb::State::Failed) {
                     // The failed body goes; the limb is tried again once its wait is over.
                     limb.body.retire(api.havok);
@@ -272,14 +333,17 @@ namespace scissors {
                 if(limb.active()&&limb.failures&&(limb.healthy+=delta)>=Limb::kHealthySeconds)limb.failures=0;
                 if(!source.needsSupplement()||limb.body.valid()||!creates)continue;
                 --creates;
-                // A passive copy of the native limb: same retained shape (or, on
-                // a power armor wearer, the suit's hull) and material, placed at
-                // the native BODY transform, collision off until the substep
-                // drive confirms it can follow the source.
+                // A passive copy of the native limb: his fitted shape (on a
+                // power armor wearer the suit's hull; the native shape,
+                // retained, where he has neither) and the native material,
+                // placed at the native BODY transform, collision off until the
+                // substep drive confirms it can follow the source.
                 const void* hull=slot.wearing.inArmor?_shells.shape(api,limb.name.data(),slot.wearing):nullptr;
-                const auto* shape=hull?hull:api.havok.retainShape(live.identity);
+                const void* own=hull?nullptr:limb.fitted.get();
+                const bool kept=hull||own;
+                const auto* shape=hull?hull:own?own:api.havok.retainShape(live.identity);
                 const bool created=shape&&limb.body.create(api.havok,shape,kDisabledFilter,live.material,live.raw,hull?"SCISSORS_PowerArmor":"SCISSORS_Limb");
-                if(!hull)havok::Runtime::releaseShape(shape);
+                if(!kept)havok::Runtime::releaseShape(shape);
                 if(!created){limb.fail();spdlog::warn("NPC collider creation failed: actor={:08X} source={}; next try in {:.0f} s",slot.form,limb.source.body,limb.retry);continue;}
                 limb.state=Limb::State::Pooled;
                 limb.shape=reinterpret_cast<std::uintptr_t>(shape);
@@ -294,6 +358,8 @@ namespace scissors {
             }
             if(hulls)spdlog::info("NPC power armor hulls: actor={:08X} created={} pieces={:02X} bodyFromBone={:.2f} units {:.1f} deg",
                 slot.form,hulls,slot.wearing.pieces,worstOffset,worstTurn);
+            slot.moved=moved;
+            if(reshaped)spdlog::info("NPC limb bodies took their fitted shapes: actor={:08X} bodies={}",slot.form,reshaped);
         }
         std::size_t active=0,pooled=0;for(const auto& slot:_actors)for(const auto& limb:slot.limbs){active+=limb.active();pooled+=limb.body.valid();}
         profile::supplements.store(static_cast<std::uint32_t>(active),std::memory_order_relaxed);
@@ -345,8 +411,10 @@ namespace scissors {
             havok::BodySample copy{};
             if(api.settings.copies&&limb.body.valid()&&api.read(limb.body.id(),copy)&&copy.identity.shape==limb.shape) {
                 const bool active=limb.active()&&!(copy.filter&0x4000)&&npc::SourceState::from(copy).hasNativePresence();
-                const bool hull=limb.shape!=limb.source.shape;
-                add(copy,active?2:3,hull?(active?"PA+":"PA-"):(active?"R+":"R-"));
+                // PA: a power armor hull; F: his fitted shape; R: the native shape.
+                const bool own=limb.fitted&&limb.shape==reinterpret_cast<std::uintptr_t>(limb.fitted.get());
+                const bool hull=!own&&limb.shape!=limb.source.shape;
+                add(copy,active?2:3,hull?(active?"PA+":"PA-"):own?(active?"F+":"F-"):(active?"R+":"R-"));
             }
         }
     }

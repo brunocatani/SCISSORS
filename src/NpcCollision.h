@@ -4,6 +4,8 @@
 #include "PowerArmor.h"
 #include "ShapeView.h"
 #include <RE/Bethesda/BSPointerHandle.h>
+#include <RE/NetImmerse/NiPoint.h>
+#include <RPS/Runtime/Shape.h>
 #include <algorithm>
 #include <array>
 
@@ -13,7 +15,14 @@ namespace scissors {
             ni::BodyIdentity source{};
             havok::OwnedBody body;
             std::array<char,40> name{};
-            std::uintptr_t shape{};      // the body's shape: the source's, or a power armor hull
+            // The hull of his own skin on this limb (fitted::build); empty
+            // where the limb keeps its native shape. SCISSORS' body is made
+            // with it, and the engine's own limb body takes it while it is in
+            // the world (the engine then holds its own reference, so the body
+            // keeps the shape for its life, as a corpse too).
+            RPS::Runtime::Physics::ShapeHandle fitted;
+            RE::NiPoint3 last{};         // where its bone was at the last update
+            std::uintptr_t shape{};      // the body's shape: the source's, a fitted hull or a power armor hull
             std::uint32_t generation{};  // advances with every body created, for its touch target
             // The supplemental body's life. None: no body. Pooled: a body that
             // collides with nothing, until the substep drive has placed it on its
@@ -45,8 +54,17 @@ namespace scissors {
             // A machine, a large creature or a power armor wearer: his
             // bodies are latch anchors (publishTouchTargets).
             bool heavy{};
+            // Fitted shapes: what he was skinned with (fitted::worn) and how
+            // many limbs he had when they were built, how long a build has
+            // been owed and how far his bones moved in the last update.
+            std::uint64_t worn{};
+            std::size_t fittedLimbs{};
+            bool fittedBuilt{};
+            float fitWait{},moved{};
             std::array<Limb,npc::kBodyCapacity> limbs{};
         };
+        // Fits his limbs' shapes to his skin as he is posed now.
+        void fit(Services&,Actor&,RE::NiAVObject* root);
         std::array<Actor,npc::kActorCapacity> _actors{};
         // A dead wearer is too heavy to drag for a player out of power armor:
         // his corpse's dynamic bodies are latch targets instead.

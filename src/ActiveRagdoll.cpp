@@ -1532,6 +1532,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{id});
             return state.valid?state.body.shapeAddress:0;
         }
+        // The body listed in this slot still has the shape it was lifted
+        // with. One read guard holds both reads, because a reshape
+        // (bodyReshaped) changes both under the world's write lock.
+        bool liftedBodyStill(const RPS::Runtime::RuntimeModule& module,void* world,std::uint32_t id,std::size_t slot) noexcept {
+            const havok::physics::WorldReadGuard guard{module,world};
+            if(!guard.active())return false;
+            const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{id});
+            return state.valid&&state.body.shapeAddress&&state.body.shapeAddress==weightlessShapes[slot].load(std::memory_order_relaxed);
+        }
         // Library ids are 16 bits and per world. weightlessTwin: 0 is none (a twin is always
         // added after the engine's first entry). normalTwin holds id + 1, 0 is none, because
         // a body can start on entry 0. Update thread only.
@@ -1622,12 +1631,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto id=listed.load(std::memory_order_acquire);
                 if(!id)continue;
                 const auto entry=weightlessEntries[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
-                const auto shape=weightlessShapes[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
-                if(module&&world&&bodyShape(*module,world,id)!=shape)goneBodies[owner].fetch_add(1,std::memory_order_relaxed);
+                if(module&&world&&!liftedBodyStill(*module,world,id,owner*kMaxRagdollBones+bone))goneBodies[owner].fetch_add(1,std::memory_order_relaxed);
                 else if(module&&world) {
                     const havok::physics::BodyGravityApi gravity{*module,world};
                     if(!gravity.setBodyProperties(havok::physics::BodyId{id},static_cast<std::uint16_t>(entry)).applied()) {
                         if(!actor)continue;
+                        const auto shape=weightlessShapes[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
                         bool kept=false;
                         for(auto& late:lateWeights)if(!late.form){late={handle,reinterpret_cast<std::uintptr_t>(actor->Get3D()),shape,actor->GetFormID(),id,entry};kept=true;break;}
                         if(!kept)spdlog::warn("Active ragdoll: body {} keeps gravity factor 0: no room to retry",id);
@@ -2600,6 +2609,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             out.owner=i;out.count=static_cast<std::uint32_t>(count);out.stage=SkeletonStage::Ready;return true;
         }
         return false;
+    }
+    void bodyReshaped(std::uint32_t body,std::uintptr_t was,std::uintptr_t now) noexcept {
+        for(std::size_t slot=0;slot<weightlessBodies.size();++slot)
+            if(weightlessBodies[slot].load(std::memory_order_acquire)==body) {
+                auto expected=was;
+                (void)weightlessShapes[slot].compare_exchange_strong(expected,now,std::memory_order_relaxed);
+            }
+        for(auto& late:lateWeights)if(late.form&&late.body==body&&late.shape==was)late.shape=now;
     }
     bool isLimb(const void* actor,std::uint32_t body) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(actor);

@@ -28,10 +28,17 @@ namespace scissors::havok {
         // NiCollisionObject::sceneObject (CommonLib asserts the 0x18 layout).
         constexpr std::ptrdiff_t kCollisionObjectSceneObject=0x10;
 
+        // hknpWorld::setBodyShape(world, body id, shape), and the engine-wide
+        // flag it and body creation read before they count shape references.
+        constexpr std::uintptr_t kSetBodyShape=0x153AC70,kShapesReferenceCounted=0x386601E;
+        constexpr std::array<std::uint8_t,10> kSetBodyShapePrologue{0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x6C,0x24,0x20};
+
         using DriveToKeyFrame=std::uint64_t(*)(void*,const physics::Transform*,float);
         using FindReference=RE::TESObjectREFR*(*)(void*);
+        using SetBodyShape=void(*)(void*,std::uint32_t,const void*);
         DriveToKeyFrame g_drive{};
         FindReference g_findReference{};
+        SetBodyShape g_setBodyShape{};
 
         template<std::size_t N> bool prologue(std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
             std::array<std::uint8_t,N> actual{};
@@ -67,6 +74,9 @@ namespace scissors::havok {
         const auto base=REL::Module::get().base();
         g_drive=reinterpret_cast<DriveToKeyFrame>(base+kDriveToKeyFrame);
         g_findReference=reinterpret_cast<FindReference>(base+kFindReferenceFor3D);
+        // Without it NPC limbs keep their native shapes; everything else runs.
+        if(prologue(kSetBodyShape,kSetBodyShapePrologue))g_setBodyShape=reinterpret_cast<SetBodyShape>(base+kSetBodyShape);
+        else spdlog::warn("hknpWorld::setBodyShape is not the known entry; ragdoll limbs keep their native shapes");
         _initialized=true;return true;
     }
     bool Runtime::bind(std::uintptr_t world,std::uintptr_t bhkWorld,float gameToHavok,float havokToGame) {
@@ -147,6 +157,18 @@ namespace scissors::havok {
         return RPS::Runtime::addHavokReference(shape)?shape:nullptr;
     }
     void Runtime::releaseShape(const void* shape){if(shape)(void)RPS::Runtime::releaseHavokReference(const_cast<void*>(shape));}
+    bool Runtime::setBodyShape(std::uint32_t body,const void* shape,Reshaped reshaped) const {
+        std::uint8_t counted{};
+        if(!_bound||!g_setBodyShape||body==kInvalidBody||!shape||
+            !RPS::Runtime::Memory::read(reinterpret_cast<const std::byte*>(REL::Module::get().base()+kShapesReferenceCounted),counted)||!counted)return false;
+        physics::WorldWriteGuard guard(_module,_world);
+        if(!guard.active())return false;
+        const auto snapshot=physics::snapshotBodyDuringSafeEpoch(_world,physics::BodyId{body});
+        if(!snapshot.valid||snapshot.body.bodyId.value!=body||!snapshot.body.shapeAddress)return false;
+        g_setBodyShape(_world,body,shape);
+        if(reshaped)reshaped(body,snapshot.body.shapeAddress,reinterpret_cast<std::uintptr_t>(shape));
+        return true;
+    }
     std::uint32_t Runtime::resolve(const RE::NiCollisionObject* collision,ReadFailure* failure) const {
         using Stage=ReadFailure::Stage;
         const auto fail=[&](Stage stage,std::uint8_t status=0){if(failure)*failure={stage,status};return kInvalidBody;};

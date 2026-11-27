@@ -2,8 +2,10 @@
 #include <RE/Bethesda/BGSTextureSet.h>
 #include <RE/Bethesda/TESForms.h>
 #include <RE/NetImmerse/NiAVObject.h>
+#include <array>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 // The game's own decal placement (BGSDecalManager), driven with an explicit
 // frame instead of the vanilla random roll.
@@ -120,6 +122,18 @@ namespace scissors::decals {
         std::span<const RE::NiPoint3> world,bind,normals;std::span<const std::uint16_t> indices;
     };
     bool posedShape(RE::NiAVObject* shape,PosedShape& out) noexcept;
+    // A skinned shape's bone nodes, slot by slot, as its vertices index them
+    // (BSSkin::Instance: the array at +0x10, its live count at +0x20, the
+    // layout the native iterator at 1402888E0 reads, checked at first use).
+    // Returns how many were written; 0 for an unskinned shape or one with
+    // more bones than `capacity`. Any thread that may read the scene.
+    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity) noexcept;
+    // The bones that move each vertex of a skinned shape: four bone slots
+    // (skinBones) and their weights, from the stored vertex records
+    // (BLENDWEIGHT four halves, BLENDINDICES four bytes after them). False
+    // for a shape without skinning data or CPU copies. Same threads as posedShape.
+    struct Influence {std::array<std::uint8_t,4> bone{};std::array<float,4> weight{};};
+    bool skinInfluences(RE::NiAVObject* shape,std::vector<Influence>& out) noexcept;
     // The index buffer holder and index count the shape draws with: a
     // dismembered sub-index shape's custom buffer (hidden parts left out),
     // else its own. Holder layout: ID3D11Buffer* +0x00, byte offset +0x48.

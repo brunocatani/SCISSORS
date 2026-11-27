@@ -1,4 +1,5 @@
 #include "CorpseEquipment.h"
+#include "Decals.h"
 
 
 #include "Services.h"
@@ -223,19 +224,6 @@ namespace scissors::corpse_equipment
     {
         constexpr int kSkinSearchDepth=48;
         constexpr std::uint32_t kMaxSkinBones=512;
-        // BSSkin::Instance bone array at +10 and live count at +20: the native
-        // iterator at 1402888E0 reads the count there (checked at first use).
-        bool skinLayoutVerified()
-        {
-            static const bool verified=[] {
-                constexpr std::array<std::uint8_t,6> expected{0x48,0x8B,0xC1,0x8B,0x49,0x10};
-                std::array<std::uint8_t,6> live{};
-                const bool valid=RPS::Runtime::Memory::copyFrom(reinterpret_cast<const void*>(REL::Module::get().base()+0x2888E0),live.data(),live.size())&&live==expected;
-                if(!valid)spdlog::error("Native skin count ABI mismatch; corpse skin relations disabled");
-                return valid;
-            }();
-            return verified;
-        }
         // The hit node and its descendants that carry no collision of their own.
         void collectTargets(RE::NiAVObject* root,std::unordered_set<RE::NiAVObject*>& targets,int depth)
         {
@@ -250,13 +238,9 @@ namespace scissors::corpse_equipment
         {
             if(!visual||depth<0)return false;
             if(auto* geometry=visual->IsGeometry()) {
-                auto* skin=geometry->GetRuntimeData().skinInstance.get();
-                RE::NiAVObject** bones{};std::uint32_t count{};
-                if(!skin||!skinLayoutVerified()||!RPS::Runtime::Memory::read(reinterpret_cast<const std::byte*>(skin)+0x10,bones)||
-                    !RPS::Runtime::Memory::read(reinterpret_cast<const std::byte*>(skin)+0x20,count)||!bones||!count||count>kMaxSkinBones)return false;
                 std::array<RE::NiAVObject*,kMaxSkinBones> copied{};
-                if(!RPS::Runtime::Memory::copyFrom(bones,copied.data(),count*sizeof(copied[0])))return false;
-                for(std::uint32_t i=0;i<count;++i)if(copied[i]&&targets.contains(copied[i]))return true;
+                const std::size_t count=decals::skinBones(geometry,copied.data(),copied.size());
+                for(std::size_t i=0;i<count;++i)if(copied[i]&&targets.contains(copied[i]))return true;
                 return false;
             }
             auto* node=visual->IsNode();if(!node)return false;

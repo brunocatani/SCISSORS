@@ -109,6 +109,17 @@ namespace scissors::havok {
         // still matches identity, in one read epoch. Release with releaseShape.
         const void* retainShape(const ni::BodyIdentity& identity) const;
         static void releaseShape(const void* shape);
+        // Gives a body in the world another shape through the engine's own
+        // hknpWorld::setBodyShape (14153AC70, the entry ROCK's loose weapon
+        // collision uses): it rebuilds the body's caches and bounds and moves
+        // the engine's shape reference from the old shape to the new one, so
+        // the body keeps the new shape alive; mass and motion are untouched.
+        // False, with nothing changed, when that entry or the engine's shape
+        // reference counting (14386601E) is not what this build knows.
+        // `reshaped` runs after the change with the world's write lock still
+        // held, for whoever identifies the body by its shape. Update thread.
+        using Reshaped=void(*)(std::uint32_t body,std::uintptr_t was,std::uintptr_t now) noexcept;
+        bool setBodyShape(std::uint32_t body,const void* shape,Reshaped reshaped) const;
         std::uint32_t resolve(const RE::NiCollisionObject* collision, ReadFailure* failure = nullptr) const;
         RE::TESObjectREFR* reference(const BodySample& body) const;
         // Native bhkNPCollisionObject::DriveToKeyFrame; keyframed bodies only.
