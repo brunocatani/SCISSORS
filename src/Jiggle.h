@@ -25,15 +25,15 @@
 // ROCK's hand contact callback, which that Update drains.
 namespace scissors::jiggle {
     // A body skeleton with every soft chain (breasts, buttocks, belly,
-    // genitals) has about thirty such bones.
-    inline constexpr std::size_t kMaxBones=32;
+    // genitals, thighs) has 34 such bones.
+    inline constexpr std::size_t kMaxBones=40;
 
     // How one kind of tissue swings. Lengths in game units.
     struct Tissue {
         const char* name;
         float hertz;    // how fast it swings back and forth
         float damping;  // 0 swings for ever, 1 settles without a swing
-        float travel;   // the farthest it leaves its place
+        float travel;   // the farthest it leaves its place, a whole chain together
         float follow;   // how much of its bone's acceleration throws it (0 to 1)
     };
 
@@ -47,6 +47,7 @@ namespace scissors::jiggle {
         // the bones whose written transform the engine replaced with its own.
         float asked{},applied{};
         std::uint32_t rewritten{};
+        std::array<char,40> rewrittenBone{};    // the first of them
     };
 
     class Body {
@@ -61,6 +62,9 @@ namespace scissors::jiggle {
             // rest.
             RE::NiTransform rest{},written{};
             bool wrote{},started{},paced{};
+            // A link of a chain takes this share of its tissue's travel and
+            // throw: one over the chain's length.
+            float share{1.0f};
             // Where the unswung bone stood at the last update and how fast it
             // moved; the swing as an offset from that place and its speed
             // against the bone's own, all in the world's axes.

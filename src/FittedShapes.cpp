@@ -517,14 +517,15 @@ namespace scissors::fitted {
     bool placement(const Anchor& anchor,Placement& out) noexcept {
         Slot at{};
         if(!slot(anchor,at)||!identity(at,out.identity))return false;
+        std::int16_t parent{-1};
+        if(at.row&&(!flat::memory::read(at.row+flat::kParent,parent)||parent>=at.count))return false;
+        out.parentRow=parent<0?-1:parent;
         if(at.node) {
-            const auto* parent=at.node->parent;
-            if(!parent)return false;
-            out.local=at.node->local;out.parent=parent->world;
+            const auto* above=at.node->parent;
+            if(!above)return false;
+            out.local=at.node->local;out.parent=above->world;
             return true;
         }
-        std::int16_t parent{};
-        if(!flat::memory::read(at.row+flat::kParent,parent)||parent>=at.count)return false;
         // A bone at the top of the array hangs from the array's own node.
         const void* above=parent<0?static_cast<const void*>(&anchor.owner->world):at.rows+static_cast<std::size_t>(parent)*flat::kRow+flat::kWorld;
         return flat::memory::copyFrom(at.row,&out.local,sizeof(out.local))&&flat::memory::copyFrom(above,&out.parent,sizeof(out.parent));

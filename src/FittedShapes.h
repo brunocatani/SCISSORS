@@ -42,7 +42,9 @@ namespace scissors::fitted {
     // is placed by the node's local transform instead. `identity` names the
     // bone the anchor stood for when it was read: rows can leave the array,
     // and the same index then holds another bone.
-    struct Placement {RE::NiTransform local{},parent{};std::uintptr_t identity{};};
+    // `parentRow` is its parent's row in the array, -1 for a bone that hangs
+    // from the array's own node or lies in no array.
+    struct Placement {RE::NiTransform local{},parent{};std::uintptr_t identity{};std::int32_t parentRow{-1};};
     [[nodiscard]] bool placement(const Anchor&,Placement& out) noexcept;
     // Sets the bone's transform in its parent's frame; the skeleton's next
     // update carries it to the world and the skin. False, and nothing

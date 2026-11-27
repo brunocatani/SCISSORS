@@ -1,11 +1,13 @@
 #include "Jiggle.h"
 #include "PhysicsMath.h"
+#include "Profile.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/ProcessLists.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <immintrin.h>
 #include <string_view>
@@ -15,16 +17,22 @@ namespace scissors::jiggle {
         constexpr Tissue kBreast{"breast",2.2f,0.28f,1.6f,1.0f};
         constexpr Tissue kButtock{"buttock",3.0f,0.40f,0.9f,0.6f};
         constexpr Tissue kBelly{"belly",2.5f,0.45f,0.7f,0.5f};
-        // A chain of bones, each swinging on the one before it.
-        constexpr Tissue kGenital{"genital",1.8f,0.25f,0.5f,1.0f};
+        constexpr Tissue kGenital{"genital",1.8f,0.25f,2.5f,1.0f};
+        constexpr Tissue kThigh{"thigh",3.5f,0.50f,0.4f,0.4f};
         // Soft-tissue bones are taken by name, unlike the parts that get
-        // collision bodies: these names are the convention body meshes,
-        // skeleton mods and physics presets share (LBreast_skin,
-        // RButtFat_skin, Belly_skin, Butt_CBP_01, Penis_00,
-        // Penis_Balls_CBP_01), and nothing in a bone's shape says that it is
-        // soft.
+        // collision bodies: nothing in a bone's shape says that it is soft,
+        // and these names are the convention body meshes, skeleton mods and
+        // physics presets share. A skeleton made for physics (ZeX) carries
+        // each soft part twice, as siblings: `Breast_L_00`, `Penis_00`,
+        // `Butt_L_01` are posed by animations, which write them every
+        // frame, and `Breast_CBP_L_00`, `Penis_CBP_00`, `Butt_CBP_L_01` are
+        // left alone for physics. Only the `_CBP_` ones swing, and with
+        // them the soft bones of the game's own skeleton (`LBreast_skin`,
+        // `RButtFat_skin`, `Belly_skin`). An `_OFFSET` bone is a fixed joint
+        // inside a chain.
         struct Named {std::string_view part;const Tissue* tissue;};
-        constexpr std::array<Named,4> kNamed{{{"breast",&kBreast},{"butt",&kButtock},{"belly",&kBelly},{"penis",&kGenital}}};
+        constexpr std::array<Named,5> kPhysics{{{"breast",&kBreast},{"butt",&kButtock},{"belly",&kBelly},{"penis",&kGenital},{"thigh",&kThigh}}};
+        constexpr std::array<Named,3> kSkin{{{"breast",&kBreast},{"buttfat",&kButtock},{"belly",&kBelly}}};
 
         constexpr float kStepSeconds=1.0f/240.0f;  // the longest spring step
         constexpr int kMostSteps=24;
@@ -40,7 +48,10 @@ namespace scissors::jiggle {
         }
         const Tissue* tissueOf(const char* name) {
             if(!name)return nullptr;
-            for(const auto& named:kNamed)if(contains(name,named.part))return named.tissue;
+            const std::string_view text{name};
+            if(contains(text,"offset"))return nullptr;
+            if(contains(text,"_cbp_")){for(const auto& named:kPhysics)if(contains(text,named.part))return named.tissue;return nullptr;}
+            if(text.size()>5&&contains(text.substr(text.size()-5),"_skin"))for(const auto& named:kSkin)if(contains(text,named.part))return named.tissue;
             return nullptr;
         }
         float dot(const RE::NiPoint3& a,const RE::NiPoint3& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
@@ -64,14 +75,39 @@ namespace scissors::jiggle {
         release();
         RE::NiPointer<RE::NiAVObject> tree;
         const auto rows=fitted::bones(root,tree);
+        std::array<std::int32_t,kMaxBones> above{};
         for(std::int32_t row=0;row<rows&&_count<_bones.size();++row) {
             fitted::Anchor at{tree,row};
             const auto* tissue=tissueOf(fitted::name(at));
             fitted::Placement now{};
             if(!tissue||!fitted::placement(at,now)||!readable(now))continue;
+            above[_count]=now.parentRow;
             auto& bone=_bones[_count++];bone={};
             bone.at=std::move(at);bone.identity=now.identity;bone.tissue=tissue;bone.rest=now.local;
         }
+        // A chain (five breast bones, six of a penis) swings link on link,
+        // so each link takes its share of the tissue's travel and throw and
+        // the whole chain moves as far as a single bone would. A bone's
+        // parent lies before it in the array, as the engine's own update
+        // needs.
+        std::array<std::uint8_t,kMaxBones> top{},depth{},length{};
+        for(std::size_t i=0;i<_count;++i) {
+            top[i]=static_cast<std::uint8_t>(i);
+            std::int32_t up=above[i];
+            for(int hops=0;up>=0&&hops<64;++hops) {
+                std::size_t taken=0;
+                while(taken<i&&_bones[taken].at.row!=up)++taken;
+                if(taken<i) {
+                    if(_bones[taken].tissue==_bones[i].tissue){top[i]=top[taken];depth[i]=static_cast<std::uint8_t>(depth[taken]+1);}
+                    break;
+                }
+                fitted::Placement higher{};
+                if(!fitted::placement({tree,up},higher))break;
+                up=higher.parentRow;
+            }
+            length[top[i]]=(std::max)(length[top[i]],static_cast<std::uint8_t>(depth[i]+1));
+        }
+        for(std::size_t i=0;i<_count;++i)_bones[i].share=1.0f/static_cast<float>(length[top[i]]);
         return _count;
     }
     std::string Body::names() const {
@@ -108,8 +144,12 @@ namespace scissors::jiggle {
                 continue;
             }
             const bool kept=bone.wrote&&sameBytes(now.local,bone.written);
-            if(bone.wrote&&!kept){bone.rest=now.local;++report.rewritten;}
+            if(bone.wrote&&!kept) {
+                bone.rest=now.local;
+                if(!report.rewritten++)std::snprintf(report.rewrittenBone.data(),report.rewrittenBone.size(),"%s",fitted::name(bone.at));
+            }
             const auto& tissue=*bone.tissue;
+            const float travel=tissue.travel*bone.share,follow=tissue.follow*bone.share;
             const RE::NiPoint3 place=math::localPointToWorld(now.parent,bone.rest.translate);
             // What the skeleton's own update made of the last write: the
             // bone stands off its unswung place by the offset asked for
@@ -126,7 +166,7 @@ namespace scissors::jiggle {
                 // The bone's change of pace throws the tissue the other way;
                 // its first pace is no change.
                 const RE::NiPoint3 pace{moved.x/delta,moved.y/delta,moved.z/delta};
-                if(bone.paced)bone.speed=sum(bone.speed,sum(pace,bone.pace,-1.0f),-tissue.follow);
+                if(bone.paced)bone.speed=sum(bone.speed,sum(pace,bone.pace,-1.0f),-follow);
                 bone.pace=pace;bone.paced=true;
                 const bool pressed=bone.pressSeconds>0;
                 // A part closes on the hand no faster than the hand lets it:
@@ -149,9 +189,9 @@ namespace scissors::jiggle {
                     // on the part where it is.
                     bone.pressSeconds-=delta;bone.pressSpeed=0;bone.pressGap=0;
                 }
-                if(const float far=std::sqrt(dot(bone.offset,bone.offset));far>tissue.travel) {
-                    const RE::NiPoint3 out{bone.offset.x/far,bone.offset.y/far,bone.offset.z/far};
-                    bone.offset={out.x*tissue.travel,out.y*tissue.travel,out.z*tissue.travel};
+                if(const float reach=std::sqrt(dot(bone.offset,bone.offset));reach>travel) {
+                    const RE::NiPoint3 out{bone.offset.x/reach,bone.offset.y/reach,bone.offset.z/reach};
+                    bone.offset={out.x*travel,out.y*travel,out.z*travel};
                     if(const float leaving=dot(bone.speed,out);leaving>0)bone.speed=sum(bone.speed,out,-leaving);
                 }
             }
@@ -235,7 +275,7 @@ namespace scissors::jiggle {
             for(auto& value:_actors)if(!value.form){slot=&value;break;}
             if(!slot)break;
             slot->handle=candidates[i].handle;slot->form=candidates[i].form;slot->root=reinterpret_cast<std::uintptr_t>(candidates[i].root);
-            if(const auto found=slot->body.find(candidates[i].root))spdlog::info("Soft tissue taken: actor={:08X} bones={} ({})",slot->form,found,slot->body.names());
+            if(const auto found=slot->body.find(candidates[i].root);found&&profile::enabled.load(std::memory_order_relaxed))spdlog::info("Soft tissue taken: actor={:08X} bones={} ({})",slot->form,found,slot->body.names());
         }
     }
     void Runtime::update(const ni::Frame& frame) {
@@ -256,11 +296,13 @@ namespace scissors::jiggle {
         }
         _seen.bones=(std::max)(_seen.bones,now.bones);_seen.lost+=now.lost;_seen.pushed+=now.pushed;
         _seen.farthest=(std::max)(_seen.farthest,now.farthest);
-        _seen.asked=(std::max)(_seen.asked,now.asked);_seen.applied=(std::max)(_seen.applied,now.applied);_seen.rewritten+=now.rewritten;
+        _seen.asked=(std::max)(_seen.asked,now.asked);_seen.applied=(std::max)(_seen.applied,now.applied);
+        if(!_seen.rewritten)_seen.rewrittenBone=now.rewrittenBone;
+        _seen.rewritten+=now.rewritten;
         if((_report-=delta)>0)return;
         _report=kReportSeconds;
-        if(_seen.bones||_seen.lost)spdlog::info("SOFT_TISSUE bones={} farthest={:.2f} asked={:.2f} applied={:.2f} rewritten={} pressed={} lost={}",
-            _seen.bones,_seen.farthest,_seen.asked,_seen.applied,_seen.rewritten,_seen.pushed,_seen.lost);
+        if(profile::enabled.load(std::memory_order_relaxed)&&(_seen.bones||_seen.lost))spdlog::info("SOFT_TISSUE bones={} farthest={:.2f} asked={:.2f} applied={:.2f} rewritten={} ({}) pressed={} lost={}",
+            _seen.bones,_seen.farthest,_seen.asked,_seen.applied,_seen.rewritten,_seen.rewritten?_seen.rewrittenBone.data():"none",_seen.pushed,_seen.lost);
         _seen={};
     }
 }
