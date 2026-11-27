@@ -402,7 +402,11 @@ namespace scissors {
             _sliderShift=0;
             _pair=true;_entry=math::composeTransforms(math::invertTransform(targetPose),physical);_lastTarget=targetPose;_reached=0;_friction=0;
             _stage=Stage::Gap;_pushing=false;_offLine=0;_push={};
-            _skinGap=gap;_exitDepth=crossing.exit>crossing.entry+0.5f?crossing.exit-crossing.entry:kNaN;
+            // The far side is where the blade's line comes out of him within
+            // its reach. The last skin it meets is not that when the blade
+            // ends inside him: the body under a plate or a coat lies a few
+            // units past the entry and would read as a way through.
+            _skinGap=gap;_exitDepth=crossing.leaves&&crossing.leave>crossing.entry+0.5f?crossing.leave-crossing.entry:kNaN;
             _skinLocal=math::worldPointToLocal(targetPose,sum(tip,scaled(axis,gap)));
             _entrySpeed=caughtSpeed>=0.0f&&std::isfinite(caughtSpeed)?caughtSpeed:entry.speedMeters;
             const auto* owner=reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode);

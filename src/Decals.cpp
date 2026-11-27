@@ -732,6 +732,14 @@ namespace scissors::decals {
                     if((!crossing.found||first.distance<crossing.entry)&&normalOf(first.triangle,normal)){crossing.entry=first.distance;crossing.entryNormal=normal;}
                     if((!crossing.found||last.distance>crossing.exit)&&normalOf(last.triangle,normal)){crossing.exit=last.distance;crossing.exitNormal={-normal.x,-normal.y,-normal.z};}
                     crossing.found=true;
+                    // Skin triangles wind out of the body, so the line comes
+                    // out of him where it crosses one from behind.
+                    skin_search::Crossed nearest{},farthest{};
+                    if(skin_search::crossings(search,skinned->boxes,start,direction,length,nearest,farthest,
+                        [&](const RE::NiPoint3& e1,const RE::NiPoint3& e2){return dot(cross(e1,e2),direction)>0.0f;})&&
+                        (!crossing.leaves||farthest.distance>crossing.leave)&&normalOf(farthest.triangle,normal)) {
+                        crossing.leaves=true;crossing.leave=farthest.distance;crossing.leaveNormal={-normal.x,-normal.y,-normal.z};
+                    }
                 }
                 // The vertex nearest the line, for a line that crosses no skin.
                 std::uint32_t nearest=vertices;float best=crossing.nearby?crossing.nearDistance*crossing.nearDistance:reach*reach;

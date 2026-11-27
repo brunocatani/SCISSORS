@@ -60,6 +60,14 @@ namespace scissors::decals {
         bool found{},nearby{};
         float entry{},exit{},nearDistance{};
         RE::NiPoint3 entryNormal{},exitNormal{},nearPoint{},nearNormal{};
+        // The last crossing at which the line comes out of him (a triangle
+        // wound out of the body along the line), its distance and outward
+        // normal. The exit above is only the last skin met: on a line that
+        // ends inside him that is the near side of a layer or part it went
+        // into (the body under a chest plate), not a way out.
+        bool leaves{};
+        float leave{};
+        RE::NiPoint3 leaveNormal{};
         // Why a search found what it found: the meshes it met, by outcome.
         // culled: hidden by the engine; other: not opaque skinned geometry;
         // boundMissed: the mesh's bound does not reach the line (boundMiss:

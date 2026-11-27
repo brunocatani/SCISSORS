@@ -131,14 +131,14 @@ namespace scissors::blood {
             BaseballBat,LeadPipe,PipeWrench,TireIron,Board,Sledgehammer,SuperSledge,
             Laser,Plasma,Flamer,Cryolator,GammaGun,Explosive,Grenade,Mine,PlasmaGrenade,PlasmaMine,CryoGrenade,CryoMine,
             PulseGrenade,PulseMine,NukaGrenade,NukaMine,Molotov,
-            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Human,Count};
+            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Human,Pistol,Count};
         constexpr std::array<std::uint32_t,static_cast<std::size_t>(Keyword::Count)> kKeywords{
             0x187A0B,0x187846,0x187850,0x18782C,0x18783D,0x14EC5B,0x225768,0x188A8F,0x225767,0x0B1D2C,0x0B1D2E,
             0x187A21,0x0E7FB4,0x185D00,0x187A07,0x185D1B,0x185D12,0x185D0F,0x18782A,
             0x184A2D,0x187814,0x187820,0x185D24,0x0E7FB3,0x184A2F,0x0690B0,
             0x092A84,0x092A85,0x148432,0x22575F,0x225762,0x04C922,0x10C415,0x10C414,0x21968D,0x219689,0x21968B,0x219686,
             0x21968E,0x219687,0x21968C,0x219688,0x21A29F,
-            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2,0x02CB72};
+            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2,0x02CB72,0x04A0A0};
         std::array<const RE::BGSKeyword*,static_cast<std::size_t>(Keyword::Count)> keywords{};
         // Fallout4.esm ammunition (AMMO).
         constexpr std::uint32_t kShotgunShell=0x01F673,kFusionCell=0x0C1897,kFusionCore=0x075FE4,kAlienBlaster=0x1025AA,
@@ -172,11 +172,25 @@ namespace scissors::blood {
         // (its start, unit direction) and how far along it the skin begins (the
         // whole search for a line through hair alone): the hair it crossed
         // first bleeds where it did (surface_paint::throughHair).
+        // Where a hit landed, as the engine's body part for it says: what a
+        // round has to break there besides flesh (leaves).
+        enum class Spot : std::uint8_t {Torso,Head,Limb};
+        constexpr const char* kSpots[]{"torso","head","limb"};
+        // BGSBodyPartDefs::LIMB_ENUM: the head's parts are 1, 2, 5 and 16
+        // (head, eye, second head part, brain), arms 6 to 9, legs 10 to 15.
+        constexpr Spot spotOf(std::uint32_t limb) {
+            if(limb==1||limb==2||limb==5||limb==16)return Spot::Head;
+            return limb>=6&&limb<=15?Spot::Limb:Spot::Torso;
+        }
         struct Hit {
             Vec point,outward,velocity,exit,exitOutward,edge,line,lineDirection;float lineToSkin{};
+            // spot: the body part struck. handgun: fired from a weapon with
+            // the pistol keyword, which sizes a round the registry does not know.
+            Spot spot{};bool handgun{};
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
             bool skin{},exits{},grazes{},ghoul{},humanHead{};
+            bool stays{}; // a round that had a body to cross and stopped in it (leaves)
             bool unstruck{}; // blood::entered's stab: no hit thread placed its wound
             // The skin it struck is power armour (surface_paint::plating):
             // it marks the plate (plateDamage) and nothing bleeds: no wound
@@ -608,7 +622,48 @@ namespace scissors::blood {
         bool crossing(RE::Actor& target,const Vec& from,const Vec& direction,float before,float after,decals::Crossing& out) {
             return decals::crossSkin(target.Get3D(),sub(from,mul(direction,before)),direction,before+after,kUnderHair,out);
         }
-        void onSkin(RE::Actor& target,Hit& hit) {
+        // Whether a round comes out of the body it crossed (onSkin): its reach
+        // in flesh against what lies on its line there.
+        // - reach: kReachCm x sqrt(energy, ft-lb) / diameter (in), the round's
+        //   energy on its frontal area: a .45 15 cm, a 9 mm 19, a 10 mm 23, a
+        //   .44 Magnum 26, a 5.56 56, a .308 64, a .50 81. A round the
+        //   registry does not know (another mod's) reaches kHandgunReachCm
+        //   from a weapon with the pistol keyword and kLongGunReachCm from
+        //   any other. Each shot's reach varies by kReachVaries either way:
+        //   a round that tumbles or opens up stops sooner.
+        // - path: the length of its line through him, skin to skin.
+        // - bone, in the flesh it is worth: both walls of the skull through
+        //   a head (kSkullCm); up to kTorsoBoneCm of rib, breastbone or spine
+        //   through a torso and up to kLimbBoneCm through a limb, by the shot
+        //   (it meets bone or passes it).
+        // It comes out when its reach covers path and bone: a handgun round
+        // stays in a chest or a head and leaves an arm, a neck or a flank; a
+        // rifle round leaves anything but a body taken lengthwise. A round
+        // that stays in leaves no exit wound, exit spatter, exit bleeding or
+        // exit crater (hit.exits is all of them).
+        constexpr float kReachCm=0.36f,kReachVaries=0.15f,kHandgunReachCm=19.0f,kLongGunReachCm=55.0f;
+        constexpr float kSkullCm=10.0f,kTorsoBoneCm=8.0f,kLimbBoneCm=8.0f;
+        std::atomic<std::uint64_t> roundsOut{},roundsIn{};
+        bool leaves(const Hit& hit,float pathGame,Random& random) {
+            const Bore bore=boreOf(hit);
+            const bool sized=bore.known&&bore.diameter>0.0f;
+            const float reach=(sized?kReachCm*std::sqrt(std::max(bore.energy,0.0f))/bore.diameter:hit.handgun?kHandgunReachCm:kLongGunReachCm)*
+                random.range(1.0f-kReachVaries,1.0f+kReachVaries);
+            const float path=pathGame*(100.0f/kGamePerMeter);
+            const float bone=hit.spot==Spot::Head?kSkullCm:(hit.spot==Spot::Limb?kLimbBoneCm:kTorsoBoneCm)*random.next();
+            const bool out=reach>=path+bone;
+            (out?roundsOut:roundsIn).fetch_add(1,std::memory_order_relaxed);
+            // One line per round, at most ten a second (hit threads share the window).
+            static std::atomic<std::uint64_t> window{},count{};
+            const auto second=GetTickCount64()/1000;
+            if(window.exchange(second)!=second)count.store(0);
+            if(count.fetch_add(1)<10)
+                spdlog::info("BLOOD round ammo={:08X} weapon={:08X} sized={} {:.3f}in {:.0f}ft-lb spot={} path={:.1f}cm bone={:.1f}cm reach={:.1f}cm: {}",hit.ammo,hit.weapon,
+                    sized?"by its round":hit.handgun?"as a handgun's":"as a long gun's",bore.diameter,bore.energy,
+                    kSpots[static_cast<std::size_t>(hit.spot)],path,bone,reach,out?"comes out":"stays in");
+            return out;
+        }
+        void onSkin(RE::Actor& target,Hit& hit,Random& random) {
             Vec direction{};
             const bool shot=hit.cause==Cause::Ballistic||hit.cause==Cause::Shotgun||hit.cause==Cause::Laser||hit.cause==Cause::Plasma||hit.cause==Cause::Syringe;
             const bool along=shot||hit.stroke==blade::Stroke::Pierce;
@@ -622,9 +677,13 @@ namespace scissors::blood {
             if(!c.found){hit.point=c.nearPoint;hit.outward=c.nearNormal;return;}
             hit.point=add(start,mul(direction,c.entry));hit.outward=c.entryNormal;
             if(hit.cause!=Cause::Ballistic)return;
-            hit.exits=c.exit-c.entry>=kThroughBody;
-            hit.grazes=!hit.exits&&std::abs(dot(direction,c.entryNormal))<kGrazeCosine;
+            // A crossing shorter than kThroughBody only skims him; a longer
+            // one is a body to get through, which not every round does (leaves).
+            const bool through=c.exit-c.entry>=kThroughBody;
+            hit.grazes=!through&&std::abs(dot(direction,c.entryNormal))<kGrazeCosine;
             hit.exit=add(start,mul(direction,c.exit));hit.exitOutward=c.exitNormal;
+            hit.exits=through&&leaves(hit,c.exit-c.entry,random);
+            hit.stays=through&&!hit.exits;
         }
         // Lays the art's top on the skin.
         void lay(decals::Placement& p,const Hit& hit,const Plan& plan,const Motion& m,Random& random) {
@@ -650,15 +709,18 @@ namespace scissors::blood {
             side=skinSide(plan.family,choice,plan.t,lengthwise(plan.lay));
             return place(p,choice,side);
         }
-        // A blade driven through: where its line leaves the posed skin within
-        // the tip's reach (hit.exit, hit.exitOutward; hit.exits when it does).
-        // Hit thread, before the hit is queued.
+        // A blade driven through: where its line comes out of the posed skin
+        // within the tip's reach (hit.exit, hit.exitOutward; hit.exits when it
+        // does). Only a crossing that leaves him counts (decals::Crossing):
+        // the last skin the line met is, with the tip still inside, the body
+        // under a plate or a coat, and a slit there is an exit wound of a
+        // blade that never came out. Hit thread, before the hit is queued.
         void skewerExit(RE::Actor& target,Hit& hit) {
             Vec axis{};
             if(!unit(mul(hit.outward,-1.0f),axis)||!(hit.depth>0.0f))return;
             decals::Crossing c{};
-            if(!crossing(target,hit.point,axis,kMeleeSearch,hit.depth+1.0f,c)||!c.found||c.exit-c.entry<kThroughBody||c.exit>kMeleeSearch+hit.depth+1.0f)return;
-            hit.exit=add(sub(hit.point,mul(axis,kMeleeSearch)),mul(axis,c.exit));hit.exitOutward=c.exitNormal;hit.exits=true;
+            if(!crossing(target,hit.point,axis,kMeleeSearch,hit.depth+1.0f,c)||!c.found||!c.leaves||c.leave-c.entry<kThroughBody)return;
+            hit.exit=add(sub(hit.point,mul(axis,kMeleeSearch)),mul(axis,c.leave));hit.exitOutward=c.leaveNormal;hit.exits=true;
         }
         // The slit a skewering blade leaves on the far side, across the same
         // way as its entry (lastEdge), as deep as the tip stands past it.
@@ -864,7 +926,9 @@ namespace scissors::blood {
                 hit.humanHead=raceHas(target->GetVisualsRace(),{Keyword::Human,Keyword::Ghoul})&&!raceHas(target->GetVisualsRace(),{Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
                 hit.damage=std::isfinite(data->healthDamage)?std::max(0.0f,data->healthDamage):0.0f;
-                if(opens(hit.phase))onSkin(*target,hit);
+                hit.spot=spotOf(static_cast<std::uint32_t>(data->damageLimb.get()));
+                hit.handgun=has(data->weapon.object?data->weapon.object->As<RE::TESObjectWEAP>():nullptr,data->weapon.instanceData.get(),{Keyword::Pistol});
+                if(opens(hit.phase))onSkin(*target,hit,random);
                 else if(hit.phase==native_melee::Phase::Skewer)skewerExit(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
                 if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
@@ -984,6 +1048,10 @@ namespace scissors::blood {
                 // less forward and more back), back toward the shooter, a fine
                 // mist, and the big splat behind him.
                 const float energy=energyOf(hit);
+                // A round that stopped in him (leaves) throws nothing out of
+                // his far side, where no wound opened: only the spatter back
+                // toward the shooter, and more of it.
+                if(hit.stays){emit(std::clamp(static_cast<int>(std::lround(5.0f*energy*1.6f)),3,24),n,1.0f,3.0f,40.0f,mul(n,3.0f),0.6f,1.8f);break;}
                 const Vec exitOffset=hit.exits?add(sub(hit.exit,hit.point),mul(m.direction,2.0f)):mul(m.direction,16.0f);
                 const float forward=hit.exits?1.0f:0.5f,back=hit.exits?1.0f:1.6f;
                 const float speed=std::min(energy,2.0f);
@@ -2579,11 +2647,11 @@ namespace scissors::blood {
                 (!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&!burnsLaser&&!burnsPlasma&&!burnsFlame&&poolPeak<1.0);
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} plated={} plateMarks={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} plated={} plateMarks={} roundsOut={} roundsIn={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} sceneless={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
-                    h,b,platedHits.exchange(0),std::exchange(plateMarks,0),w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,platedHits.exchange(0),std::exchange(plateMarks,0),roundsOut.exchange(0),roundsIn.exchange(0),w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,sceneless,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
