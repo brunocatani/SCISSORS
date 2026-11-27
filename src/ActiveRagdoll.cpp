@@ -3224,12 +3224,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             auto actor=handles[i].get();
             if(!actor||actor.get()==player||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||!actor->Get3D())continue;
             ++_scan.seen;
-            // Machines, large creatures and power armor wearers are heavy: their
-            // limbs stay keyframed SCISSORS bodies (NpcCollision), and an owner
-            // who steps into a suit is released as not selected.
-            const auto kind=actor_kinds::classify(api,actor.get());
-            if(kind==actor_kinds::Kind::Heavy){++_scan.heavy;continue;}
-            if(kind!=actor_kinds::Kind::Ragdoll){++_scan.unknown;continue;}
             const auto form=actor->GetFormID();bool owned=false,blocked=false;
             for(const auto& slot:_owned)owned|=slot.form==form&&slot.handle==handles[i];
             for(const auto& entry:_cooldowns)blocked|=entry.form==form;
@@ -3242,6 +3236,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(nearOnly&&!owned&&std::isfinite(distance)&&distance>reach*reach){++_scan.farIdle;continue;}
             if(std::isfinite(distance)&&(_scan.nearest<0||distance<_scan.nearest)){_scan.nearest=distance;_scan.nearestForm=form;}
             if(!std::isfinite(distance)||distance>reach*reach){++_scan.outOfReach;continue;}
+            // Machines, large creatures and power armor wearers are heavy: their
+            // limbs stay keyframed SCISSORS bodies (NpcCollision), and an owner
+            // who steps into a suit is released as not selected. Asked last,
+            // of the actors in reach only: the answer costs a ROCK query, and
+            // nearly every high actor is out of reach.
+            const auto kind=actor_kinds::classify(api,actor.get());
+            if(kind==actor_kinds::Kind::Heavy){++_scan.heavy;continue;}
+            if(kind!=actor_kinds::Kind::Ragdoll){++_scan.unknown;continue;}
             // Squared distances: the owned share squared.
             const float rank=owned?distance*kOwnedRankShare*kOwnedRankShare:distance;
             std::size_t insert=0;while(insert<count&&candidates[insert].distance<=rank)++insert;
