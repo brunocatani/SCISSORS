@@ -5,10 +5,15 @@
 // A melee weapon SCISSORS has no blade profile for (mod knives, spears,
 // swords, and a mod's replacement blade on a profiled family) is measured
 // from ROCK's collision sources of it. Only ROCK's bounds and support points
-// are read. The weapon is edged by the game's own data (native_melee's Blade
-// owner), so its blade is the source whose long axis reaches farthest past
-// the grip, at least kShortestBlade: it slashes and severs whatever its end
-// looks like. Whether it also stabs is its point, judged against the blade's
+// are read. The game's own data cannot tell a mod's blade from a mod's club
+// (both are one- or two-handed "swords"), so the shape decides: a source is a
+// blade when its end is a point (below) or its section is a blade's, its
+// thickness at most kFlatShare of its width (a knife 0.18, a sword 0.26 to
+// 0.30; a bat, a pipe or a hammer's handle is as thick as it is wide). The
+// weapon's blade is such a source whose long axis reaches farthest past the
+// grip, at least kShortestBlade: it slashes and severs whatever its end looks
+// like, and a weapon with none strikes with its whole body as a club.
+// Whether a blade also stabs is its point, judged against the blade's
 // own width, never an absolute size (a window of a quarter unit passed only
 // needles, and a real sword tip, a few units of taper to a small flat, lost
 // its whole blade). The support point along the blade tilted
@@ -32,6 +37,7 @@ namespace scissors::blade {
     inline constexpr float kSwordLength=20.0f;         // longer blades take a sword's rules
     inline constexpr float kPointProbeDegrees=50.0f;
     inline constexpr float kPointShare=0.75f;          // of the blade's width, between the two probed corners
+    inline constexpr float kFlatShare=0.4f;            // a blade's thickness over its width, at most
     inline constexpr float kPointPreference=1.0f;      // game units of reach a pointed source may fall short by
     struct Measured {
         std::uint32_t source{ni::kInvalidBody};

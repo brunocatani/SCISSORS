@@ -131,6 +131,7 @@ cbuffer Stereo : register(b8) { float4 stereo; };
 cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
 struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
 struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
+static const float kFaceGrazing = 0.15;
 Out main(In v) {
     Out o;
     uint eye = v.instance & 1;
@@ -146,12 +147,21 @@ Out main(In v) {
     float3 normal = v.normal.xyz * 2.0 - 1.0;
     float4 p = float4(v.position.xyz, 1.0);
     float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
-    // shape.x: how far a face's redraw stands off its skin along the stored
-    // normal, for its depth only. The pixel stays the skin's own: moved out
-    // along the normal, a face's edge left the head's rear part and the
-    // body, which take no lift, and the bare skin showed along the seam.
+    // shape.x: how far a face's redraw stands off its skin, for its depth
+    // only. The pixel stays the skin's own: moved out along the normal, a
+    // face's edge left the head's rear part and the body, which take no
+    // lift, and the bare skin showed along the seam. The depth is the one a
+    // shell shape.x off the skin has on this pixel's own ray: the point drawn
+    // back toward the eye by shape.x over the cosine between the ray and the
+    // skin's normal. The vanilla face copies are such a shell (Decals.cpp),
+    // and seen at an angle a shell lies farther along the ray than its
+    // offset: a point lifted along the normal alone went behind them past
+    // 35 degrees, so close up the paint sank into the face wherever the skin
+    // turned from the eye. kFaceGrazing bounds the draw-back at the silhouette.
     float3 outward = float3(dot(normal, r0.xyz), dot(normal, r1.xyz), dot(normal, r2.xyz));
-    float4 lifted = float4(world.xyz + outward * shape.x, 1.0);
+    float range = max(length(world.xyz), 1e-3);
+    float facing = max(abs(dot(normalize(outward), world.xyz)) / range, kFaceGrazing);
+    float4 lifted = float4(world.xyz * (1.0 - min(shape.x / facing, 0.5 * range) / range), 1.0);
     uint m = 12 + 4 * eye;
     float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
     float2 depth = float2(dot(camera[m + 2], lifted), dot(camera[m + 3], lifted));
@@ -329,6 +339,13 @@ float3 bruiseTint(float age) {
     float3 c = lerp(float3(0.80, 0.45, 0.42), float3(0.55, 0.30, 0.42), smoothstep(10.0, 60.0, age));
     return lerp(c, float3(0.42, 0.30, 0.48), smoothstep(60.0, 180.0, age));
 }
+// A flush's tint by its age in seconds (mark kind 5, the trauma halo round a
+// shot, a stab or a cut): a red, inflamed ring that deepens to a dusky red
+// within minutes and stays red. It never takes a bruise's blue-purple: round
+// every bullet hole that read as a grey, sooty stain a few minutes on.
+float3 flushTint(float age) {
+    return lerp(float3(0.84, 0.52, 0.49), float3(0.70, 0.40, 0.38), smoothstep(30.0, 240.0, age));
+}
 // One droplet of a blood speckle (mark kind 2) at p, from a lattice of
 // bind-space cells of `size`: a cell holds a droplet when its hash falls
 // under `density`, of radius up to `largest`, centred where it stays inside
@@ -370,17 +387,16 @@ static const float kEdge[3] = { 3.0, 1.5, 8.0 };
 static const float kRimShare[3] = { 1.0, 1.0, 0.4 };
 static const float3 kWeave = float3(2.6, 2.6, 1.1);
 static const float kWeaveRim = 0.4;
-// A hard surface's film is thin: it dries sooner and cracks from a thinner
-// crust. Cloth drinks the blood: it never cracks or flakes.
+// A hard surface's film is thin: it dries sooner.
 static const float kThickShare[3] = { 1.0, 1.0, 0.75 };
-static const float2 kCrackThick[3] = { float2(0.4, 0.9), float2(0.4, 0.9), float2(0.25, 0.7) };
 // Cloth keeps a faint sheen only while the blood is very fresh.
 static const float kClothSheenSeconds = 8.0;
 uint surfaceClass() { return (count.z >> 2) & 3u; }
 // The marks covering a point: blood cover, its freshest blood (life: a
 // mark's cover times 1 - stage / 2, kept at its largest, so new blood over
-// old shows new) and its thickest (thick), then the stage those give with
-// a thick crust's flaking and mottle; and the strongest bruise with its age.
+// old shows new) and its thickest (thick), then the stage those give; and
+// the strongest bruise with its age. A crust is drawn whole: flaked along
+// crack lines it read as charred, broken skin on a body.
 // sheen: the cover of blood still under kClothSheenSeconds old (cloth's gloss).
 // footprint: the pixel's size in bind space. A mark's thickness is its
 // strength, thinning over the outer half of its radius (a soak's edge, a
@@ -400,7 +416,7 @@ static const float kSpeckleThickness = 0.1;
 // line about a twentieth of a unit sharp, wandering 0.3 units.
 static const float kCoatTail = 0.6, kCoatThickness = 0.6, kCoatRagged = 0.3, kCoatLine = 20.0;
 static const float kCharFrom = 0.5, kCharReach = 0.6, kCharTear = 1.6, kBlisterScale = 2.4;
-struct Marks { float cover, life, thick, stage, flake, mottle, bruise, bruiseAge, sheen, burn, scorch, burnAge, blister; };
+struct Marks { float cover, life, thick, stage, bruise, bruiseAge, flush, flushAge, sheen, burn, scorch, burnAge, blister; };
 Marks marksAt(float3 p, uint cell, float footprint) {
     Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
@@ -415,12 +431,18 @@ Marks marksAt(float3 p, uint cell, float footprint) {
         float reach = distance(p, a + ab * t);
         float d = reach / head.w;
         float age = clock.x - made.x;
+        if (made.y > 4.5) {
+            // A flush (kind 5), the last kind: the inflamed skin round an
+            // opening, there at once and a little wider within a minute.
+            float f = tail.w * (0.6 + 0.4 * saturate(age / 60.0)) * (1.0 - smoothstep(0.15, 1.0, d + rim * 0.4));
+            if (f > k.flush) { k.flush = f; k.flushAge = age; }
+            continue;
+        }
         if (made.y > 3.5) {
-            // A coat (kind 4); no kind past it exists. Blood over a blade from
-            // its tip (head, round) to where the skin stopped it (tail): cut off
-            // there in a clean line wandering by kCoatRagged units, and thinning
-            // toward the stop to kCoatTail of its strength.
-            if (made.y > 4.5) continue;
+            // A coat (kind 4). Blood over a blade from its tip (head, round)
+            // to where the skin stopped it (tail): cut off there in a clean
+            // line wandering by kCoatRagged units, and thinning toward the
+            // stop to kCoatTail of its strength.
             // A coat of no length is a round splat (a blunt face, a bash).
             float span = length(ab);
             float u = span > 0.01 ? dot(p - a, ab) / (span * span) : 0.0;
@@ -474,16 +496,7 @@ Marks marksAt(float3 p, uint cell, float footprint) {
         k.thick = max(k.thick, thickness);
         k.sheen = max(k.sheen, c * (1.0 - saturate(age / kClothSheenSeconds)));
     }
-    if (k.cover > 0.0) {
-        k.stage = 2.0 * (1.0 - saturate(k.life / k.cover));
-        // Cracks only where a thick crust has formed, never in cloth: one noise of the bind position.
-        float crusted = surface == 1u ? 0.0 : smoothstep(1.0, 2.0, k.stage) * smoothstep(kCrackThick[surface].x, kCrackThick[surface].y, k.thick);
-        [branch] if (crusted > 0.01) {
-            float n = noise(p * kCrackScale + 31.7);
-            k.flake = crusted * crackOf(n, footprint);
-            k.mottle = crusted * (n - 0.5);
-        }
-    }
+    if (k.cover > 0.0) k.stage = 2.0 * (1.0 - saturate(k.life / k.cover));
     [branch] if (k.burn > 0.05 && surface == 0u)
         k.blister = smoothstep(0.7, 0.78, noise(p * kBlisterScale + 71.3)) * saturate(2.5 * k.burn - 0.5) * (1.0 - k.scorch) * (1.0 - smoothstep(0.06, 0.15, footprint));
     return k;
@@ -491,13 +504,13 @@ Marks marksAt(float3 p, uint cell, float footprint) {
 // The tint blood and bruises multiply a surface's colour by: what is already
 // there (skin, the wound decal's hole and runs drawn in the G-buffer pass)
 // stays visible. Linear multipliers by stage: fresh a bright red; a set clot
-// darker and deeper; a crust a strong dark brown multiplier where thick and
-// a warmer, weaker rust where thin, mottled, and lighter along its cracks,
-// where it has flaked off.
+// darker and deeper; a crust a dark red-brown where thick and a lighter,
+// rustier red where thin. Dried blood stays blood: a crust near black (0.055
+// of the skin's colour) read as a burn.
 static const float3 kFreshTint = float3(0.42, 0.05, 0.04);
 static const float3 kClotTint = float3(0.22, 0.022, 0.018);
-static const float3 kCrustThickTint = float3(0.055, 0.024, 0.018);
-static const float3 kCrustThinTint = float3(0.40, 0.15, 0.08);
+static const float3 kCrustThickTint = float3(0.16, 0.034, 0.026);
+static const float3 kCrustThinTint = float3(0.34, 0.09, 0.065);
 // Cloth drinks the blood: fresh, it is already kClothDamp of the way to a
 // clot's dark red, a damp dark patch, and it dries to a stiff dark brown
 // stain at least kClothCrust of the way to a thick crust, wherever it lay.
@@ -509,8 +522,7 @@ float3 bloodOf(Marks k) {
     float thick = smoothstep(0.25, 0.85, k.thick);
     float3 fresh = kFreshTint;
     if (cloth) { thick = max(thick, kClothCrust); fresh = lerp(kFreshTint, kClotTint, kClothDamp); }
-    float3 crust = lerp(kCrustThinTint, kCrustThickTint, thick) * (1.0 + 0.3 * k.mottle);
-    return lerp(lerp(fresh, kClotTint, g.clot), crust, g.crust);
+    return lerp(lerp(fresh, kClotTint, g.clot), lerp(kCrustThinTint, kCrustThickTint, thick), g.crust);
 }
 // The wet look a mark pixel takes, by the surface: skin the blood's own;
 // cloth a faint sheen (kClothSheen) of its very fresh blood only; a hard
@@ -521,6 +533,12 @@ float wetOf(Marks k) {
     uint surface = surfaceClass();
     return surface == 1u ? kClothSheen * k.sheen * wet : k.cover * wet * (surface == 2u ? kHardGloss : 1.0);
 }
+)";
+        // What every paint pixel shader takes after kPaintCommon, in a second
+        // string because one raw string may hold no more than the compiler's
+        // 16380 characters: the marks' tints, then an opening's shape and
+        // surround, which the hole and hair overlay shaders share.
+constexpr char kPaintSurround[]=R"(
 // A burn's multiplier (linear) by surface class, which hair shaders give as
 // cloth's (a singe, no blisters): skin a red, heat-flushed burn that darkens
 // to a dusky red-brown over minutes (kBurnAgedBy), pale blisters in it and
@@ -536,15 +554,11 @@ float3 burnTint(Marks k, uint surface) {
     return lerp(lerp(float3(1.0, 1.0, 1.0), flush, saturate(k.burn)), kCharTint[surface], saturate(k.scorch));
 }
 float3 tintOf(Marks k, uint burnSurface) {
-    float3 tint = lerp(float3(1.0, 1.0, 1.0), bloodOf(k), saturate(k.cover) * (1.0 - k.flake)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
+    float3 tint = lerp(float3(1.0, 1.0, 1.0), bloodOf(k), saturate(k.cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
+    [branch] if (k.flush > 0.0) tint *= lerp(float3(1.0, 1.0, 1.0), flushTint(k.flushAge), saturate(k.flush));
     [branch] if (k.burn > 0.0 || k.scorch > 0.0) tint *= burnTint(k, burnSurface);
     return tint;
 }
-)";
-        // An opening's shape and surround, which the hole and hair overlay
-        // shaders share; compiled in after kPaintCommon (one raw string may
-        // hold no more than the compiler's 16380 characters).
-constexpr char kPaintSurround[]=R"(
 // A hole's elliptical cone, narrowing to 55% at its depth: below 1 inside.
 float across(float3 q, float3 axis, float3 major, float3 minor, float rMajor, float rMinor, float depth) {
     float x = dot(q, major) / rMajor, y = dot(q, minor) / rMinor;
@@ -576,7 +590,9 @@ float edgeGap(float3 q, float3 major, float3 minor, float rMajor, float rMinor, 
 // blood's.
 static const float kHoleThickness = 0.85;
 static const float3 kClotLip = float3(0.05, 0.006, 0.004), kCrustLip = float3(0.022, 0.009, 0.006);
-static const float3 kScabTint = float3(0.55, 0.85, 0.7);
+// The scab darkens a band and keeps its red: green and blue kept above red
+// (0.55, 0.85, 0.7) turned a split's red-purple band grey.
+static const float3 kScabTint = float3(0.62, 0.66, 0.55);
 static const float kBandReach = 1.5;
 // Energy wounds (profiles 5 laser, 6 plasma) are cauterised: no blood ages on
 // them (their caller passes no BloodAge), and their colours follow the
@@ -640,7 +656,7 @@ Out main(In i) {
     if (gridList[2 * cell + 1] == 0) discard;
     if (sceneBehind(i) > kSceneTolerance) discard;
     Marks k = marksAt(i.bind, cell, footprint);
-    if (k.cover <= 0.01 && k.bruise <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01) discard;
+    if (k.cover <= 0.01 && k.bruise <= 0.01 && k.flush <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01) discard;
     float wet = wetOf(k);
     Out o;
     o.albedo = float4(tintOf(k, surfaceClass()), 1.0);
@@ -851,7 +867,7 @@ HairOut main(HairIn i) {
     float3 f = tintOf(k, 1u) * lerp(float3(1.0, 1.0, 1.0), shade, dark);
     HairOut o;
     o.scale = float4(lerp(float3(1.0, 1.0, 1.0), f, coverage), 1.0);
-    o.add = float4(kHairWetRed * (coverage * saturate(k.cover) * (1.0 - k.flake) * ageOf(k.stage).wet), 0.0);
+    o.add = float4(kHairWetRed * (coverage * saturate(k.cover) * ageOf(k.stage).wet), 0.0);
     return o;
 }
 )";
@@ -886,7 +902,7 @@ Out main(StrandIn i) {
     if (gridList[2 * cell + 1] == 0) discard;
     if (coverage * 255.0 <= (float)count.w) discard;
     Marks k = marksAt(i.bind, cell, footprint);
-    float matted = kHairMatted * saturate(k.cover) * (1.0 - k.flake);
+    float matted = kHairMatted * saturate(k.cover);
     float singed = kHairMatted * saturate(k.scorch + 0.6 * k.burn);
     if (matted <= 0.01 && singed <= 0.01) discard;
     float wet = singed > matted ? 0.0 : k.cover * ageOf(k.stage).wet;
@@ -950,8 +966,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // 1 a bruise (develops with age, never wet); 2 a speckle (blood in
         // fine droplets, thinning to none at its radius); 3 a burn (heat,
         // never blood: a flush, blisters and char, never wet); 4 a coat (blood
-        // on a blade from its tip to a clean stop line, weapons only).
-        enum class MarkKind : std::uint32_t {Blood,Bruise,Speckle,Burn,Coat};
+        // on a blade from its tip to a clean stop line, weapons only); 5 a
+        // flush (the inflamed skin round an opening: red, never wet, never a
+        // bruise's blue-purple).
+        enum class MarkKind : std::uint32_t {Blood,Bruise,Speckle,Burn,Coat,Flush};
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
         const std::uint64_t clockStart=GetTickCount64();
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
@@ -1012,9 +1030,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::uint64_t version{};   // names this paint's state: a new one on every change
             HairKind hair{};           // hair: painted right after the engine draws it (drawHair)
             SurfaceClass surface{};    // classOf, when the shape took the slot
-            // The flame burst on this shape (flameBurn): its last hit on the
-            // paint clock and the burns it laid. Never saved: a burst is seconds.
-            float flameLast{-1.0e9f};std::uint32_t flameLaid{};
             // An item's paint (the player's weapon) has its key and no actor;
             // rigid: drawn with its world transform (kRigidVertexShader).
             ItemKey item{};bool rigid{};
@@ -1073,7 +1088,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         struct DrawShape {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
             std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
-            char name[48]{};   // trace: the shape's name, copied on the game thread
             // Hair: its kind, its material's texture offset and scale, and strands' alpha test threshold (of 255).
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
             SurfaceClass surface{};    // the slot's, for the shader (count.z bits 2-3) and the grid's reach
@@ -1082,10 +1096,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             // accumulator, and painted right after that draw (drawHeld).
             bool rigid{},firstPerson{};
         };
-        // Trace (scalp wounds), render thread: each holed slot's draws this
-        // report, and why the others were skipped.
-        struct SlotTrace {char name[48]{};std::uint32_t drawn{},missing{},frame{},format{},dynamicStamp{},buffers{};};
-        std::array<SlotTrace,kMaxShapes> slotTraces{};
         struct SlotData {std::uint64_t version{};std::vector<Capsule> marks;std::vector<Hole> holes;};
         // hair and held: the indices into shapes of the hair and of the held
         // weapon's shapes, which the G-buffer end pass skips: each is painted
@@ -1435,7 +1445,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // rim; on cloth and hard surfaces bloodReach), a bruise 1.15 (1.12), a
         // speckle its radius and a burn, which never wicks, 1.3 (its heat ends
         // where its radius plus half the rim noise, cloth's weave included,
-        // does); a hole the
+        // does; a coat and a flush are filed with the same reach); a hole the
         // sphere round its centre holding the shader's depth test (largest
         // radius + 0.3) and its ragged opening and surround (largest radius *
         // (1 + ragged / 2) + band * kBandReach). Cells
@@ -1513,27 +1523,26 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             DepthRange depth={}) {
             void* skin=at<void*>(d.shape,kSkin);
             void* data=at<void*>(d.shape,kGeometryRendererData);
-            auto& trace=slotTraces[d.slot];std::memcpy(trace.name,d.name,sizeof(trace.name));
             const auto desc=*reinterpret_cast<const std::uint64_t*>(reinterpret_cast<std::uintptr_t>(d.shape)+0x190);
             std::uint32_t bones{};const void* palette{};bool dynamic{};
             if(d.rigid) {
                 // A rigid shape keeps its stored positions; it has no skin to be current.
-                if(!data){++shapesStale;++trace.missing;return false;}
-                if((desc&kSkinned)||!(desc&kHasPosition)){++shapesStale;++trace.format;return false;}
+                if(!data){++shapesStale;return false;}
+                if((desc&kSkinned)||!(desc&kHasPosition)){++shapesStale;return false;}
             }else {
-                if(!skin||!data){++shapesStale;++trace.missing;return false;}
+                if(!skin||!data){++shapesStale;return false;}
                 bones=at<std::uint32_t>(skin,kSkinBones);
                 palette=at<void*>(skin,kSkinPalette);
-                if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.frame;return false;}
+                if(!palette||bones==0||bones>kMaxBones||at<std::uint32_t>(skin,kSkinFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return false;}
                 dynamic=!(desc&kHasPosition)&&at<std::uint8_t>(d.shape,kShapeType)==kDynamicType;
-                if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;++trace.format;return false;}
+                if(!(desc&kSkinned)||(!(desc&kHasPosition)&&!(dynamic&&dynamicShapes))){++shapesStale;return false;}
             }
             ID3D11Buffer* positions{};UINT positionStride{},positionOffset{};
             if(dynamic) {
                 // Its positions are this frame's once the engine has drawn it this frame.
                 positions=at<ID3D11Buffer*>(d.shape,kDynamicBuffer);
                 positionStride=static_cast<UINT>(desc>>2)&0x3C;positionOffset=at<std::uint32_t>(d.shape,kDynamicOffset);
-                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;++trace.dynamicStamp;return false;}
+                if(!positions||positionStride<8||at<std::uint32_t>(d.shape,kDynamicFrame)!=at<std::uint32_t>(reinterpret_cast<void*>(base+kFrame),0)){++shapesStale;return false;}
             }
             // The triangles the engine draws: a dismembered shape's index
             // source leaves the hidden parts out, so no mark is drawn where a
@@ -1541,7 +1550,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             void* vertexHolder=at<void*>(data,kVertexHolder);void* indexHolder=d.indexHolder;
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
             auto* layout=layoutFor(device,desc,dynamic,d.rigid);
-            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;++trace.buffers;return false;}
+            if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return false;}
             rows.fill(0.0f);
             if(d.rigid) {
                 // Its world transform, read on this thread as the engine's own
@@ -1552,7 +1561,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     for(int column=0;column<3;++column)rows[r*4+column]=world.rotate.entry[r][column]*world.scale;
                     rows[r*4+3]=(&world.translate.x)[r];
                 }
-                for(int i=0;i<12;++i)if(!std::isfinite(rows[i])){++shapesStale;++trace.frame;return false;}
+                for(int i=0;i<12;++i)if(!std::isfinite(rows[i])){++shapesStale;return false;}
             }else std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
             rows[180*4]=!hair&&dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
             std::memcpy(&rows[181*4],d.uv,sizeof(d.uv));
@@ -1600,7 +1609,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             DepthRange depth={}) {
             BoneRows rows{};
             if(!bindShape(c,device,d,slotData,now,false,rows,depth))return false;
-            auto& trace=slotTraces[d.slot];
             // A cut shape's inside first, unlifted: it writes
             // depth, and a lift toward the camera would carry its skin
             // past the scene depth.
@@ -1636,7 +1644,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
                 c->PSSetShader(gpu.ps,nullptr,0);c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);
             }
-            ++shapesDrawn;++trace.drawn;
+            ++shapesDrawn;
             return true;
         }
 
@@ -1792,14 +1800,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 handMarks.exchange(0),weaponMarks.exchange(0),weaponShapesDrawn,weaponPassSkipped,weaponPixels,heldPixels,heldNoObject,
                 shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=0;weaponShapesDrawn=weaponPassSkipped=weaponPixels=heldPixels=heldNoObject=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
-            // Trace (scalp wounds): frame = not skinned this frame (not rendered);
-            // dynamicStamp = a FaceGen shape's positions not refreshed this frame.
-            for(auto& t:slotTraces) {
-                if(t.drawn||t.missing||t.frame||t.format||t.dynamicStamp||t.buffers)
-                    spdlog::info("PAINT_TRACE draws shape='{}' drawn={} frame={} dynamicStamp={} format={} missing={} buffers={}",
-                        t.name,t.drawn,t.frame,t.dynamicStamp,t.format,t.missing,t.buffers);
-                t=SlotTrace{};
-            }
         }
         bool guardedPaint() {
             __try {paint();return true;}
@@ -1960,55 +1960,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // the scene's own depth bound is painted; its viewport's depth range
         // is handed to sceneBehind. Other draws of the shape (shadow and
         // depth passes) are passed over.
-        // Trace (held weapon): what the engine left bound at a held draw, every
-        // 5 s: the VS, every VS constant buffer's size, the viewports, b2's
-        // first seven rows and b12's eye 0 view-projection and both origins
-        // (read back through a staging copy), beside the shape's world rows as
-        // the rigid VS composes them.
-        ID3D11Buffer* traceStaging{};std::uint64_t lastHeldTrace{};
-        void traceHeld(ID3D11DeviceContext* c,const DrawShape& d) {
-            const auto now=GetTickCount64();
-            if(now-lastHeldTrace<5000)return;
-            lastHeldTrace=now;
-            if(!traceStaging) {
-                ID3D11Device* device{};c->GetDevice(&device);
-                if(!device)return;
-                D3D11_BUFFER_DESC desc{};desc.ByteWidth=2048;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-                const auto made=device->CreateBuffer(&desc,nullptr,&traceStaging);device->Release();
-                if(FAILED(made))return;
-            }
-            ID3D11VertexShader* vs{};c->VSGetShader(&vs,nullptr,nullptr);
-            ID3D11Buffer* cbs[14]{};c->VSGetConstantBuffers(0,14,cbs);
-            std::string slots,rows;
-            UINT sizes[14]{};
-            for(UINT i=0;i<14;++i)if(cbs[i]){D3D11_BUFFER_DESC b{};cbs[i]->GetDesc(&b);sizes[i]=b.ByteWidth;slots+=fmt::format(" b{}={}",i,b.ByteWidth);}
-            D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewports=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-            c->RSGetViewports(&viewports,vp);
-            if(cbs[2]&&cbs[12]) {
-                const D3D11_BOX box2{0,0,0,std::min(sizes[2],288u),1,1},box12{0,0,0,std::min(sizes[12],1232u),1,1};
-                c->CopySubresourceRegion(traceStaging,0,0,0,0,cbs[2],0,&box2);
-                c->CopySubresourceRegion(traceStaging,0,512,0,0,cbs[12],0,&box12);
-                D3D11_MAPPED_SUBRESOURCE mapped{};
-                if(SUCCEEDED(c->Map(traceStaging,0,D3D11_MAP_READ,0,&mapped))) {
-                    const auto* o=static_cast<const float*>(mapped.pData);const auto* k=o+128;
-                    const auto row=[](const float* r){return fmt::format("({:.4f},{:.4f},{:.4f},{:.4f})",r[0],r[1],r[2],r[3]);};
-                    for(UINT r=0;r<7&&16*(r+1)<=sizes[2];++r)rows+=fmt::format(" b2[{}]={}",r,row(o+4*r));
-                    for(const UINT r:{12u,13u,14u,15u,59u,60u})if(16*(r+1)<=sizes[12])rows+=fmt::format(" b12[{}]={}",r,row(k+4*r));
-                    c->Unmap(traceStaging,0);
-                }
-            }
-            const auto& w=d.shape->world;
-            std::string world;
-            for(int r=0;r<3;++r)world+=fmt::format(" ({:.4f},{:.4f},{:.4f},{:.4f})",w.rotate.entry[r][0]*w.scale,w.rotate.entry[r][1]*w.scale,w.rotate.entry[r][2]*w.scale,(&w.translate.x)[r]);
-            spdlog::info("HELD_DRAW shape='{}' vs={} viewports={} vp0=({:.0f},{:.0f},{:.0f}x{:.0f} depth {:.4f}..{:.4f}) cbs:{}{}; shape world:{}",d.name,static_cast<const void*>(vs),viewports,
-                vp[0].TopLeftX,vp[0].TopLeftY,vp[0].Width,vp[0].Height,vp[0].MinDepth,vp[0].MaxDepth,slots,rows,world);
-            for(auto*& b:cbs)release(b);
-            release(vs);
-        }
         void drawHeld(const DrawShape& d,const Snapshot& frame) {
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
-            traceHeld(c,d);
             const bool stereoView=stereo();
             ID3D11RenderTargetView* bound[4]{};ID3D11DepthStencilView* depth{};
             c->OMGetRenderTargets(4,bound,&depth);
@@ -2496,26 +2450,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             out={b1.x*c1+b2.x*c2+bn.x*c3,b1.y*c1+b2.y*c2+bn.y*c3,b1.z*c1+b2.z*c2+bn.z*c3};
             return unit3(out);
         }
-        // Trace (scalp wounds): the geometry round a wound and what paint made
-        // of each; alpha and shader flags tell an overlay's blending and depth
-        // write. At most ten lines a second.
-        void traceWound(RE::NiAVObject& root,const RE::NiPoint3& point,float nearest) {
-            static std::uint64_t window{},lines{};
-            const auto second=GetTickCount64()/1000;
-            if(window!=second){window=second;lines=0;}
-            if(++lines>10)return;
-            constexpr std::array<const char*,8> kOutcomes{"taken","culled","notSkinned","alpha","eyeData","noPositions","unreadable","far"};
-            std::array<decals::ShapeNote,24> notes{};
-            const std::size_t count=decals::noteShapes(&root,point,kHoleReach+6.0f,notes.data(),notes.size());
-            std::string text;
-            for(std::size_t i=0;i<count;++i) {
-                const auto& n=notes[i];
-                const char* name=n.shape->name.c_str();
-                text+=fmt::format(" [{} {} d={:.2f}{}{} shader={:016X}]",name?name:"?",kOutcomes[static_cast<std::size_t>(n.outcome)],n.distance,
-                    n.dynamic?" dynamic":"",n.hasAlpha?fmt::format(" alpha={:04X}",n.alphaFlags):std::string(),n.shaderFlags);
-            }
-            spdlog::info("PAINT_TRACE wound at=({:.1f},{:.1f},{:.1f}) nearestSkin={:.2f} shapes={}:{}",point.x,point.y,point.z,nearest,count,text);
-        }
     }
 
     void hole(RE::Actor& actor,const RE::NiPoint3& point,const RE::NiPoint3& into,const RE::NiPoint3& across,float radiusAcross,float radiusSide,float depth,float ragged,HoleProfile profile) noexcept {
@@ -2532,7 +2466,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const decals::BindPoint* nearest=nullptr;
             for(std::size_t i=0;i<count;++i)
                 if(!decals::hair(found[i].shape)&&(!nearest||found[i].distance<nearest->distance))nearest=&found[i];
-            traceWound(*root,point,nearest?nearest->distance:-1.0f);
             if(!nearest)return;
             for(std::size_t i=0;i<count;++i) {
                 const auto& one=found[i];
@@ -2569,7 +2502,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             slot->generation[index]=markClock;
             return {static_cast<std::uint32_t>(slot-painted.data()),static_cast<std::uint32_t>(index),markClock};
         }
-        // Marks on every body shape of `surfaces` within radius of point, thinning away from the skin.
+        // Marks on every body shape of `surfaces` within radius of point. The
+        // mark is a ball of that radius round the point, and a shape whose
+        // skin lies `distance` from the point is cut by it in a disc of
+        // radius sqrt(radius^2 - distance^2) round its nearest point, fainter
+        // the farther it lies: laid at the full radius there, a wound on one
+        // part painted a whole patch on every sleeve, hand, thigh or lock of
+        // hair that came within its radius. A disc under kSpreadSmallest is not laid.
+        constexpr float kSpreadSmallest=0.25f;
         void spread(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength,MarkKind kind,decals::Surfaces surfaces) {
             auto* root=actor.Get3D();
             if(!root)return;
@@ -2581,8 +2521,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
-                const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
-                if(markOf(actor,hit.shape,hit.bind,hit.bind,radius,strength*reached,kind).generation&&surfaces==decals::Surfaces::SkinAndHair&&decals::hair(hit.shape))
+                const float cut=std::sqrt(std::max(0.0f,radius*radius-hit.distance*hit.distance));
+                if(cut<kSpreadSmallest)continue;
+                if(markOf(actor,hit.shape,hit.bind,hit.bind,cut,strength*cut/radius,kind).generation&&surfaces==decals::Surfaces::SkinAndHair&&decals::hair(hit.shape))
                     ++(kind==MarkKind::Speckle?hairSpeckles:kind==MarkKind::Burn?hairSinges:hairSoaks);
             }
         }
@@ -2613,6 +2554,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // farther. A line along the skin's outward normal from just under it
         // meets all of it within kHairStand.
         constexpr float kHairUnder=0.25f,kHairStand=12.0f;
+        // Blood on the skin reaches only hair that lies on it there: a shape
+        // whose innermost layer stands farther than this off the skin point
+        // (long hair hanging beside a cheek, a shoulder or the chest) is not
+        // touching it and takes nothing.
+        constexpr float kHairLies=2.5f;
         // Overlays lie up to about 1 unit off the skin (vanilla FaceGen heads):
         // one the normal's line misses is taken within this of the skin point.
         constexpr float kHairReach=1.5f;
@@ -2639,7 +2585,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // skin, at most `capacity` shapes, nearest the skin first.
         std::size_t hairOver(RE::NiAVObject* root,const P& point,const P& outward,decals::HairCrossing* out,std::size_t capacity) {
             const P start{point.x-outward.x*kHairUnder,point.y-outward.y*kHairUnder,point.z-outward.z*kHairUnder};
-            const std::size_t count=decals::crossHair(root,start,outward,kHairStand+kHairUnder,out,capacity);
+            std::size_t count=decals::crossHair(root,start,outward,kHairStand+kHairUnder,out,capacity);
+            count=static_cast<std::size_t>(std::remove_if(out,out+count,[](const decals::HairCrossing& c){return c.first>kHairUnder+kHairLies;})-out);
             std::sort(out,out+count,[](const decals::HairCrossing& a,const decals::HairCrossing& b){return a.first<b.first;});
             return count;
         }
@@ -2748,14 +2695,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         catch(...){spdlog::error("Surface paint: singeing hair failed");}
     }
 
-    void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
-        if(!gbufferEnd)return;
-        try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::BareSkin);}catch(...){spdlog::error("Surface paint: laying a trauma halo failed");}
-    }
-
-    void haloAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
-        if(!gbufferEnd||!(radius>0.0f))return;
-        try {
+    namespace {
+        // One capsule of `kind` from `from` to `to` (world, on the skin) on every bare-skin shape both ends reach.
+        void bareSkinAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,MarkKind kind) {
             auto* root=actor.Get3D();
             if(!root)return;
             const decals::SkinSession posedOnce;
@@ -2764,8 +2706,28 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const std::size_t last=decals::bindPoints(root,to,radius,decals::Surfaces::BareSkin,ends.data(),ends.size());
             for(std::size_t i=0;i<first;++i)
                 for(std::size_t j=0;j<last;++j)
-                    if(ends[j].shape==starts[i].shape){markOf(actor,starts[i].shape,starts[i].bind,ends[j].bind,radius,strength,MarkKind::Bruise);break;}
-        }catch(...){spdlog::error("Surface paint: laying a trauma halo failed");}
+                    if(ends[j].shape==starts[i].shape){markOf(actor,starts[i].shape,starts[i].bind,ends[j].bind,radius,strength,kind);break;}
+        }
+    }
+
+    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try{spread(actor,point,radius,strength,MarkKind::Bruise,decals::Surfaces::BareSkin);}catch(...){spdlog::error("Surface paint: laying a bruise failed");}
+    }
+
+    void bruiseAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        if(!gbufferEnd||!(radius>0.0f))return;
+        try{bareSkinAlong(actor,from,to,radius,strength,MarkKind::Bruise);}catch(...){spdlog::error("Surface paint: laying a bruise failed");}
+    }
+
+    void flush(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
+        if(!gbufferEnd)return;
+        try{spread(actor,point,radius,strength,MarkKind::Flush,decals::Surfaces::BareSkin);}catch(...){spdlog::error("Surface paint: laying a trauma flush failed");}
+    }
+
+    void flushAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept {
+        if(!gbufferEnd||!(radius>0.0f))return;
+        try{bareSkinAlong(actor,from,to,radius,strength,MarkKind::Flush);}catch(...){spdlog::error("Surface paint: laying a trauma flush failed");}
     }
 
     void speckle(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept {
@@ -2787,11 +2749,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // (the char core grows from 0.5), kFlameGrow more radius up to
         // kFlameRadiusMax, the capsule's nearer end moved onto a hit beyond
         // its ends and half a radius out (at most kFlameLengthMax long), and
-        // its flush fresh again. Farther away it lays a new burn, at most
-        // kFlameBurstMarks in one burst on the shape (its flame hits less than
-        // kFlameBurstGap apart); past them every hit feeds the nearest burn.
-        constexpr float kFlameMerge=0.75f,kFlameFeed=0.06f,kFlameGrow=0.25f,kFlameRadiusMax=10.0f,kFlameLengthMax=14.0f,kFlameBurstGap=1.5f;
-        constexpr std::uint32_t kFlameBurstMarks=4;
+        // its flush fresh again. Farther away it lays a new burn where it
+        // hit: burns that close together merge, so a stream cannot pile them
+        // up, and a hit never feeds a burn on another part of the body.
+        constexpr float kFlameMerge=0.75f,kFlameFeed=0.06f,kFlameGrow=0.25f,kFlameRadiusMax=10.0f,kFlameLengthMax=14.0f;
         P sub3(const P& a,const P& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
         P along3(const P& from,const P& to,float most) {
             P d=sub3(to,from);const float l=std::sqrt(dot3(d,d));
@@ -2829,10 +2790,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const float now=paintClockNow();
             for(std::size_t i=0;i<count;++i) {
                 const auto& hit=found[i];
-                const float reached=std::clamp(1.0f-hit.distance/radius,0.3f,1.0f);
+                // The flame's ball cuts this shape in a smaller disc the farther its skin lies (spread).
+                const float cut=std::sqrt(std::max(0.0f,radius*radius-hit.distance*hit.distance));
+                if(cut<kSpreadSmallest)continue;
+                const float reached=cut/radius;
                 Painted* slot=slotFor(actor,hit.shape);
-                if(now-slot->flameLast>kFlameBurstGap)slot->flameLaid=0;
-                slot->flameLast=now;
                 Capsule* nearest=nullptr;float closest=0.0f;
                 for(std::size_t m=0;m<slot->count;++m) {
                     auto& k=slot->marks[m];
@@ -2840,16 +2802,15 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     const P a{k.ax,k.ay,k.az},ab=sub3(P{k.bx,k.by,k.bz},a);
                     const float span=dot3(ab,ab),t=span>1e-6f?std::clamp(dot3(sub3(hit.bind,a),ab)/span,0.0f,1.0f):0.0f;
                     const P off=sub3(hit.bind,P{a.x+ab.x*t,a.y+ab.y*t,a.z+ab.z*t});
-                    const float share=std::sqrt(dot3(off,off))/(k.radius+radius);
+                    const float share=std::sqrt(dot3(off,off))/(k.radius+cut);
                     if(!nearest||share<closest){nearest=&k;closest=share;}
                 }
-                if(nearest&&(closest<=kFlameMerge||slot->flameLaid>=kFlameBurstMarks)) {
-                    feed(*nearest,hit.bind,radius,reached,now);changed(*slot);++out.fed;
+                if(nearest&&closest<=kFlameMerge) {
+                    feed(*nearest,hit.bind,cut,reached,now);changed(*slot);++out.fed;
                     continue;
                 }
-                if(slot->flameLaid>=kFlameBurstMarks)continue;
-                if(markOf(actor,hit.shape,hit.bind,hit.bind,radius,strength*reached,MarkKind::Burn).generation) {
-                    ++slot->flameLaid;++out.laid;
+                if(markOf(actor,hit.shape,hit.bind,hit.bind,cut,strength*reached,MarkKind::Burn).generation) {
+                    ++out.laid;
                     if(decals::hair(hit.shape))++hairSinges;
                 }
             }
@@ -2957,6 +2918,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     const auto& k=slot->marks[m];
                     if(k.kind>0.5f&&k.kind<1.5f)continue;   // a bruise is not blood
                     if(k.kind>2.5f&&k.kind<3.5f)continue;   // nor is a burn
+                    if(k.kind>4.5f)continue;                // nor a flush
                     const float age=now-k.made;
                     if(age<0.0f||age>kWetSeconds)continue;
                     const P ab{k.bx-k.ax,k.by-k.ay,k.bz-k.az},aq{q.x-k.ax,q.y-k.ay,q.z-k.az};
@@ -3010,7 +2972,6 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 d.rigid=p.rigid;d.firstPerson=held;
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
-                std::snprintf(d.name,sizeof(d.name),"%s",p.name.c_str());
                 auto& data=next.slots[d.slot];
                 if(data.version!=p.version) {
                     data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
@@ -3125,7 +3086,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         void readable(Stored& s) {
             for(auto& m:s.marks) {
                 const float kind=std::round(m.kind);
-                m.kind=kind>=0.0f&&kind<=static_cast<float>(MarkKind::Burn)?kind:0.0f;
+                // Bodies carry blood, bruises, speckles, burns and flushes; a coat is a weapon's.
+                m.kind=(kind>=0.0f&&kind<=static_cast<float>(MarkKind::Burn))||kind==static_cast<float>(MarkKind::Flush)?kind:0.0f;
             }
             for(auto& h:s.holes)if(static_cast<std::uint32_t>(h.profile)>kLastProfile)h.profile=HoleProfile::BulletEntry;
         }

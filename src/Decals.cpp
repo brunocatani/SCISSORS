@@ -1174,56 +1174,6 @@ namespace scissors::decals {
                 static_cast<std::uint32_t>(bestTriangle),weights};
         }
     }
-    namespace {
-        struct NoteOut {ShapeNote* notes{};std::size_t capacity{},count{};};
-        void noteTree(void* object,const RE::NiPoint3& point,float reach,NoteOut& out,int depth) {
-            if(!object||depth>16||out.count==out.capacity||isDecalNode(static_cast<const RE::NiAVObject*>(object)))return;
-            if(void* node=vcall<void*>(object,0x20)) {
-                if(at<std::uint64_t>(object,0x108)&1)return;
-                auto** children=at<void**>(node,0x168);
-                const auto count=at<std::uint16_t>(node,0x172);
-                for(std::uint16_t i=0;children&&i<count;++i)noteTree(children[i],point,reach,out,depth+1);
-                return;
-            }
-            if(!vcall<void*>(object,0x50))return;
-            const auto& bound=at<std::array<float,4>>(object,kWorldBound);
-            const RE::NiPoint3 offset{bound[0]-point.x,bound[1]-point.y,bound[2]-point.z};
-            if(!std::isfinite(bound[3])||dot(offset,offset)>(bound[3]+reach)*(bound[3]+reach))return;
-            auto& note=out.notes[out.count++];
-            note.shape=static_cast<RE::NiAVObject*>(object);
-            void* alpha=at<void*>(object,kAlpha);void* shader=at<void*>(object,kShader);
-            note.hasAlpha=alpha!=nullptr;note.alphaFlags=alpha?at<std::uint16_t>(alpha,0x28):0;
-            note.shaderFlags=shader?at<std::uint64_t>(shader,0x30):0;
-            const auto desc=engine.vertexDesc(object);
-            note.dynamic=!(desc&kHasPosition);
-            if(const auto* mesh=at<void*>(object,kSkin)?skinnedMesh(object):nullptr) {
-                float best=-1.0f;
-                for(const auto& v:mesh->world){const auto d=difference(v,point);const float d2=dot(d,d);if(best<0.0f||d2<best)best=d2;}
-                note.distance=best<0.0f?-1.0f:std::sqrt(best);
-            }
-            if(at<std::uint64_t>(object,0x108)&1)note.outcome=ShapeOutcome::Culled;
-            else if(!at<void*>(object,kSkin))note.outcome=ShapeOutcome::NotSkinned;
-            else if(alpha&&!hair(note.shape))note.outcome=ShapeOutcome::Alpha;
-            else if(desc&kEyeData)note.outcome=ShapeOutcome::EyeData;
-            else if(!(desc&kHasPosition)&&!vcall<void*>(object,0x58))note.outcome=ShapeOutcome::NoPositions;
-            else {
-                const auto* mesh=skinnedMesh(object);
-                if(!mesh||mesh->bind.size()!=mesh->world.size())note.outcome=ShapeOutcome::Unreadable;
-                else {
-                    BindPoint one{};BindOut single{&one,1,0,Surfaces::SkinAndHair};
-                    bindTree(object,point,reach,single,depth);
-                    note.outcome=single.count?ShapeOutcome::Taken:ShapeOutcome::Far;
-                    if(single.count)note.distance=one.distance;
-                }
-            }
-        }
-    }
-    std::size_t noteShapes(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,ShapeNote* out,std::size_t capacity) noexcept {
-        if(!faces||!skin||!out||!capacity)return 0;
-        NoteOut result{out,capacity,0};
-        try {noteTree(skin,point,reach,result,0);}catch(...) {}
-        return result.count;
-    }
     bool posedShape(RE::NiAVObject* shape,PosedShape& out) noexcept {
         if(!faces||!shape)return false;
         try {

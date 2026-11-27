@@ -75,6 +75,7 @@ namespace scissors {
             std::uint64_t opened{},last{};
             bool open{};
             bool drawn{}; // A draw cut's: its end follows the edge's slide, not the contact point.
+            bool entered{}; // The blade went in where it touched him, without an entry strike (blood::SwingPath).
         };
         // A blade's edge laid on one actor and drawn along him (PhysicalMeleePolicy
         // draw cut): where it first lay and how far and which way it has slid
@@ -144,15 +145,17 @@ namespace scissors {
             const RE::NiPoint3* bladePoint=nullptr,float substepSeconds=0.0f);
         physical_melee::Approaches<RE::NiPoint3> _approaches;
         void emit(std::uint64_t frameIndex,const Contact&,telemetry::Outcome,std::uint32_t actor,const char* bone) const;
-        void drain(Services&,std::uint64_t frameIndex,const NpcCollision&);
+        void drain(Services&,std::uint64_t frameIndex,const NpcCollision&,bool inserted=false);
         void closeSwing(bool publish);
         void drawHits(Services&,const rock::api::core::Snapshot&,std::uint64_t currentTime);
         void drawBlade(Services&,std::uint64_t currentTime);
     public:
         PhysicalMelee(Striker striker,std::uint32_t index):_striker(striker),_index(index){}
-        // Weapon strikers: ROCK's weapon callbacks for this slot.
+        // Weapon strikers: ROCK's weapon callbacks for this slot. inserted:
+        // this slot's blade is in a body (BladePenetration::inserted), held by
+        // his flesh, so its contacts strike nothing and carry no swing on.
         void contact(Services&,const ni::Contact&);
-        void update(Services&,const ni::WeaponFrame&,const NpcCollision&);
+        void update(Services&,const ni::WeaponFrame&,const NpcCollision&,bool inserted);
         // A blade this slot drove into an NPC body (BladePenetration::Insertion),
         // struck as a pierce after this slot's update in the same weapon callback.
         void insert(Services&,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale,

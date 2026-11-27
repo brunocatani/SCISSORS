@@ -1,4 +1,5 @@
 #pragma once
+#include "BladePolicy.h"
 #include "Services.h"
 #include <RE/NetImmerse/NiPoint.h>
 #include <ROCK/Core.h>
@@ -30,12 +31,27 @@ namespace scissors::blood {
     // contact and the latest contact normal (out of him), world space now,
     // its contact count and how long it lasted. A cut its strike left waiting
     // is laid from start to end on the next update. Any thread.
+    // entered: the blade went into him where the swing was touching him, so a
+    // path too short to be a cut was the stab's own touch and lays none.
     struct SwingPath {
         std::uint32_t swing{},target{},contacts{};
         RE::NiPoint3 start{},end{},normal{};
         std::uint64_t milliseconds{};
+        bool entered{};
     };
     void swingPath(const SwingPath& path) noexcept;
+    // A blade that broke his skin without a strike of its own, because the
+    // contact that brought it there had already struck (PhysicalMelee): the
+    // stab's slit, bleeding and spatter, as a pierce's hit lays them. point:
+    // on his skin; into: unit, along the blade into him; edge: across the
+    // blade's edges; the blade's width and thickness, game units. Any thread.
+    struct Entered {
+        std::uint32_t target{},weapon{};
+        RE::NiPoint3 point{},into{},edge{};
+        float bladeWidth{},bladeThickness{};
+        blade::Family family{};
+    };
+    void entered(const Entered& stab) noexcept;
     // The engine dismembered this limb (the engine's body-part type) of this
     // actor (dismemberments): the stump bleeds from the bone it was cut at. Any thread.
     void severed(std::uint32_t target,std::uint32_t limb) noexcept;

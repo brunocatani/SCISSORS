@@ -159,6 +159,8 @@ namespace scissors {
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
+        // The blade is in a body: past its collision shape on the slider, or held on its wound.
+        [[nodiscard]] bool inserted() const {return _stage>=Stage::Gap;}
         // Reports at most one damage event per frame: entry, deep, then skewer.
         void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&,Insertion&);
         bool step(Services&,const ni::Frame&);

@@ -48,51 +48,6 @@ namespace scissors {
             }
             return nullptr;
         }
-        // Trace (blade sources): every ROCK source of a newly equipped weapon,
-        // its bounds and the support points along its long axis (away from the
-        // grip) and tilted 15, 30, 50 and 70 degrees toward each edge (the
-        // middle extent) and each flat (the thinnest), so the tip's taper reads
-        // from the log. Once per weapon generation, on the weapon update.
-        void traceSources(Services& api,std::uint32_t slot,const ni::WeaponFrame& frame) {
-            std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
-            if(api.native->copyWeaponSources(api.owner,slot,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)return;
-            count=(std::min)(count,static_cast<std::uint32_t>(sources.size()));
-            const RE::NiPoint3 grip=frame.primaryGripValid?fromApi(frame.primaryGripLocal):RE::NiPoint3{};
-            for(std::uint32_t i=0;i<count;++i) {
-                const auto query=[&](const RE::NiPoint3& d,ni::SourceGeometry& g) {
-                    const rock::api::Point3 asked{d.x,d.y,d.z};
-                    return api.native->getSourceGeometry(api.owner,slot,sources[i].body,&asked,&g)==Status::Ok&&g.valid&&g.boundsLocal.valid;
-                };
-                ni::SourceGeometry g{};
-                if(!query(RE::NiPoint3{0,1,0},g))continue;
-                const auto inWeapon=fromApi(g.sourceInWeapon);
-                const auto lo=fromApi(g.boundsLocal.min),hi=fromApi(g.boundsLocal.max);
-                const RE::NiPoint3 extent=hi-lo;
-                int longest=0,thinnest=0;
-                for(int k=1;k<3;++k){if((&extent.x)[k]>(&extent.x)[longest])longest=k;if((&extent.x)[k]<(&extent.x)[thinnest])thinnest=k;}
-                const int across=longest==thinnest?0:3-longest-thinnest;
-                const auto gripSource=math::worldPointToLocal(inWeapon,grip);
-                const float gl=(&gripSource.x)[longest];
-                const float sign=(&hi.x)[longest]-gl>=gl-(&lo.x)[longest]?1.0f:-1.0f;
-                RE::NiPoint3 tip{},edge{},flat{};(&tip.x)[longest]=sign;(&edge.x)[across]=1.0f;(&flat.x)[thinnest]=1.0f;
-                std::string supports;
-                const auto add=[&](const char* label,const RE::NiPoint3& d) {
-                    ni::SourceGeometry s{};
-                    if(query(d,s))supports+=fmt::format(" {}=({:.3f},{:.3f},{:.3f})",label,s.supportPointLocal.x,s.supportPointLocal.y,s.supportPointLocal.z);
-                };
-                add("tip",tip);
-                for(const float degrees:{15.0f,30.0f,50.0f,70.0f}) {
-                    const float r=degrees*0.017453293f,c=std::cos(r),s=std::sin(r);
-                    const auto n=static_cast<int>(degrees);
-                    add(fmt::format("edge+{}",n).c_str(),tip*c+edge*s);add(fmt::format("edge-{}",n).c_str(),tip*c-edge*s);
-                    add(fmt::format("flat+{}",n).c_str(),tip*c+flat*s);add(fmt::format("flat-{}",n).c_str(),tip*c-flat*s);
-                }
-                spdlog::info("BLADE_SOURCE slot={} form={:08X} source='{}' triangles={} bounds=({:.3f},{:.3f},{:.3f})-({:.3f},{:.3f},{:.3f}) scale={:.4f} "
-                    "inWeapon=({:.2f},{:.2f},{:.2f}) grip=({:.2f},{:.2f},{:.2f}) axes long={}{} edge={} flat={}{}",
-                    slot,frame.form,sources[i].name,g.triangleCount,lo.x,lo.y,lo.z,hi.x,hi.y,hi.z,inWeapon.scale,inWeapon.translate.x,inWeapon.translate.y,inWeapon.translate.z,
-                    gripSource.x,gripSource.y,gripSource.z,sign>0.0f?'+':'-',"XYZ"[longest],"XYZ"[across],"XYZ"[thinnest],supports);
-            }
-        }
     }
     void PhysicalMelee::retire() {
         _armed=_previousValid=false;_world=0;_generation=0;_source=ni::kInvalidBody;_surface=Surface::None;_form=0;_family=blade::Family::None;
@@ -105,7 +60,6 @@ namespace scissors {
         if(!frame.form)return Surface::None;
         if(_generation!=frame.generation||_form!=frame.form) {
             _generation=frame.generation;_form=frame.form;_source=ni::kInvalidBody;
-            if(_striker==Striker::Weapon)traceSources(api,_index,frame);
             const auto owner=native_melee::classify(frame.form);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
@@ -135,8 +89,8 @@ namespace scissors {
                     _bladeInSource=measured.bladeInSource;_minimum=measured.minimum;_maximum=measured.maximum;
                 }
             }
-            // An edged weapon with no source reaching past the grip strikes
-            // with its whole body like any other.
+            // A weapon none of whose sources is a blade (a club, a hammer)
+            // strikes with its whole body.
             if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
             spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={}",_index,frame.form,_generation,
                 _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source,_pointed);
@@ -285,7 +239,7 @@ namespace scissors {
         record(body,hand,event.frame.world,event.frame.sample.frameIndex,point,fromApi(event.normalWorld),math::worldPointToLocal(_request,point),
             event.targetLayer,surface,event.separationValid!=0,event.separationGame,forearm,telemetry::Outcome::Forearm);
     }
-    void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs) {
+    void PhysicalMelee::drain(Services& api,std::uint64_t frameIndex,const NpcCollision& npcs,bool inserted) {
         // Update callbacks drain native callbacks; no producer can touch this batch.
         const auto currentTime=now();const auto count=_contactCount;_contactCount=0;
         using physical_melee::Kind;
@@ -301,6 +255,10 @@ namespace scissors {
             if(contact.world!=_world||contact.generation!=_generation||currentTime<contact.time||currentTime-contact.time>physical_melee::kMaximumContactAgeMs) {
                 emit(frameIndex,contact,Outcome::Stale,0,nullptr);continue;
             }
+            // A blade in a body is held by it: what its edges and flats touch
+            // on the way (his other limbs, the shapes round the wound) is no
+            // stroke, and carries no swing or draw cut on.
+            if(inserted&&!contact.rejected){emit(frameIndex,contact,Outcome::Latched,0,nullptr);continue;}
             if(_showBlade.load(std::memory_order_relaxed)&&std::isfinite(contact.bladeLocal.x)) {
                 _touches[_nextTouch]={contact.bladeLocal,contact.time,contact.reason!=Outcome::OffSurface};_nextTouch=(_nextTouch+1)%_touches.size();
             }
@@ -408,7 +366,7 @@ namespace scissors {
         auto actor=swing.actor.get();auto* root=actor?actor->Get3D():nullptr;
         if(!actor||actor->GetFormID()!=swing.form||!root||!physics_math::isFiniteTransform(root->world))return;
         blood::swingPath({swing.id,swing.form,swing.contacts,math::localPointToWorld(root->world,swing.start),math::localPointToWorld(root->world,swing.end),
-            math::localVectorToWorld(root->world,swing.normal),swing.last-swing.opened});
+            math::localVectorToWorld(root->world,swing.normal),swing.last-swing.opened,swing.entered});
     }
     void PhysicalMelee::insert(Services& api,const ni::BodyIdentity& target,const RE::NiPoint3& point,const RE::NiPoint3& axis,const RE::NiPoint3& velocity,float damageScale,
         native_melee::Phase phase,float depth) {
@@ -423,14 +381,28 @@ namespace scissors {
         auto* node=findNode(root,target.ownerNode);
         if(!node||reinterpret_cast<std::uintptr_t>(node->collisionObject.get())!=target.collisionObject||!physics_math::isFiniteTransform(node->world))return;
         if(_pendingCount==_pending.size()){_dropped.fetch_add(1,std::memory_order_relaxed);return;}
-        // An entry strikes only when no stroke of this contact struck him.
         const auto time=now();
-        if(phase==native_melee::Phase::Entry&&!_episodes.claim(actor->GetFormID(),time))return;
         const float perMeter=_gamePerMeter>0?_gamePerMeter:1;
         const float speed=std::sqrt(blade::dot(velocity,velocity))/perMeter;
         // The slit lies across the blade's edges, as the requested blade holds them.
         RE::NiPoint3 edge{};
         if(!blade::normalized(math::localVectorToWorld(math::composeTransforms(_request,_sourceInWeapon),RE::NiPoint3{1.0f,0.0f,0.0f}),edge))edge={};
+        if(phase==native_melee::Phase::Entry) {
+            // An entry strikes only when no stroke of this contact struck him:
+            // a tip that touched as a slash and was then pushed in has dealt
+            // its blow. Its wound is still a stab's, which no hit will bring
+            // Blood now, so Blood is told of it (blood::entered).
+            const bool strikes=_episodes.claim(actor->GetFormID(),time);
+            // The blade is in him: a swing still open on him ends where it
+            // went in. Left open, the blade's own contacts inside him carried
+            // the swing on, and a stab ended as a long cut across its slit.
+            if(_swing.open&&_swing.form==actor->GetFormID()){_swing.entered=!strikes;closeSwing(true);}
+            if(!strikes) {
+                const float scale=_sourceInWeapon.scale>0.0f?_sourceInWeapon.scale:1.0f;
+                blood::entered({actor->GetFormID(),_form,point,axis,edge,(_maximum.x-_minimum.x)*scale,(_maximum.z-_minimum.z)*scale,_family});
+                return;
+            }
+        }
         _pending[_pendingCount++]={handle,reinterpret_cast<std::uintptr_t>(root),target.ownerNode,target.collisionObject,time,_generation,_form,
             math::worldPointToLocal(node->world,point),math::worldVectorToLocal(node->world,RE::NiPoint3{-axis.x,-axis.y,-axis.z}),velocity,speed,speed,
             target.body,live.filter&0x7f,telemetry::Surface::Blade,blade::Stroke::Pierce,damageScale,phase,depth,math::worldVectorToLocal(node->world,edge),
@@ -438,11 +410,11 @@ namespace scissors {
         // The entry in weapon space, through the requested weapon as the slit's edge is.
         _pending[_pendingCount-1].weaponPoint=math::worldPointToLocal(_request,point);
     }
-    void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs) {
+    void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs,bool inserted) {
         const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
         if(!ready||frame.frame.world!=_world||frame.generation!=_generation){retire();_world=frame.frame.world;}
         if(!ready)return;
-        drain(api,frame.frame.sample.frameIndex,npcs);
+        drain(api,frame.frame.sample.frameIndex,npcs,inserted);
         // _surface keeps the weapon's class; this frame strikes only when its
         // surface (and, for a blade, the edge geometry) is current.
         const auto surface=resolveSurface(api,frame);_weapon=frame.body;_center=fromApi(frame.centerWeaponLocal);_scale=frame.requestedWeapon.scale;
@@ -544,8 +516,13 @@ namespace scissors {
                 pending.phase==native_melee::Phase::Contact&&axes&&
                     blade::severs(pending.weapon==_form?_family:blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
-            // The blade's bounds (profile or measured): X across the edges, Z through the flats.
-            if(pending.surface==telemetry::Surface::Blade&&pending.weapon==_form){strike.bladeWidth=_maximum.x-_minimum.x;strike.bladeThickness=_maximum.z-_minimum.z;}
+            // The blade's bounds (profile or measured): X across the edges, Z
+            // through the flats, at the source's own scale (a mod's blade
+            // modelled at half scale left a slit twice its width).
+            if(pending.surface==telemetry::Surface::Blade&&pending.weapon==_form) {
+                const float scale=_sourceInWeapon.scale>0.0f?_sourceInWeapon.scale:1.0f;
+                strike.bladeWidth=(_maximum.x-_minimum.x)*scale;strike.bladeThickness=(_maximum.z-_minimum.z)*scale;strike.family=_family;
+            }
             // Where the weapon met him, in weapon space, and its blade's centre
             // line there, for the blood the wound leaves on it.
             if(_striker==Striker::Weapon&&pending.weapon==_form&&physics_math::isFinitePoint(pending.weaponPoint)) {

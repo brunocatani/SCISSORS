@@ -43,6 +43,9 @@ namespace scissors::native_melee {
         std::uint32_t swing{}; // PhysicalMelee's swing this strike belongs to; 0 for none.
         // A blade's full width across its edges and its thickness, game units; zero for anything else.
         float bladeWidth{},bladeThickness{};
+        // The blade that struck: its profile's family, or the one its measured
+        // length gives a blade no profile matches; None for anything else.
+        blade::Family family{};
         WeaponMark mark{};
     };
     bool install();
@@ -69,6 +72,7 @@ namespace scissors::native_melee {
         // The striker: a ROCK weapon slot, or the hand (0 right, 1 left) for unarmed.
         std::uint32_t weaponSlot{},weaponForm{};
         WeaponMark mark{};
+        blade::Family family{}; // Strike's
     };
     // Any thread: the latest strike on this actor whose point is the hit's
     // impact location (the impact builder writes it from the strike), at most

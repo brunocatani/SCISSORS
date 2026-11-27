@@ -105,7 +105,7 @@ namespace scissors::native_melee {
         void remember(const Strike& strike) {
             std::scoped_lock lock(recentLock);
             recent[nextRecent]={{strike.target->GetFormID(),strike.point,strike.normal,strike.velocity,strike.edge,strike.unarmed,strike.stroke,
-                strike.phase,strike.depth,strike.swing,strike.bladeWidth,strike.bladeThickness,strike.weaponSlot,strike.weaponForm,strike.mark},GetTickCount64()};
+                strike.phase,strike.depth,strike.swing,strike.bladeWidth,strike.bladeThickness,strike.weaponSlot,strike.weaponForm,strike.mark,strike.family},GetTickCount64()};
             nextRecent=(nextRecent+1)%recent.size();
         }
         std::uint32_t weapon(RE::Actor* actor,std::uint32_t index) {
@@ -283,7 +283,7 @@ namespace scissors::native_melee {
         if(blade::family(weaponForm)!=blade::Family::None)return Owner::Blade;
         // Any other melee weapon held in the hand may carry a blade: it is
         // measured from its collision (BladeMeasure.h) and strikes with its
-        // whole body when it has no point.
+        // whole body when no source of it is a blade.
         if(melee&&type!=Type::kHandToHand)return Owner::Blade;
         return melee?Owner::Body:Owner::Bash;
     }

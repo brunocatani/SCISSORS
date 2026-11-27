@@ -63,8 +63,12 @@ namespace scissors::blade {
             const float span=lateral[0]+lateral[1];
             const bool narrow=span<=kPointShare*width,tapered=lateral[0]<=back[0]&&lateral[1]<=back[1];
             const bool pointed=probed&&width>0.0f&&(narrow||tapered);
-            spdlog::info("BLADE measured: slot={} form={:08X} source='{}' length={:.1f} width={:.1f} tip span={:.2f} corners=({:.2f} side {:.2f} back, {:.2f} side {:.2f} back) pointed={}",
-                slot,frame.form,sources[i].name,length,width,span,lateral[0],back[0],lateral[1],back[1],pointed);
+            const float thickness=(&extent.x)[thinnest]*scale;
+            const bool flat=width>0.0f&&thickness<=kFlatShare*width;
+            spdlog::info("BLADE measured: slot={} form={:08X} source='{}' length={:.1f} width={:.1f} thickness={:.2f} tip span={:.2f} corners=({:.2f} side {:.2f} back, {:.2f} side {:.2f} back) pointed={} flat={}",
+                slot,frame.form,sources[i].name,length,width,thickness,span,lateral[0],back[0],lateral[1],back[1],pointed,flat);
+            // A club's bar or handle: neither a point nor a blade's section.
+            if(!pointed&&!flat)continue;
             // The blade is the source reaching farthest past the grip; a pointed one wins a near tie.
             if(result.source!=ni::kInvalidBody&&length+(pointed?kPointPreference:0.0f)<=result.length+(result.pointed?kPointPreference:0.0f))continue;
             Measured m{};

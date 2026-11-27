@@ -51,14 +51,18 @@ namespace scissors::surface_paint {
     // and outward into the hair over it: on each hair shape the skin's
     // outward normal there crosses, from its innermost layer to its outermost.
     void soak(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
-    // Game thread. A bruise under the skin around point, as soak lays blood
-    // (a red flush that spreads and darkens to blue-purple over minutes, never
-    // wet), only on bare skin (decals::Surfaces::BareSkin), never on
-    // clothing, armour or hair: a blow's bruise and the trauma halo round an
-    // opening. haloAlong lays one capsule from `from` to `to` (world, on the
-    // skin) on every bare-skin shape both ends reach.
-    void halo(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
-    void haloAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
+    // Game thread. A blow's bruise under the skin around point, as soak lays
+    // blood (a red flush that spreads and darkens to blue-purple over minutes,
+    // never wet), only on bare skin (decals::Surfaces::BareSkin), never on
+    // clothing, armour or hair. bruiseAlong lays one capsule from `from` to
+    // `to` (world, on the skin) on every bare-skin shape both ends reach.
+    void bruise(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    void bruiseAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
+    // Game thread. The trauma halo round an opening (a shot, a stab, a cut),
+    // laid as a bruise is, on bare skin only: inflamed skin, red at once and
+    // a dusky red within minutes, never a bruise's blue-purple, never wet.
+    void flush(RE::Actor& actor,const RE::NiPoint3& point,float radius,float strength) noexcept;
+    void flushAlong(RE::Actor& actor,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength) noexcept;
     // Game thread. Fine blood droplets round a shot wound on every surface
     // within radius (skin, clothing and hair alike), densest at point and
     // thinning to none at radius; strength 0..1 is how many there are.
@@ -215,14 +219,15 @@ namespace scissors::surface_paint {
     // ahead of its own shader (body marks, wound openings and hair here, world
     // stains and pools in world_paint): fresh (bright arterial red, wet and
     // glossy), clotting (darker, deeper red, the gloss going dull) and a dried
-    // crust (matte; dark brown to near black where it was thick, a lighter
-    // rusty brown where thin). Thin blood dries sooner: each stage boundary
+    // crust (matte; each surface's own colours, darker where it was thick and
+    // rustier where thin). Thin blood dries sooner: each stage boundary
     // moves from its thin time to its thick time with thickness (0 a smear,
     // a soak's edge, a speckle; 1 a full soak; a pool's middle goes past 1).
     // A pure function of age and thickness: blood saved before keeps only its
     // age and shows the stage that age gives. The stage is one number, 0
     // fresh, 1 a set clot, 2 crust, so marks can keep the freshest at a pixel.
-    // Cracks: a thick crust's value noise near its mid level (crackOf, n
+    // Cracks, on world stains and pools only (a cracked crust on skin read as
+    // a burn): a thick crust's value noise near its mid level (crackOf, n
     // in 0..1 from a noise of the surface's own position, never of time), a
     // meandering network of lines where the crust has flaked; faded out
     // before a pixel spans a crack cell, so they never shimmer.

@@ -166,7 +166,7 @@ namespace scissors {
                 auto& app=self(value);if(!slotValid(frame->weaponSlot))return;
                 const profile::Scope scope{profile::Section::WeaponUpdate};
                 app.run([&] {
-                    {const profile::Scope melee{profile::Section::MeleeUpdate};app._melee[frame->weaponSlot].update(app._services,*frame,app._npcs);}
+                    {const profile::Scope melee{profile::Section::MeleeUpdate};app._melee[frame->weaponSlot].update(app._services,*frame,app._npcs,app._blades[frame->weaponSlot].inserted());}
                     BladePenetration::Insertion insertion{};
                     {const profile::Scope blade{profile::Section::BladeUpdate};app._blades[frame->weaponSlot].update(app._services,*frame,*command,insertion);}
                     if(insertion.valid)app._melee[frame->weaponSlot].insert(app._services,insertion.target,insertion.point,insertion.axis,insertion.velocity,insertion.damageScale,

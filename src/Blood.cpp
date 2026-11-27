@@ -176,6 +176,7 @@ namespace scissors::blood {
             Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
             bool skin{},exits{},grazes{},ghoul{},humanHead{};
+            bool unstruck{}; // blood::entered's stab: no hit thread placed its wound
         };
         // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
         struct Bore {float diameter{},energy{};bool known{};};
@@ -317,7 +318,10 @@ namespace scissors::blood {
             if(has(weapon,instance,{Keyword::Sledgehammer}))return Cause::Sledge;
             if(has(weapon,instance,{Keyword::SuperSledge}))return Cause::SuperSledge;
             if(const auto animal=creature(weapon->GetFormID());animal!=Cause::None)return animal;
-            switch(blade::family(weapon->GetFormID())) {
+            // A SCISSORS strike names the blade that struck: a mod's blade, or
+            // a mod's mesh on a vanilla one, is measured (BladeMeasure) and
+            // stabs and cuts like its family, so its wound is that blade's.
+            switch(strike&&strike->family!=blade::Family::None?strike->family:blade::family(weapon->GetFormID())) {
             case blade::Family::Knife:case blade::Family::Switchblade:return Cause::Knife;
             case blade::Family::Machete:return Cause::Machete;
             case blade::Family::ChineseSword:case blade::Family::RevolutionarySword:return Cause::Sword;
@@ -355,7 +359,7 @@ namespace scissors::blood {
         // A stab's slit, sized by the blade (the art's mark includes the blood
         // around the slit, about 1.25 times its length).
         Plan stabbed(const Hit& hit,Family family) {
-            return {family,sized(family,1.25f*bladeWidth(hit.weapon)),Lay::Edge,Spray::Stab,true};
+            return {family,sized(family,1.25f*(hit.bladeWidth>0.0f?hit.bladeWidth:bladeWidth(hit.weapon))),Lay::Edge,Spray::Stab,true};
         }
         // Cuts come in four lengths of the same incisions, the longer ones
         // drawn out thinner (tools/build_blood_art.py), because a skinned
@@ -635,24 +639,39 @@ namespace scissors::blood {
             side=skinSide(plan.family,choice,plan.t,lengthwise(plan.lay));
             return place(p,choice,side);
         }
-        // A blade driven through: its slit on the far side, only where the
-        // blade's line leaves the posed skin within the tip's reach. Paint
-        // opens nothing for a skewer (startSites), so the slit is a decal.
-        void skewered(RE::Actor& target,const Hit& hit,RE::NiAVObject* skin,RE::TESObjectCELL* cell,Random& random) {
+        // A blade driven through: where its line leaves the posed skin within
+        // the tip's reach (hit.exit, hit.exitOutward; hit.exits when it does).
+        // Hit thread, before the hit is queued.
+        void skewerExit(RE::Actor& target,Hit& hit) {
             Vec axis{};
             if(!unit(mul(hit.outward,-1.0f),axis)||!(hit.depth>0.0f))return;
             decals::Crossing c{};
             if(!crossing(target,hit.point,axis,kMeleeSearch,hit.depth+1.0f,c)||!c.found||c.exit-c.entry<kThroughBody||c.exit>kMeleeSearch+hit.depth+1.0f)return;
+            hit.exit=add(sub(hit.point,mul(axis,kMeleeSearch)),mul(axis,c.exit));hit.exitOutward=c.exitNormal;hit.exits=true;
+        }
+        // The slit a skewering blade leaves on the far side, across the same
+        // way as its entry (lastEdge), as deep as the tip stands past it.
+        Hit exitSlit(const Hit& hit) {
             Hit exit=hit;
-            exit.point=add(sub(hit.point,mul(axis,kMeleeSearch)),mul(axis,c.exit));exit.outward=c.exitNormal;exit.skin=true;
+            exit.point=hit.exit;exit.outward=hit.exitOutward;exit.skin=true;exit.exits=false;
+            Vec axis{};
+            if(unit(mul(hit.outward,-1.0f),axis))exit.depth=std::max(0.0f,hit.depth-dot(sub(hit.exit,hit.point),axis));
             if(!lastEdge(hit.target,exit.edge))exit.edge={};
             exit.plan=stabbed(exit,hit.cause==Cause::Sword||hit.cause==Cause::Shishkebab?Family::NpcStabDouble:Family::NpcStabSingle);
+            return exit;
+        }
+        // painted: surface paint opens the exit slit (startSites), as it does
+        // the entry's, so it takes its lay and no decal.
+        void skewered(const Hit& hit,RE::NiAVObject* skin,RE::TESObjectCELL* cell,bool painted,Random& random) {
+            if(!hit.exits)return;
+            const Hit exit=exitSlit(hit);
             const auto m=motion(exit);
             decals::Placement p{};float side{};
-            const bool placed=woundAt(skin,cell,exit,exit.plan,exit.point,exit.outward,true,m,random,false,p,side);
-            logWound(exit,p,side,"exit slit",placed,false);
-            if(!placed){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            const bool placed=woundAt(skin,cell,exit,exit.plan,exit.point,exit.outward,true,m,random,painted,p,side);
+            logWound(exit,p,side,"exit slit",placed,painted);
+            if(!placed&&!painted){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(Spray::Stab)].fetch_add(1,std::memory_order_relaxed);
+            if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
         }
         // Bullet decal sizes from the round: entries over 0.22-0.50 in, exits up to 5000 ft-lb.
         constexpr float kEntryDecalNarrow=0.22f,kEntryDecalWide=0.5f,kExitDecalEnergy=5000.0f;
@@ -734,7 +753,7 @@ namespace scissors::blood {
             if(!target.Get3D()||!target.GetParentCell()||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             // A blade already inside opens no new hole: past the deep depth it
             // only bleeds, and out through the far side it leaves an exit slit.
-            if(hit.phase==native_melee::Phase::Skewer){skewered(target,hit,target.Get3D(),target.GetParentCell(),random);return;}
+            if(hit.phase==native_melee::Phase::Skewer){skewered(hit,target.Get3D(),target.GetParentCell(),sent&&surface_paint::installed(),random);return;}
             if(hit.phase==native_melee::Phase::Deep)return;
             if(!hit.plan.valid||absorbed(hit))return;
             if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
@@ -827,6 +846,7 @@ namespace scissors::blood {
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
                 hit.damage=std::isfinite(data->healthDamage)?std::max(0.0f,data->healthDamage):0.0f;
                 if(opens(hit.phase))onSkin(*target,hit);
+                else if(hit.phase==native_melee::Phase::Skewer)skewerExit(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
                 if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
                 if(opens(hit.phase)&&melee(hit.cause)) {
@@ -1593,15 +1613,16 @@ namespace scissors::blood {
         // Carves a groove g, scaled by strength, from `from` to `to` (world, on
         // or near the skin), read along -outward, each link a hole of profile:
         // a cut's slit links take a trauma halo along each cut, a blunt
-        // split's none (blunt bruises the blow already).
-        void carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward,surface_paint::HoleProfile profile) {
+        // split's none (blunt bruises the blow already). Returns the links
+        // carved: none where the line found no skin to cut.
+        std::size_t carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward,surface_paint::HoleProfile profile) {
             Vec normal{};
-            if(!unit(outward,normal))return;
+            if(!unit(outward,normal))return 0;
             const float span=length(sub(to,from));
             const int samples=std::clamp(static_cast<int>(std::ceil(span/kGrooveStep)),1,static_cast<int>(kMaxGroovePoints)-1)+1;
             const decals::SkinSession posedOnce;
             std::array<Vec,kMaxGroovePoints> points{},normals{};
-            std::size_t count=0;
+            std::size_t count=0,links=0;
             const auto lay=[&]() {
                 if(count>=2) {
                     ++groovesCut;
@@ -1615,7 +1636,7 @@ namespace scissors::blood {
                         surface_paint::hole(target,middle,into,link,length(link)*0.5f+kGrooveOverlap,g.halfWidth*strength*shape,
                             g.depth*strength*shape,g.ragged,profile);
                         surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
-                        ++grooveLinks;
+                        ++grooveLinks;++links;
                     }
                     if(profile==surface_paint::HoleProfile::Slit) {
                         const float radius=kGrooveHaloRadius+kGrooveHaloPerWidth*g.halfWidth*strength;
@@ -1632,7 +1653,7 @@ namespace scissors::blood {
                                 end=count-1;
                                 for(std::size_t i=start+1;i<end;++i)wide=std::max(wide,radius*0.5f+offLine(points[i],points[start],points[end]));
                             }
-                            surface_paint::haloAlong(target,points[start],points[end],wide,kGrooveHaloStrength);
+                            surface_paint::flushAlong(target,points[start],points[end],wide,kGrooveHaloStrength);
                             start=end;
                         }
                     }
@@ -1649,6 +1670,7 @@ namespace scissors::blood {
                 points[count]=point;normals[count]=c.entryNormal;++count;
             }
             lay();
+            return links;
         }
         // A cut with no swing path: a groove centred where it struck, along the
         // stroke's motion over the skin, as long as its weapon's cut.
@@ -1697,7 +1719,7 @@ namespace scissors::blood {
         constexpr float kKnuckleSpacing=0.85f,kKnuckleSweep=0.5f,kLittleKnuckle=0.3f;
         void knuckles(RE::Actor& target,const Hit& hit,float severity,float build) {
             const bool glove=hit.cause==Cause::BoxingGlove;
-            surface_paint::halo(target,hit.point,(glove?2.8f:1.8f)+2.5f*severity+1.5f*build,0.25f+0.2f*severity+0.3f*build);
+            surface_paint::bruise(target,hit.point,(glove?2.8f:1.8f)+2.5f*severity+1.5f*build,0.25f+0.2f*severity+0.3f*build);
             ++bruisesLaid;
             if(glove)return;
             Vec into{},row{};
@@ -1718,7 +1740,7 @@ namespace scissors::blood {
                 const float lead=(k==1||k==2?0.12f:0.0f)+spatter.range(-0.08f,0.08f);
                 const Vec centre=add(hit.point,add(mul(row,u*spacing+spatter.range(-0.08f,0.08f)),mul(fingers,lead)));
                 const float half=spatter.range(0.15f,0.3f)*(little?0.7f:1.0f);
-                surface_paint::haloAlong(target,sub(centre,mul(fingers,half)),add(centre,mul(fingers,half)),radius*(little?0.85f:1.0f),strength*(little?0.8f:1.0f));
+                surface_paint::bruiseAlong(target,sub(centre,mul(fingers,half)),add(centre,mul(fingers,half)),radius*(little?0.85f:1.0f),strength*(little?0.8f:1.0f));
             }
             ++knucklePrints;
         }
@@ -1812,8 +1834,8 @@ namespace scissors::blood {
             if(eye) {
                 const int side=toEye[0]<=toEye[1]?0:1;
                 const float left=side==0?1.0f:-1.0f;
-                surface_paint::halo(target,face.eye[side],(1.5f+0.8f*severity+0.4f*build)*s,std::min(1.0f,0.7f+0.3f*severity+0.2f*build));
-                surface_paint::haloAlong(target,at(1.9f,6.5f,left*1.4f),at(2.0f,6.1f,left*3.2f),(0.9f+0.5f*severity+0.3f*build)*s,std::min(1.0f,0.85f+0.3f*severity));
+                surface_paint::bruise(target,face.eye[side],(1.5f+0.8f*severity+0.4f*build)*s,std::min(1.0f,0.7f+0.3f*severity+0.2f*build));
+                surface_paint::bruiseAlong(target,at(1.9f,6.5f,left*1.4f),at(2.0f,6.1f,left*3.2f),(0.9f+0.5f*severity+0.3f*build)*s,std::min(1.0f,0.85f+0.3f*severity));
                 ++blackEyes;logFace(hit,"black eye",severity);
             }
             if(!nose&&!mouth)return;
@@ -1853,7 +1875,7 @@ namespace scissors::blood {
         void blunt(RE::Actor& target,const Hit& hit,double now) {
             const float severity=severityOf(hit);
             if(fist(hit.cause))knuckles(target,hit,severity,static_cast<float>(hit.prior)/static_cast<float>(kBlowsCounted));
-            else{surface_paint::halo(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);++bruisesLaid;}
+            else{surface_paint::bruise(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);++bruisesLaid;}
             faceBlow(target,hit,severity,now);
             if(hit.cause==Cause::Fist||hit.cause==Cause::BoxingGlove)return;
             Vec into{},across{};
@@ -1907,11 +1929,20 @@ namespace scissors::blood {
             }
             const Vec travel=sub(path.end,path.start);
             const float span=length(sub(travel,mul(cut.outward,dot(travel,cut.outward))));
-            // The groove carved below is the cut's shape (paints): with it, no
-            // decal. Every wound laid along a swing is a cut (Lay::Motion).
-            const bool painted=hit.plan.spray==Spray::Cut&&cut.skin&&surface_paint::installed();
+            // Every wound laid along a swing is a cut (Lay::Motion).
+            const bool cuts=hit.plan.spray==Spray::Cut&&surface_paint::installed();
             Vec along{};
-            if(span<kShortestPath||!onSurface(travel,cut.outward,along)){placeNow(target,hit,painted,cutting);carveAt(target,cut);return;}
+            if(span<kShortestPath||!onSurface(travel,cut.outward,along)) {
+                // Only a touch. Where the blade then went in, the stab's slit
+                // is its wound (blood::entered) and the touch lays no cut.
+                if(path.entered)return;
+                placeNow(target,hit,cuts&&cut.skin,cutting);carveAt(target,cut);return;
+            }
+            // The groove follows the swing itself, start to end, read onto the
+            // skin point by point, and is the cut's shape (paints): a swing
+            // that carved one takes no decal, wherever the path's middle lies;
+            // one that found no skin to cut keeps its decal.
+            const bool painted=cuts&&carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward,surface_paint::HoleProfile::Slit)>0;
             Plan plan=hit.plan;
             if(std::find(kCutTiers.begin(),kCutTiers.end(),plan.family)!=kCutTiers.end())cutOf(span,plan.family,plan.t);
             else plan.t=std::clamp(sized(plan.family,span),0.0f,1.0f);
@@ -1929,8 +1960,6 @@ namespace scissors::blood {
             if(laid||painted){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
-            // The groove follows the swing itself, start to end, read onto the skin.
-            if(plan.spray==Spray::Cut&&cut.skin)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward,surface_paint::HoleProfile::Slit);
         }
         RE::Actor* woundable(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
@@ -2073,7 +2102,7 @@ namespace scissors::blood {
                 const Slit slit=slitOf(hit);
                 surface_paint::hole(actor,point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,surface_paint::HoleProfile::Slit);
                 surface_paint::throughHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,hairSoakOf(size),kHairSoakStrength,0.0f,0.0f);
-                surface_paint::halo(actor,point,std::clamp(kStabHaloEnds*slit.halfLength+kStabHaloBase,kStabHaloMin,kStabHaloMax),kStabHalo);
+                surface_paint::flush(actor,point,std::clamp(kStabHaloEnds*slit.halfLength+kStabHaloBase,kStabHaloMin,kStabHaloMax),kStabHalo);
                 return;
             }
             const Bore bore=boreOf(hit);
@@ -2087,11 +2116,11 @@ namespace scissors::blood {
                 surface_paint::throughHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,hairSoakOf(size),kHairSoakStrength,speckled,kEntrySpeckle);
                 if(hit.cause==Cause::Shotgun) {
                     if(!shellSurround(hit,point,now))return;
-                    surface_paint::halo(actor,point,kShellHalo,kShellHaloStrength);
+                    surface_paint::flush(actor,point,kShellHalo,kShellHaloStrength);
                     surface_paint::speckle(actor,point,kShellSpeckle,kShellSpeckleStrength);
                     return;
                 }
-                surface_paint::halo(actor,point,std::clamp(entry*(kEntryHaloRadii+kEntryHaloPerEnergy*e),kEntryHaloMin,kEntryHaloMax),std::clamp(0.25f+0.1f*e,0.25f,0.55f));
+                surface_paint::flush(actor,point,std::clamp(entry*(kEntryHaloRadii+kEntryHaloPerEnergy*e),kEntryHaloMin,kEntryHaloMax),std::clamp(0.25f+0.1f*e,0.25f,0.55f));
                 surface_paint::speckle(actor,point,std::clamp(entry*(kEntrySpeckleRadii+kEntrySpecklePerEnergy*e),kEntrySpeckleMin,kEntrySpeckleMax),kEntrySpeckle);
                 return;
             }
@@ -2101,7 +2130,7 @@ namespace scissors::blood {
             surface_paint::hole(actor,point,into,Vec{},exit,exit,kExitDepth,ragged,surface_paint::HoleProfile::BulletExit);
             surface_paint::throughHair(actor,point,hit.lineDirection,kUnderHair,hairSoakOf(size),kHairSoakStrength,
                 std::clamp(exit*(kExitSpeckleRadii+kExitSpecklePerEnergy*e),kExitSpeckleMin,kExitSpeckleMax),kExitSpeckle);
-            surface_paint::halo(actor,point,std::clamp(exit*(kExitHaloRadii+kExitHaloPerEnergy*e),kExitHaloMin,kExitHaloMax),std::clamp(0.35f+0.1f*e,0.35f,0.65f));
+            surface_paint::flush(actor,point,std::clamp(exit*(kExitHaloRadii+kExitHaloPerEnergy*e),kExitHaloMin,kExitHaloMax),std::clamp(0.35f+0.1f*e,0.35f,0.65f));
             surface_paint::speckle(actor,point,std::clamp(exit*(kExitSpeckleRadii+kExitSpecklePerEnergy*e),kExitSpeckleMin,kExitSpeckleMax),kExitSpeckle);
         }
         void startSite(const Hit& hit,const Vec& point,const Vec& outward,double now,Opening opening) {
@@ -2204,7 +2233,7 @@ namespace scissors::blood {
             // The rim is painted before the cut, while the skin at its centre is still there to key it to.
             surface_paint::hole(*actor,at,into,{},rim,rim*spatter.range(0.8f,1.0f),depth,0.9f,surface_paint::HoleProfile::Crater);
             surface_paint::soak(*actor,at,rim*2.2f,1.0f);
-            surface_paint::halo(*actor,at,std::min(rim*kCraterHaloRadii,kSurroundLargest),kCraterHalo);
+            surface_paint::flush(*actor,at,std::min(rim*kCraterHaloRadii,kSurroundLargest),kCraterHalo);
             surface_paint::speckle(*actor,at,std::min(rim*kCraterSpeckleRadii,kSurroundLargest),kCraterSpeckle);
             if(craterCuts){body_cuts::cut(*actor,at,into,cut);gore_insides::open(*actor,at,into,cut);}
             ++craters;
@@ -2275,7 +2304,12 @@ namespace scissors::blood {
             }
             if((hit.plan.spray==Spray::Blunt||hit.plan.spray==Spray::Punch)&&hit.skin)if(auto* actor=woundable(hit.target))blunt(*actor,hit,now);
             const bool opens=hit.plan.spray==Spray::Shot||hit.plan.spray==Spray::Stab||hit.plan.spray==Spray::Cut;
-            if(!opens||!hit.skin||hit.phase==native_melee::Phase::Skewer)return;
+            if(hit.phase==native_melee::Phase::Skewer) {
+                // The far side of a blade driven through opens and bleeds as its entry did.
+                if(hit.exits&&surface_paint::installed()){const Hit exit=exitSlit(hit);startSite(exit,exit.point,exit.outward,now,Opening::Stab);}
+                return;
+            }
+            if(!opens||!hit.skin)return;
             const Opening opening=hit.plan.spray==Spray::Shot?Opening::Entry:(hit.plan.spray==Spray::Stab?Opening::Stab:Opening::None);
             startSite(hit,hit.point,hit.outward,now,opening);
             if(hit.plan.spray==Spray::Cut&&!carvedLater(hit))if(auto* actor=woundable(hit.target))carveAt(*actor,hit);
@@ -2445,6 +2479,16 @@ namespace scissors::blood {
             blood_pools::wounded(*actor,hit.point,volume);
             if(hit.exits)blood_pools::wounded(*actor,hit.exit,volume*0.6f);
         }
+        // A stab blood::entered queued: no hit thread placed its wound, so it
+        // is placed here (its slit is paint's, or a decal without paint).
+        // False when it lays nothing: a machine, or a stab back into an open slit.
+        constexpr float kEnteredDamage=30.0f; // sizes its bleeding as a blade's entry strike does
+        bool layUnstruck(const Hit& hit) {
+            auto* actor=woundable(hit.target);
+            if(!actor||!actor->GetParentCell()||bloodlessBody(*actor)||!artBound.load(std::memory_order_acquire)||reopens(hit))return false;
+            placeNow(*actor,hit,surface_paint::installed(),cutting);
+            return true;
+        }
         void placeSwings(bool on) {
             std::array<std::pair<Hit,SwingPath>,8> laid{};std::size_t laidCount{};
             std::array<Hit,8> due{};std::size_t dueCount{};
@@ -2542,6 +2586,26 @@ namespace scissors::blood {
         std::scoped_lock lock(swingLock);
         if(pathCount<paths.size())paths[pathCount++]=path;
     }
+    void entered(const Entered& stab) noexcept {
+        if(!enabled.load(std::memory_order_acquire))return;
+        Vec into{};
+        if(!unit(stab.into,into))return;
+        Hit hit{};
+        hit.target=stab.target;hit.weapon=stab.weapon;hit.point=stab.point;hit.outward=mul(into,-1.0f);hit.edge=stab.edge;
+        hit.velocity=mul(into,kGamePerMeter); // a pierce's travel is along the blade
+        hit.stroke=blade::Stroke::Pierce;hit.phase=native_melee::Phase::Entry;
+        hit.bladeWidth=stab.bladeWidth;hit.bladeThickness=stab.bladeThickness;hit.damage=kEnteredDamage;
+        hit.skin=true;hit.unstruck=true;
+        switch(stab.family) {
+        case blade::Family::Machete:hit.cause=Cause::Machete;break;
+        case blade::Family::ChineseSword:case blade::Family::RevolutionarySword:hit.cause=Cause::Sword;break;
+        case blade::Family::Shishkebab:hit.cause=Cause::Shishkebab;break;
+        default:hit.cause=Cause::Knife;break;
+        }
+        hit.plan=stabbed(hit,hit.cause==Cause::Sword||hit.cause==Cause::Shishkebab?Family::NpcStabDouble:Family::NpcStabSingle);
+        std::scoped_lock lock(queueLock);
+        if(queued<queue.size())queue[queued++]=hit;else overflow.fetch_add(1,std::memory_order_relaxed);
+    }
     void severed(std::uint32_t target,std::uint32_t limb) noexcept {
         if(!enabled.load(std::memory_order_acquire))return;
         std::scoped_lock lock(stumpLock);
@@ -2613,6 +2677,7 @@ namespace scissors::blood {
             if(enabled.load(std::memory_order_acquire)) {
                 const PartTimer timing{Part::Hits};
                 for(std::size_t i=0;i<count;++i) {
+                    if(batch[i].unstruck&&!layUnstruck(batch[i]))continue;
                     {const PartTimer t{Part::Spawn};spawn(batch[i],now);}
                     {const PartTimer t{Part::Pools};bleed(batch[i]);}
                     {const PartTimer t{Part::Start};startSites(batch[i],now);}
