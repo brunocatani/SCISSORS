@@ -139,6 +139,9 @@ namespace scissors::body_runs {
         std::array<std::uint64_t,kFlows.size()> startedOn{};   // runs started, by surface class
         std::array<std::uint64_t,static_cast<std::size_t>(End::Count)> ended{};
         double slowestMs{};
+        // The hair's share of the report's time: frames a run spent on a head
+        // and what laying its trail on the hair over it cost (ticks).
+        std::uint64_t headFrames{};std::int64_t hairTicks{};
         std::uint64_t lastReport{};
 
         float fraction(const Run& r){return r.full>0.0f?std::clamp(r.volume/r.full,0.0f,1.0f):0.0f;}
@@ -178,7 +181,9 @@ namespace scissors::body_runs {
             else surface_paint::extend(r.open,next,strengthOf(r));
             if(r.onHead) {
                 if(fresh)r.hairOpen={};
+                LARGE_INTEGER begin{},end{};QueryPerformanceCounter(&begin);
                 surface_paint::hairTrail(actor,r.hairOpen,r.world,worldNext,outward,radiusOf(r),strengthOf(r));
+                QueryPerformanceCounter(&end);hairTicks+=end.QuadPart-begin.QuadPart;++headFrames;
             }
             r.head=next;r.world=worldNext;r.outward=outward;
         }
@@ -275,9 +280,10 @@ namespace scissors::body_runs {
             if(!started&&!walked)return;
             std::string ends;
             for(std::size_t i=0;i<ended.size();++i)if(ended[i])ends+=fmt::format(" {}={}",kEndNames[i],ended[i]);
-            spdlog::info("BODY_RUNS started={} (skin={} cloth={} hard={}) refused={} runFrames={} crossings={} slowestMs={:.3f} ended:{}",
-                started,startedOn[0],startedOn[1],startedOn[2],refused,walked,crossings,slowestMs,ends);
-            started=refused=walked=crossings=0;startedOn.fill(0);ended.fill(0);slowestMs=0.0;
+            LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
+            spdlog::info("BODY_RUNS started={} (skin={} cloth={} hard={}) refused={} runFrames={} headFrames={} hairMs={:.2f} crossings={} slowestMs={:.3f} ended:{}",
+                started,startedOn[0],startedOn[1],startedOn[2],refused,walked,headFrames,1000.0*static_cast<double>(hairTicks)/static_cast<double>(frequency.QuadPart),crossings,slowestMs,ends);
+            started=refused=walked=crossings=headFrames=0;hairTicks=0;startedOn.fill(0);ended.fill(0);slowestMs=0.0;
         }
     }
 
