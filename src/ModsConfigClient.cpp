@@ -1,6 +1,7 @@
 #include "ModsConfigClient.h"
 #include "Configuration.h"
 #include "ModsConfigFO4Api.h"
+#include "SpawnedNpcs.h"
 #include <F4SE/F4SE.h>
 #include <spdlog/spdlog.h>
 #include <format>
@@ -47,6 +48,11 @@ namespace scissors::mods_config_client {
         try {
             auto& client=api::ModsConfigFO4Client::get();
             client.addState("modVersion",[]{return std::optional<api::Value>(std::string(SCISSORS_VERSION));});
+            client.addFunction("giveSpawnerPistol",[](const api::Params&) {
+                std::string message;
+                const bool done=spawned_npcs::giveSpawnerPistol(message);
+                return api::FunctionResult{.done=done,.message=message};
+            });
             client.subscribeToChanges(&onChange);
             client.subscribeToSaves(&onSaved);
             client.subscribeToMenuEvents(&onMenuEvent);

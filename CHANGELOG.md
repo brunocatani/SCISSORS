@@ -39,7 +39,8 @@ before installing.
 - Death lines chosen by the killing blow, for AnotherOne Brutal Death through
   the SCISSORS Brutal Death Patch, its own download and an ESL.
 - NPC spawners: spawn grenades for 41 base-game and DLC NPCs, crafted free at a
-  Chemistry Station, and the NPC Spawner pistol, a 10mm muzzle mod whose shots
+  Chemistry Station, and the NPC Spawner pistol, a 10mm muzzle mod (or a ready
+  NPC Spawner 10mm from the Mods Config page's Give button) whose shots
   spawn the NPC `SpawnerPistolNpc` names where they land. The NPC never starts a
   fight, takes every hit and can die; `SpawnedNpcReaction` picks whether he
   fights back, runs away or stays passive once attacked.

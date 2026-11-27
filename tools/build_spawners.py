@@ -80,6 +80,7 @@ PISTOL_ROW_ID = 0xC01       # SCISSORS_SpawnerPistolNpc
 FACTION_ID = 0xC02
 PISTOL_IDS = range(0xC03, 0xC08)  # marker, explosion, projectile, muzzle mod, recipe
 FIRST_GRENADE_ID = 0xC08
+PISTOL_WEAPON_ID = 0xCD5  # after the 41 grenades; src/SpawnedNpcs.cpp names it
 GRENADE_SIZE = 5
 FOLDERS = ("ActorValueInformation", "Factions", "Activators", "Explosions", "Projectiles", "Weapons",
            "ObjectModifications", "ConstructibleObjects")
@@ -339,6 +340,94 @@ CreatedObject: {fk(omod)}
 """)
 
 
+def pistol_weapon() -> None:
+    """The NPC Spawner 10mm: the vanilla 10mm (Fallout4.esm 004822) as Spriggit reads it, with its own
+    name instead of the instance naming rule's, and one default template whose muzzle is the spawner
+    muzzle instead of mod_Null_Muzzle. SCISSORS' Mods Config button adds it to the player's inventory."""
+    omod = PISTOL_IDS[3]
+    includes = "".join(f"  - Mod: {mod}\n    DontUseAll: True\n" for mod in (
+        "091FC4:Fallout4.esm",  # mod_10mm_Receiver_Standard
+        "0231AB:Fallout4.esm",  # mod_10mm_Grip_Standard
+        "100E27:Fallout4.esm",  # mod_10mm_Barrel_VeryShort
+        "091FC2:Fallout4.esm",  # mod_10mm_Mag_Small
+        "148409:Fallout4.esm",  # mod_10mm_Scope_SightsIron
+        fk(omod)))
+    keywords = "".join(f"- {k}:Fallout4.esm\n" for k in (
+        "01F948", "04C7EA", "051748", "03ADB3", "04A0A0", "092A86", "017E69", "0D192E", "0F4AEA",
+        "0CF786", "10C485", "03D40B", "1C9E78"))
+    write("Weapons", f"{PREFIX}erPistol_Weapon", PISTOL_WEAPON_ID, f"""FormKey: {fk(PISTOL_WEAPON_ID)}
+MajorRecordFlagsRaw: 1073741824
+EditorID: {PREFIX}erPistol_Weapon
+Fallout4MajorRecordFlags:
+- 0x40000000
+PreviewTransform: 248AB9:Fallout4.esm
+Name:
+  TargetLanguage: English
+  Value: NPC Spawner 10mm
+Model:
+  File: Weapons\\10mmPistol\\10mmRecieverDummy.nif
+  Data: 0x0400000000000000000000000000000000000000
+EquipmentType: 04334D:Fallout4.esm
+BlockBashImpactDataSet: 0183FF:Fallout4.esm
+AlternateBlockMaterial: 077251:Fallout4.esm
+PickUpSound: 034922:Fallout4.esm
+PutDownSound: 01F5C1:Fallout4.esm
+Keywords:
+{keywords}Description:
+  TargetLanguage: English
+  Value: ''
+AttachParentSlots:
+- 024004:Fallout4.esm
+- 1E32C8:Fallout4.esm
+ObjectTemplates:
+- IsEditorOnly: True
+  Name:
+    TargetLanguage: English
+    Value: Default
+  Default: True
+  Includes:
+{includes}Ammo: 01F276:Fallout4.esm
+Speed: 1
+ReloadSpeed: 1
+Reach: 1
+MinRange: 256
+MaxRange: 256
+AttackDelay: 0.2143
+DamageOutOfRangeMult: 0.5
+Flags:
+- CritEffectOnDeath
+Capacity: 12
+AnimationType: Gun
+SecondaryDamage: 6
+Weight: 3
+Value: 45
+BaseDamage: 18
+AttackFailSound: 01EA80:Fallout4.esm
+EquipSound: 021B9A:Fallout4.esm
+UnequipSound: 1526AC:Fallout4.esm
+AnimationAttackSeconds: 0.6666667
+ActionPointCost: 28
+Stagger: Small
+Unknown3: 2139095039
+ExtraData:
+  AnimationFireSeconds: 1E-05
+  RumbleLeftMotorStrength: 0.6
+  RumbleRightMotorStrength: 0.6
+  RumbleDuration: 0.2
+  AnimationReloadSeconds: 2.6666667
+  SightedTransitionSeconds: 0.15
+  NumProjectiles: 1
+CritDamageMult: 2
+CritChargeBonus: 1
+ImpactDataSet: 004B37:Fallout4.esm
+NpcAddAmmoList: 067381:Fallout4.esm
+AimModel: 03A75D:Fallout4.esm
+Zoom: 04B246:Fallout4.esm
+MajorFlags:
+- 0x40000000
+""")
+
+
 def main() -> None:
     for folder in FOLDERS:
         for old in (OUT / folder).glob(f"{PREFIX}*.yaml") if (OUT / folder).is_dir() else ():
@@ -353,6 +442,7 @@ Name:
 Flags: []
 """)
     pistol()
+    pistol_weapon()
     for index, row in enumerate(NPCS):
         grenade(index, *row)
     print(f"spawner pistol and {len(NPCS)} grenades written to {OUT}")

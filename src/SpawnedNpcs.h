@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 
 namespace scissors::spawned_npcs {
     // SCISSORS.esp's spawn grenades and NPC Spawner pistol (tools/build_spawners.py)
@@ -9,4 +10,8 @@ namespace scissors::spawned_npcs {
     // NPC table) in SCISSORS_SpawnerPistolNpc. This keeps both values current.
     void bind() noexcept;   // Data loaded.
     void update() noexcept; // Game thread, once per frame.
+    // Adds one NPC Spawner 10mm (the vanilla 10mm with the spawner muzzle) to
+    // the player's inventory; the text says what happened. Game's main thread:
+    // SCISSORS' Mods Config button runs it.
+    bool giveSpawnerPistol(std::string& message) noexcept;
 }

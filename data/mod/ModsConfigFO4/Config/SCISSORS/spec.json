@@ -80,6 +80,13 @@
           "text": "NPC Spawners",
           "content": [
             {
+              "type": "button",
+              "text": "NPC Spawner 10mm",
+              "help": "Puts an NPC Spawner 10mm in your inventory: a 10mm pistol with the NPC Spawner muzzle, whose every shot spawns the Spawner Pistol NPC where it lands.",
+              "buttonText": "Give",
+              "action": { "type": "CallNativeFunction", "function": "giveSpawnerPistol" }
+            },
+            {
               "type": "slider",
               "valueType": "float",
               "text": "Spawned NPC Reaction",

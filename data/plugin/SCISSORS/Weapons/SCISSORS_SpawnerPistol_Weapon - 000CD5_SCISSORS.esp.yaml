@@ -1,0 +1,95 @@
+FormKey: 000CD5:SCISSORS.esp
+MajorRecordFlagsRaw: 1073741824
+EditorID: SCISSORS_SpawnerPistol_Weapon
+Fallout4MajorRecordFlags:
+- 0x40000000
+PreviewTransform: 248AB9:Fallout4.esm
+Name:
+  TargetLanguage: English
+  Value: NPC Spawner 10mm
+Model:
+  File: Weapons\10mmPistol\10mmRecieverDummy.nif
+  Data: 0x0400000000000000000000000000000000000000
+EquipmentType: 04334D:Fallout4.esm
+BlockBashImpactDataSet: 0183FF:Fallout4.esm
+AlternateBlockMaterial: 077251:Fallout4.esm
+PickUpSound: 034922:Fallout4.esm
+PutDownSound: 01F5C1:Fallout4.esm
+Keywords:
+- 01F948:Fallout4.esm
+- 04C7EA:Fallout4.esm
+- 051748:Fallout4.esm
+- 03ADB3:Fallout4.esm
+- 04A0A0:Fallout4.esm
+- 092A86:Fallout4.esm
+- 017E69:Fallout4.esm
+- 0D192E:Fallout4.esm
+- 0F4AEA:Fallout4.esm
+- 0CF786:Fallout4.esm
+- 10C485:Fallout4.esm
+- 03D40B:Fallout4.esm
+- 1C9E78:Fallout4.esm
+Description:
+  TargetLanguage: English
+  Value: ''
+AttachParentSlots:
+- 024004:Fallout4.esm
+- 1E32C8:Fallout4.esm
+ObjectTemplates:
+- IsEditorOnly: True
+  Name:
+    TargetLanguage: English
+    Value: Default
+  Default: True
+  Includes:
+  - Mod: 091FC4:Fallout4.esm
+    DontUseAll: True
+  - Mod: 0231AB:Fallout4.esm
+    DontUseAll: True
+  - Mod: 100E27:Fallout4.esm
+    DontUseAll: True
+  - Mod: 091FC2:Fallout4.esm
+    DontUseAll: True
+  - Mod: 148409:Fallout4.esm
+    DontUseAll: True
+  - Mod: 000C06:SCISSORS.esp
+    DontUseAll: True
+Ammo: 01F276:Fallout4.esm
+Speed: 1
+ReloadSpeed: 1
+Reach: 1
+MinRange: 256
+MaxRange: 256
+AttackDelay: 0.2143
+DamageOutOfRangeMult: 0.5
+Flags:
+- CritEffectOnDeath
+Capacity: 12
+AnimationType: Gun
+SecondaryDamage: 6
+Weight: 3
+Value: 45
+BaseDamage: 18
+AttackFailSound: 01EA80:Fallout4.esm
+EquipSound: 021B9A:Fallout4.esm
+UnequipSound: 1526AC:Fallout4.esm
+AnimationAttackSeconds: 0.6666667
+ActionPointCost: 28
+Stagger: Small
+Unknown3: 2139095039
+ExtraData:
+  AnimationFireSeconds: 1E-05
+  RumbleLeftMotorStrength: 0.6
+  RumbleRightMotorStrength: 0.6
+  RumbleDuration: 0.2
+  AnimationReloadSeconds: 2.6666667
+  SightedTransitionSeconds: 0.15
+  NumProjectiles: 1
+CritDamageMult: 2
+CritChargeBonus: 1
+ImpactDataSet: 004B37:Fallout4.esm
+NpcAddAmmoList: 067381:Fallout4.esm
+AimModel: 03A75D:Fallout4.esm
+Zoom: 04B246:Fallout4.esm
+MajorFlags:
+- 0x40000000
