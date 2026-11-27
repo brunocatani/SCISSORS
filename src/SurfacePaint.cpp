@@ -88,7 +88,12 @@ namespace scissors::surface_paint {
         // steps 0.0625), so its marks and holes stay in front of the copy at
         // every distance.
         constexpr float kFaceCopyMargin=0.05f;
-        constexpr std::uint32_t kMaxBones=60;
+        // A vertex names its bones by byte, so a skin has at most 256. The
+        // game's own bodies have under 60, but a body made for an extended
+        // skeleton has more (BodyTalk's male body 73), and a shape refused
+        // for its bone count takes no paint at all. The shaders' `bones[768]`
+        // is three rows for each.
+        constexpr std::uint32_t kMaxBones=256;
         // A dynamic shape (FaceGen heads, mouths: BSDynamicTriShape, type byte
         // +0x198 = 4) keeps no position in its static records. The engine binds
         // it as two streams (141DA7420): the static records at slot 0 and its
@@ -129,7 +134,7 @@ namespace scissors::surface_paint {
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
 // uv: the material's texture offset (xy) and scale (zw), as its lighting shader applies them.
-cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
+cbuffer Bones : register(b10) { float4 shape; float4 uv; float4 bones[768]; };
 struct In { float4 position : POSITION; float4 normal : NORMAL; float4 weights : BLENDWEIGHT; float4 indices : BLENDINDICES; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
 struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 static const float kFaceGrazing = 0.15;
@@ -197,7 +202,7 @@ Out main(In v) {
         constexpr char kRigidVertexShader[]=R"(
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
-cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
+cbuffer Bones : register(b10) { float4 shape; float4 uv; float4 bones[768]; };
 struct In { float4 position : POSITION; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
 struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
@@ -237,7 +242,7 @@ Out main(In v) {
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
 cbuffer Object : register(b2) { float4 object[7]; };
-cbuffer Bones : register(b10) { float4 bones[180]; float4 shape; float4 uv; };
+cbuffer Bones : register(b10) { float4 shape; float4 uv; float4 bones[768]; };
 struct In { float4 position : POSITION; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
 struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
 Out main(In v) {
@@ -1336,7 +1341,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 FAILED(device->CreatePixelShader(hairCode->GetBufferPointer(),hairCode->GetBufferSize(),nullptr,&gpu.hairPs))||
                 FAILED(device->CreatePixelShader(strandCode->GetBufferPointer(),strandCode->GetBufferSize(),nullptr,&gpu.strandPs)))return false;
             D3D11_BUFFER_DESC buffer{};buffer.Usage=D3D11_USAGE_DYNAMIC;buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-            buffer.ByteWidth=182*16;
+            buffer.ByteWidth=(2+kMaxBones*3)*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.bones)))return false;
             buffer.ByteWidth=4*16;
             if(FAILED(device->CreateBuffer(&buffer,nullptr,&gpu.stains)))return false;
@@ -1588,8 +1593,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
             std::memcpy(mapped.pData,data,bytes);c->Unmap(buffer,0);return true;
         }
-        // Bone rows (180), the redraw's lift, and the material's texture transform.
-        using BoneRows=std::array<float,182*4>;
+        // The Bones buffer as the shaders declare it: the redraw's lift
+        // (shape.x), the material's texture transform (uv), then three rows a
+        // bone. Only `bytes`, the part this shape's bones fill, is uploaded;
+        // no vertex names a row past it, and the rest is left unset.
+        struct BoneRows {
+            static constexpr std::size_t kBones=8;
+            std::array<float,(2+kMaxBones*3)*4> values;
+            std::size_t bytes{};
+            float& lift() {return values[0];}
+        };
         // Binds one painted shape, skinned this frame, for its draws: its
         // palette, marks, holes and grid, stains and vertex streams. False when
         // it cannot be drawn this frame. hair: no lift (the overlay is
@@ -1628,21 +1641,24 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             auto* vb=vertexHolder?at<ID3D11Buffer*>(vertexHolder,0):nullptr;auto* ib=indexHolder?at<ID3D11Buffer*>(indexHolder,0):nullptr;
             auto* layout=layoutFor(device,desc,dynamic,d.rigid);
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return false;}
-            rows.fill(0.0f);
+            float* boneRows=rows.values.data()+BoneRows::kBones;
             if(d.rigid) {
                 // Its world transform, read on this thread as the engine's own
                 // draw of it reads it: scaled rotation rows with the translation
                 // in .w, the skinned palette's row layout.
                 const auto& world=d.shape->world;
                 for(int r=0;r<3;++r) {
-                    for(int column=0;column<3;++column)rows[r*4+column]=world.rotate.entry[r][column]*world.scale;
-                    rows[r*4+3]=(&world.translate.x)[r];
+                    for(int column=0;column<3;++column)boneRows[r*4+column]=world.rotate.entry[r][column]*world.scale;
+                    boneRows[r*4+3]=(&world.translate.x)[r];
                 }
-                for(int i=0;i<12;++i)if(!std::isfinite(rows[i])){++shapesStale;return false;}
-            }else std::memcpy(rows.data(),palette,static_cast<std::size_t>(bones)*48);
-            rows[180*4]=!hair&&dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
-            std::memcpy(&rows[181*4],d.uv,sizeof(d.uv));
-            if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return false;
+                for(int i=0;i<12;++i)if(!std::isfinite(boneRows[i])){++shapesStale;return false;}
+                bones=1;
+            }else std::memcpy(boneRows,palette,static_cast<std::size_t>(bones)*48);
+            rows.bytes=(BoneRows::kBones+static_cast<std::size_t>(bones)*12)*sizeof(float);
+            rows.values[1]=rows.values[2]=rows.values[3]=0.0f;
+            rows.lift()=!hair&&dynamic&&(desc&kHasNormal)?Configuration::instance().tuning(config::Number::FaceWoundLift)+kFaceCopyMargin:0.0f;
+            std::memcpy(&rows.values[4],d.uv,sizeof(d.uv));
+            if(!upload(c,gpu.bones,rows.values.data(),rows.bytes))return false;
             // The slot's marks and holes, uploaded when they changed.
             auto& slotGpu=gpu.slots[d.slot];
             if(slotGpu.version!=d.version) {
@@ -1688,15 +1704,15 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // One painted shape in the G-buffer pass: a cut's inside, then marks, then holes.
         bool drawShape(ID3D11DeviceContext* c,ID3D11Device* device,const DrawShape& d,const std::array<SlotData,kMaxShapes>& slotData,UINT instances,float now,
             DepthRange depth={}) {
-            BoneRows rows{};
+            BoneRows rows;
             if(!bindShape(c,device,d,slotData,now,false,rows,depth))return false;
             // A cut shape's inside first, unlifted: it writes
             // depth, and a lift toward the camera would carry its skin
             // past the scene depth.
             if(d.cut&&pass.normal&&pass.emissive&&pass.motion&&pass.depth) {
-                const float lift=rows[180*4];
-                rows[180*4]=0.0f;
-                if(upload(c,gpu.bones,rows.data(),sizeof(rows))) {
+                const float lift=rows.lift();
+                rows.lift()=0.0f;
+                if(upload(c,gpu.bones,rows.values.data(),rows.bytes)) {
                     // It writes the depth the marks read: their view leaves first and comes back after.
                     ID3D11ShaderResourceView* noDepth[1]{};
                     c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
@@ -1713,8 +1729,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                     c->PSSetShader(gpu.ps,nullptr,0);
                 }
-                rows[180*4]=lift;
-                if(!upload(c,gpu.bones,rows.data(),sizeof(rows)))return false;
+                rows.lift()=lift;
+                if(!upload(c,gpu.bones,rows.values.data(),rows.bytes))return false;
             }
             // Marks multiply the skin first, then holes are cut through them.
             if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
@@ -2030,7 +2046,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
-                BoneRows rows{};
+                BoneRows rows;
                 if(bindShape(c,device,d,frame.slots,frame.clock,true,rows)) {
                     const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
                     c->DrawIndexedInstanced(d.indexCount,renderer[1]&&renderer[2]?2u:1u,0,0,0);
