@@ -1,10 +1,13 @@
 #pragma once
 #include "Services.h"
+#include "FittedShapes.h"
 #include "NpcCollisionSource.h"
 #include "PowerArmor.h"
 #include "ShapeView.h"
 #include <RE/Bethesda/BSPointerHandle.h>
+#include <RE/NetImmerse/NiAVObject.h>
 #include <RE/NetImmerse/NiPoint.h>
+#include <RE/NetImmerse/NiSmartPointer.h>
 #include <RPS/Runtime/Shape.h>
 #include <algorithm>
 #include <array>
@@ -62,7 +65,21 @@ namespace scissors {
             bool fittedBuilt{};
             float fitWait{},moved{};
             std::array<Limb,npc::kBodyCapacity> limbs{};
+            // A part of a limb with a body of its own (fitted::Extra): a tail
+            // bone, a breast. No native body stands behind it: SCISSORS'
+            // keyframed body follows the bone node, read once an update, and
+            // a strike on it is a strike on its limb.
+            struct Extra {
+                RE::NiPointer<RE::NiAVObject> bone;
+                RPS::Runtime::Physics::ShapeHandle shape;
+                havok::OwnedBody body;
+                havok::physics::Transform target{}; // where its bone stood at the last update
+                std::size_t limb{};
+                bool placed{},active{};             // target is this update's; the body collides
+            };
+            std::array<Extra,fitted::kMaxExtras> extras{};
         };
+        void retire(Services&,Actor::Extra&);
         // Fits his limbs' shapes to his skin as he is posed now.
         void fit(Services&,Actor&,RE::NiAVObject* root);
         std::array<Actor,npc::kActorCapacity> _actors{};

@@ -19,6 +19,13 @@ namespace scissors {
             if(!api.read(limb.source.body,live)||live.identity!=limb.source)return false;
             actor=slot.handle;source=limb.source;return true;
         }
+        // A part's body stands for the limb it is a part of.
+        for(const auto& slot:_actors)for(const auto& extra:slot.extras)if(slot.form&&extra.active&&extra.body.id()==body) {
+            const auto& limb=slot.limbs[extra.limb];
+            havok::BodySample live{};
+            if(!npc::valid(limb.source)||!api.read(limb.source.body,live)||live.identity!=limb.source)return false;
+            actor=slot.handle;source=limb.source;return true;
+        }
         return false;
     }
     namespace {
@@ -30,8 +37,12 @@ namespace scissors {
         constexpr std::uint32_t kTouchLeaseFrames=4;
         float distanceSquared(const RE::NiPoint3& a,const rock::api::Point3& b){const auto d=a-fromApi(b);return d.x*d.x+d.y*d.y+d.z*d.z;}
     }
+    void NpcCollision::retire(Services& api,Actor::Extra& extra) {
+        extra.body.retire(api.havok);extra={};
+    }
     void NpcCollision::release(Services& api,Actor& actor) {
         for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
+        for(auto& extra:actor.extras)retire(api,extra);
         actor.handle={};actor.form=0;actor.root=0;actor.wearing={};actor.heavy=false;
         actor.worn=0;actor.fittedLimbs=0;actor.fittedBuilt=false;actor.fitWait=actor.moved=0;
     }
@@ -52,18 +63,28 @@ namespace scissors {
             turn=(std::max)(turn,physics_math::rotationDeltaDegrees(live.world,nodes[i]->world));
         }
         fitted::Report report{};
-        fitted::build(api,root,nodes,shapes,report);
+        std::array<fitted::Extra,fitted::kMaxExtras> extras{};
+        fitted::build(api,root,nodes,shapes,extras,report);
         for(std::size_t i=0;i<actor.limbs.size();++i) {
             auto& limb=actor.limbs[i];
             limb.fitted=std::move(shapes[i]);
             // A copy made with another shape is made again with this one.
             if(limb.body.valid()){limb.body.retire(api.havok);limb.reset();limb.shape=0;}
         }
+        std::string parts;
+        for(std::size_t i=0;i<actor.extras.size();++i) {
+            auto& extra=actor.extras[i];
+            retire(api,extra);
+            if(!extras[i].shape)continue;
+            extra.bone.reset(extras[i].bone);extra.shape=std::move(extras[i].shape);extra.limb=extras[i].limb;
+            const char* name=extra.bone->name.c_str();
+            parts+=fmt::format(" {}", name?name:"?");
+        }
         actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;
         QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
-        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms",
-            actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,actor.moved,offset,turn,
-            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart));
+        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; own bodies ({}):{}",
+            actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,report.chains,report.bulges,actor.moved,offset,turn,
+            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart),report.extras,parts);
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
@@ -196,6 +217,7 @@ namespace scissors {
             const auto wearing=power_armor::worn(api,actor.get());
             if(!first&&wearing!=slot->wearing) {
                 for(auto& limb:slot->limbs){limb.body.retire(api.havok);limb.reset();limb.shape=0;limb.fitted.reset();}
+                for(auto& extra:slot->extras)retire(api,extra);
                 slot->fittedBuilt=false;
                 spdlog::info("NPC power armor changed: actor={:08X} inArmor={} pieces={:02X}",slot->form,wearing.inArmor,wearing.pieces);
             }
@@ -360,6 +382,25 @@ namespace scissors {
                 slot.form,hulls,slot.wearing.pieces,worstOffset,worstTurn);
             slot.moved=moved;
             if(reshaped)spdlog::info("NPC limb bodies took their fitted shapes: actor={:08X} bodies={}",slot.form,reshaped);
+            for(auto& extra:slot.extras) {
+                if(!extra.shape)continue;
+                if(!api.settings.collision){extra.body.retire(api.havok);extra.placed=extra.active=false;continue;}
+                // Where its bone stands now; the substep drive takes the body there.
+                const auto& world=extra.bone->world;
+                extra.placed=physics_math::isFiniteTransform(world);
+                if(!extra.placed)continue;
+                extra.target=havok::toHavok(world,api.havok.gameToHavok());
+                if(extra.body.valid()||!creates)continue;
+                const auto& owner=slot.limbs[extra.limb];
+                havok::BodySample live{};
+                if(!npc::valid(owner.source)||!api.read(owner.source.body,live)||live.identity!=owner.source)continue;
+                --creates;
+                extra.active=false;
+                if(!extra.body.create(api.havok,extra.shape.get(),kDisabledFilter,live.material,extra.target,"SCISSORS_Part")) {
+                    spdlog::warn("NPC part body creation failed: actor={:08X} bone={}; it stays without one",slot.form,extra.bone->name.c_str()?extra.bone->name.c_str():"?");
+                    retire(api,extra);
+                }
+            }
         }
         std::size_t active=0,pooled=0;for(const auto& slot:_actors)for(const auto& limb:slot.limbs){active+=limb.active();pooled+=limb.body.valid();}
         profile::supplements.store(static_cast<std::uint32_t>(active),std::memory_order_relaxed);
@@ -387,11 +428,35 @@ namespace scissors {
             if(!driven){limb.body.filter(api.havok,kDisabledFilter);limb.fail();++_driveFailures;continue;}
             if(!on){if(limb.body.filter(api.havok,kFilter))limb.state=Limb::State::Active;else{limb.fail();++_driveFailures;}}
         }
+        // Parts follow their bone as Update last read it: placed first with
+        // collision off, then driven with it on.
+        for(auto& actor:_actors)for(auto& extra:actor.extras)if(extra.body.valid()) {
+            if(!fresh||!extra.placed) {
+                if(extra.active&&extra.body.filter(api.havok,kDisabledFilter))extra.active=false;
+                continue;
+            }
+            const bool driven=extra.active?extra.body.drive(api.havok,extra.target,frame.substepSeconds):extra.body.place(api.havok,extra.target);
+            if(!driven){if(extra.body.filter(api.havok,kDisabledFilter))extra.active=false;++_driveFailures;continue;}
+            if(!extra.active)extra.active=extra.body.filter(api.havok,kFilter);
+        }
     }
     void NpcCollision::draw(Services& api) {
         if(!api.settings.master||(!api.settings.nativeShapes&&!api.settings.copies)||!_world||!api.havok.ready()||
             reinterpret_cast<std::uintptr_t>(api.havok.world())!=_world)return;
         constexpr std::array<ShapeView::Color,4> colors{{{0.05f,1,0.95f,0.85f},{0.2f,0.4f,1,0.45f},{1,0.1f,0.75f,0.95f},{0.6f,0.6f,0.6f,0.35f}}};
+        // A limb's parts with bodies of their own (P+ colliding, P- not yet).
+        if(api.settings.copies)for(const auto& actor:_actors)for(const auto& extra:actor.extras)if(actor.form&&extra.body.valid()) {
+            havok::BodySample part{};
+            if(!api.read(extra.body.id(),part))continue;
+            const unsigned color=extra.active?2:3;
+            _view.add(api.havok,part,colors[color],api.draw);
+            if(!api.settings.labels)continue;
+            WorldDraw::Text text{};
+            std::snprintf(text.text,sizeof(text.text),"%08X %.22s %s #%u",actor.form,extra.bone->name.c_str()?extra.bone->name.c_str():"?",extra.active?"P+":"P-",part.identity.body);
+            text.anchor[0]=part.world.translate.x;text.anchor[1]=part.world.translate.y;text.anchor[2]=part.world.translate.z;
+            std::copy(colors[color].begin(),colors[color].end(),text.color);
+            api.draw.texts.push_back(text);
+        }
         // Each read takes its own guard; never nest a reader guard (a queued
         // native writer would deadlock it). Shapes stay alive with their bodies.
         for(const auto& actor:_actors)for(const auto& limb:actor.limbs)if(actor.form&&npc::valid(limb.source)) {

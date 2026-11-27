@@ -9,10 +9,11 @@ namespace RE { class NiAVObject; }
 // NPC limb shapes cut from the body the NPC actually has. A race's ragdoll
 // shapes are one fixed set of capsules and boxes: they know nothing of the
 // body mesh (vanilla, CBBE, Fusion Girl, BodyTalk, any preset), of what he
-// wears, of his height or of a skeleton with scaled bones, and Havok bodies
-// carry no scale, so they stand off the skin in one place and lie inside it
-// in another. A fitted shape is the convex hull of the skin that follows the
-// limb's bone, in that bone's frame, at the size he is drawn.
+// wears, of his height or of a skeleton with moved or scaled bones (a knee
+// fix's offset nodes), and Havok bodies carry no scale, so they stand off the
+// skin in one place and lie inside it in another. A fitted shape is the
+// convex hull of the skin that follows a bone, in that bone's frame, at the
+// size he is drawn.
 //
 // Everything here runs in ROCK's NativeInteraction Update callback.
 namespace scissors::fitted {
@@ -21,12 +22,19 @@ namespace scissors::fitted {
     // have to be fitted again.
     [[nodiscard]] std::uint64_t worn(RE::NiAVObject* root);
 
+    // A part of a limb that takes a body of its own, which follows `bone`.
+    struct Extra {RE::NiAVObject* bone{};std::size_t limb{};RPS::Runtime::Physics::ShapeHandle shape;};
+    inline constexpr std::size_t kMaxExtras=24;
+
     struct Report {
         std::uint32_t shapes{};    // skinned shapes read
         std::uint32_t vertices{};  // vertices that follow a limb
         std::uint32_t unowned{};   // vertices no limb's bone moves
         std::uint32_t hulls{};     // limbs fitted
         std::uint32_t kept{};      // limbs left with their native shape
+        std::uint32_t chains{};    // long chains found (tails), a body per bone
+        std::uint32_t bulges{};    // soft parts found (breasts, buttocks), a body each
+        std::uint32_t extras{};    // bodies those take
     };
     // The hull of each limb, as he is posed now. limbs[i] is the bone node
     // limb i's body follows (a body's frame is its node's, without the
@@ -34,16 +42,33 @@ namespace scissors::fitted {
     // limb for a hull, and the limb then keeps its native shape.
     //
     // Each vertex goes to the limb its bones follow: a bone with no body of
-    // its own (fingers, twist bones, breast and belly bones, the face) counts
-    // for the nearest limb above it in the skeleton, whatever the skeleton
-    // is. A vertex shapes the limb that moves it most, and any other that
-    // moves it by kShare or more, so neighbouring hulls meet across a joint.
-    // Hair is left out: a hand passes through it.
+    // its own (fingers, twist bones, offset nodes, the face) counts for the
+    // nearest limb above it in the scene graph, whatever the skeleton is,
+    // with no bone names. A vertex shapes the limb that moves it most, and
+    // any other that moves it by kShare or more, so neighbouring hulls meet
+    // across a joint. Hair is left out: a hand passes through it.
     //
     // A hull is the farthest vertex in each of kDirections directions, so it
     // lies on or inside the drawn surface everywhere and is never air around
-    // it. Being convex it still bridges a hollow between two bulges of one
-    // limb (between the breasts, between the buttocks).
+    // it.
+    //
+    // Two kinds of bone below a limb are not folded into it, found by shape
+    // alone. Neither has a limb below it in the skeleton.
+    // - A chain: skin that reaches kOutside or more out of the rest of the
+    //   limb's hull, slender (kSlender times longer than it is thick) and
+    //   that far off the lines from the limb to the limbs below it (which
+    //   leaves out twist bones). A tail, a wing, a horn. One hull folded
+    //   over it would be a wedge of air that never follows it, so its skin
+    //   leaves the limb's hull and each of its bones takes its own.
+    // - A bulge: skin that stands kBulge or more out of the rest of the
+    //   limb's hull and kBulgeOff off the limb's lines, not slender, and
+    //   the smaller part of the limb. A breast, a buttock, a belly, a
+    //   face, the toes. It takes one hull that follows its bone, so it
+    //   moves with whatever moves that bone (jiggle physics). Its skin
+    //   stays in the limb's hull as well: only hands and weapons meet a
+    //   part's body, and a shot through it has to land on the limb.
+    // A slender part that reaches less than kOutside (a finger) stays with
+    // its limb. At most kMaxExtras parts; the rest stay with their limb.
     void build(const Services& api,RE::NiAVObject* root,std::span<RE::NiAVObject* const> limbs,
-        std::span<RPS::Runtime::Physics::ShapeHandle> out,Report& report);
+        std::span<RPS::Runtime::Physics::ShapeHandle> out,std::span<Extra> extras,Report& report);
 }
