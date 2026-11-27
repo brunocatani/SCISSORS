@@ -1199,6 +1199,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<Layout,24> layouts{};
         } gpu;
         std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{},interiorsDrawn{};
+        // faults is never reset: what the last warning and the last report had seen of it.
+        std::uint64_t faultsTold{},faultsStart{};
         // Uploads of a slot's mark rows, and how many of them also rebuilt its grid (OpenMark).
         std::uint64_t rowUploads{},gridBuilds{};
         // Hair overlays and strands painted after their own draw, and draws of
@@ -1253,7 +1255,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         PixelQuery* beginPixels(ID3D11DeviceContext* c,bool held) {
             auto& q=pixelQueries[nextPixelQuery];
             readPixels(c,q);
-            if(q.issued)return nullptr;
+            if(q.issued||!profile::enabled.load(std::memory_order_relaxed))return nullptr;
             nextPixelQuery=(nextPixelQuery+1)%pixelQueries.size();
             q.held=held;c->Begin(q.query);
             return &q;
@@ -1809,7 +1811,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const UINT instances=renderer[1]&&renderer[2]?2u:1u;
                 GpuTimer& timer=timers[nextTimer];
                 readTimer(c,timer);
-                const bool timing=!timer.issued;
+                const bool timing=!timer.issued&&profile::enabled.load(std::memory_order_relaxed);
                 if(timing){c->Begin(timer.disjoint);c->End(timer.at[0]);}
                 if(world) {
                     // Blood on the world first, then the bodies' marks over it.
@@ -1869,16 +1871,27 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            if(!painting&&!unresolved&&!faults)return;
+            // A fault in the pass is told to everyone, once each time it grows.
+            if(faults!=faultsTold||hairFaults) {
+                spdlog::warn("Surface paint: the paint pass faulted {} times and its after-draw hooks {} in the last 5 s; that paint was not drawn",faults-faultsTold,hairFaults);
+                faultsTold=faults;
+            }
+            // The counts and the GPU's times are the developer profiler's (DebugProfile).
+            const bool wanted=profile::enabled.load(std::memory_order_relaxed)&&(painting||unresolved);
             const double samples=gpuSamples?static_cast<double>(gpuSamples):1.0;
             const auto took=[](Classed c){return classed[static_cast<std::size_t>(c)].exchange(0);};
-            spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} hairSinges={} "
+            if(!wanted) {
+                for(const auto c:{Classed::Skin,Classed::NakedSkin,Classed::Cloth,Classed::Unowned,Classed::Power,Classed::Plate,Classed::Helmet})took(c);
+                hairSoaks=0;hairSpeckles=0;hairTrails=0;hairSinges=0;handMarks=0;weaponMarks=0;
+            }
+            else spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} hairSinges={} "
                 "classed: skin={} nakedSkin={} cloth={} unowned={} power={} plate={} helmet={} handMarks={} weaponMarks={} weaponShapesDrawn={} weaponPassSkipped={} weaponPixels={} heldPixels={} heldNoObject={} "
                 "shapesStale={} unresolved={} faults={} rowUploads={} gridBuilds={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
                 calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,strandsDrawn,hairPassed,hairFaults,hairSoaks.exchange(0),hairSpeckles.exchange(0),hairTrails.exchange(0),hairSinges.exchange(0),
                 took(Classed::Skin),took(Classed::NakedSkin),took(Classed::Cloth),took(Classed::Unowned),took(Classed::Power),took(Classed::Plate),took(Classed::Helmet),
                 handMarks.exchange(0),weaponMarks.exchange(0),weaponShapesDrawn,weaponPassSkipped,weaponPixels,heldPixels,heldNoObject,
-                shapesStale,unresolved,faults,rowUploads,gridBuilds,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
+                shapesStale,unresolved,faults-faultsStart,rowUploads,gridBuilds,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
+            faultsStart=faults;
             calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=rowUploads=gridBuilds=0;weaponShapesDrawn=weaponPassSkipped=weaponPixels=heldPixels=heldNoObject=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
         }
         bool guardedPaint() {
@@ -3186,29 +3199,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         namespace saved_forms=RPS::Runtime::SavedForms;
         using SavedFormDirectory=saved_forms::EngineFormDirectory<RE::TESDataHandler,RE::TESForm>;
         constexpr std::uint32_t kNameMax=255;
-        // BPNT version 2 stores marks and holes as they are. Version 1 stored
-        // a hole without its profile and with a collar in radii where the
-        // band is now (HoleV1); a speckle (mark kind 2) is new in version 2
-        // but leaves the mark's layout as it was, as do the burn (kind 3) and
-        // the energy profiles (LaserBurn, PlasmaBurn), new values in the same
-        // fields, which no earlier save holds. A kind or profile a save holds
-        // that names none (a corrupted value) is read as blood or a bullet's
-        // entry (readable). Version 3 stores the actor as a saved form (plugin
-        // and local ID, RPS SavedForm) instead of a raw form ID, which F4SE
-        // cannot remap for light plugins; the rest of an entry is version 2's.
-        constexpr std::uint32_t kRecordVersion=3,kRecordVersionRawActor=2;
+        // BPNT version 3: per shape the actor as a saved form (plugin and
+        // local ID, RPS SavedForm), then its marks and holes as they are. No
+        // other version is read. A kind or profile a save holds that names
+        // none (a corrupted value) is read as blood or a bullet's entry (readable).
+        constexpr std::uint32_t kRecordVersion=3;
         // Entries dropped on a load are named one by one up to this many.
         constexpr std::size_t kDroppedLogLines=8;
-        struct HoleV1 {float cx,cy,cz,rAcross;float ax,ay,az,depth;float mx,my,mz,rSide;float made,ragged,collar;};
-        static_assert(sizeof(Capsule)==40&&sizeof(Hole)==64&&sizeof(HoleV1)==60,"the co-save stores marks and holes as they are");
-        // A version 1 hole's profile, from the collar and ragged edge its
-        // caller gave each kind: entries a collar of 1, exits 0.3, crater
-        // rims 0.3 with a ragged edge of 0.9; slits, cut links and blunt
-        // splits all 0.2, which cannot be told apart and become slits.
-        Hole fromV1(const HoleV1& h) {
-            const HoleProfile profile=h.collar>0.6f?HoleProfile::BulletEntry:h.collar>0.25f?(h.ragged>0.85f?HoleProfile::Crater:HoleProfile::BulletExit):HoleProfile::Slit;
-            return {h.cx,h.cy,h.cz,h.rAcross,h.ax,h.ay,h.az,h.depth,h.mx,h.my,h.mz,h.rSide,h.made,h.ragged,bandOf(profile,h.rAcross,h.rSide),profile};
-        }
+        static_assert(sizeof(Capsule)==40&&sizeof(Hole)==64,"the co-save stores marks and holes as they are");
         void readable(Stored& s) {
             for(auto& m:s.marks) {
                 const float kind=std::round(m.kind);
@@ -3261,9 +3259,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t remaining) noexcept {
         try {
             staged.clear();
-            if(version!=1&&version!=kRecordVersionRawActor&&version!=kRecordVersion){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
+            if(version!=kRecordVersion){spdlog::warn("Surface paint: body paint record version {} is not read",version);return;}
             auto* handler=RE::TESDataHandler::GetSingleton();
-            if(version==kRecordVersion&&!handler){spdlog::error("Surface paint: no data handler; body paint is not loaded");return;}
+            if(!handler){spdlog::error("Surface paint: no data handler; body paint is not loaded");return;}
             const float now=paintClockNow();
             // Every read stays within the record.
             const auto read=[&](void* data,std::uint32_t bytes)->std::uint32_t {
@@ -3278,38 +3276,22 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::size_t dropped{},marksLoaded{},holesLoaded{};
             for(std::uint32_t i=0;i<count;++i) {
                 Stored s{};std::uint32_t length{},marks{},holes{};
-                std::optional<saved_forms::SavedForm> actor;
-                if(version==kRecordVersion) {
-                    actor=saved_forms::read(raw,remaining);
-                    if(!actor)break;
-                }else if(!get(s.actor))break;
+                const auto actor=saved_forms::read(raw,remaining);
+                if(!actor)break;
                 if(!get(s.triangles)||!get(length)||length>kNameMax)break;
                 s.name.resize(length);
                 if(read(s.name.data(),length)!=length||!get(marks)||marks>kMaxMarks)break;
                 s.marks.resize(marks);
                 if(read(s.marks.data(),marks*static_cast<std::uint32_t>(sizeof(Capsule)))!=marks*sizeof(Capsule))break;
                 if(!get(holes)||holes>kMaxHoles)break;
-                if(version==1) {
-                    std::vector<HoleV1> old(holes);
-                    if(read(old.data(),holes*static_cast<std::uint32_t>(sizeof(HoleV1)))!=holes*sizeof(HoleV1))break;
-                    s.holes.reserve(holes);
-                    for(const auto& h:old)s.holes.push_back(fromV1(h));
-                }else {
-                    s.holes.resize(holes);
-                    if(read(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                s.holes.resize(holes);
+                if(read(s.holes.data(),holes*static_cast<std::uint32_t>(sizeof(Hole)))!=holes*sizeof(Hole))break;
+                const auto resolved=saved_forms::resolve(*actor,SavedFormDirectory{*handler});
+                if(!resolved) {
+                    if(dropped++<kDroppedLogLines)spdlog::info("Surface paint: paint of {} {:06X} dropped: {}",actor->file,actor->id,saved_forms::statusName(resolved.status));
+                    continue;
                 }
-                if(actor) {
-                    const auto resolved=saved_forms::resolve(*actor,SavedFormDirectory{*handler});
-                    if(!resolved) {
-                        if(dropped++<kDroppedLogLines)spdlog::info("Surface paint: paint of {} {:06X} dropped: {}",actor->file,actor->id,saved_forms::statusName(resolved.status));
-                        continue;
-                    }
-                    s.actor=resolved.formID;
-                }else {
-                    const auto remapped=io.ResolveFormID(s.actor);
-                    if(!remapped){++dropped;continue;}
-                    s.actor=*remapped;
-                }
+                s.actor=resolved.formID;
                 readable(s);
                 for(auto& m:s.marks)m.made=now-m.made;
                 for(auto& h:s.holes)h.made=now-h.made;

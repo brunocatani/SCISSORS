@@ -1,4 +1,5 @@
 #include "WorldPaint.h"
+#include "Profile.h"
 #include "SurfacePaint.h"
 #include <RE/Bethesda/PlayerCharacter.h>
 #include <RE/Bethesda/TESForms.h>
@@ -569,9 +570,11 @@ Out main(VOut v) {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            if(!drawn&&!failures&&!laid)return;
-            spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} framesDrawn={} failures={}",
-                laid,dropped,rebuilds,overfull,gpu.stainCount,drawn,failures);
+            // A failed draw is told to everyone; the counts are the developer profiler's (DebugProfile).
+            if(failures)spdlog::warn("World paint: {} draws failed in the last 5 s; that blood was not drawn",failures);
+            if(profile::enabled.load(std::memory_order_relaxed)&&(drawn||failures||laid))
+                spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} framesDrawn={} failures={}",
+                    laid,dropped,rebuilds,overfull,gpu.stainCount,drawn,failures);
             laid=dropped=rebuilds=overfull=drawn=failures=0;
         }
         bool compile(const char* body,const char* name,const char* target,ID3DBlob*& code) {
@@ -673,12 +676,11 @@ Out main(VOut v) {
 
     // WPNT version 2: a u32 count of spaces, each a saved form (plugin and
     // local ID, RPS SavedForm), then a u32 count of stains, each a Saved whose
-    // `space` is an index into that table. Version 1 held each stain's raw
-    // space form ID, which F4SE cannot remap for light plugins.
+    // `space` is an index into that table. No other version is read.
     namespace {
         namespace saved_forms=RPS::Runtime::SavedForms;
         using SavedFormDirectory=saved_forms::EngineFormDirectory<RE::TESDataHandler,RE::TESForm>;
-        constexpr std::uint32_t kRecordVersion=2,kRecordVersionRawSpaces=1;
+        constexpr std::uint32_t kRecordVersion=2;
     }
     void save(const F4SE::SerializationInterface& io) noexcept {
         try {
@@ -718,16 +720,16 @@ Out main(VOut v) {
     void load(const F4SE::SerializationInterface& io,std::uint32_t version,std::uint32_t remaining) noexcept {
         try {
             staged.clear();
-            if(version!=kRecordVersionRawSpaces&&version!=kRecordVersion){spdlog::warn("World paint: stain record version {} is not read",version);return;}
+            if(version!=kRecordVersion){spdlog::warn("World paint: stain record version {} is not read",version);return;}
             const float now=clockNow();
             // Every read stays within the record.
             const auto get=[&](auto& value) {
                 if(sizeof(value)>remaining)return false;
                 const auto got=io.ReadRecordData(&value,static_cast<std::uint32_t>(sizeof(value)));remaining-=got;return got==sizeof(value);
             };
-            // Version 2's space table, resolved once per space; empty where it did not resolve.
+            // The space table, resolved once per space; empty where it did not resolve.
             std::vector<std::optional<std::uint32_t>> spaces;
-            if(version==kRecordVersion) {
+            {
                 auto* handler=RE::TESDataHandler::GetSingleton();
                 std::uint32_t spaceCount{};
                 if(!handler||!get(spaceCount)||spaceCount>kMaxStains){spdlog::warn("World paint: stain record unreadable");return;}
@@ -750,7 +752,7 @@ Out main(VOut v) {
             for(std::uint32_t i=0;i<count;++i) {
                 Saved s{};
                 if(!get(s))break;
-                const auto space=version==kRecordVersion?(s.space<spaces.size()?spaces[s.space]:std::nullopt):io.ResolveFormID(s.space);
+                const auto space=s.space<spaces.size()?spaces[s.space]:std::nullopt;
                 if(!space){++gone;continue;}
                 staged.push_back({{s.point[0],s.point[1],s.point[2]},{s.normal[0],s.normal[1],s.normal[2]},{s.along[0],s.along[1],s.along[2]},
                     s.halfWidth,s.halfLength,static_cast<std::uint16_t>(s.layer),now-s.age,*space});
