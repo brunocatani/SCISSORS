@@ -465,6 +465,12 @@ Out main(VOut v) {
         // only. renderNeedsGrid: render made its buffers (game thread sends the whole grid).
         std::mutex handLock;Changes handed;
         std::atomic<bool> renderNeedsGrid{false},anyStains{false};
+        // The render thread makes its shaders and buffers on the first frame
+        // after install (loaded) and takes a whole grid on the frame after it
+        // is handed over (gridWaiting: under handLock), with nothing to draw:
+        // done at the first stain instead, the 7 MB of grid and the stain art
+        // made that frame 36 ms long (bench, 20.6 ms of it this pass's GPU time).
+        std::atomic<bool> loaded{false},gridWaiting{false};
         std::atomic<float> publishedClock{0.0f};
         std::uint64_t versionClock{};
         std::uint64_t laid{},dropped{},rebuilds{},overfull{};
@@ -708,7 +714,7 @@ Out main(VOut v) {
         }
         Changes taken;   // render thread: what it took from handed, kept for its capacity
         void applyChanges(ID3D11DeviceContext* c) {
-            {std::scoped_lock lock(handLock);std::swap(taken,handed);}
+            {std::scoped_lock lock(handLock);std::swap(taken,handed);if(taken.full)gridWaiting.store(false,std::memory_order_release);}
             if(!taken.fresh)return;
             if(taken.full) {
                 c->UpdateSubresource(gpu.stainBuffer,0,nullptr,taken.allRecords.data(),0,0);
@@ -754,6 +760,7 @@ Out main(VOut v) {
             if(!compile(kVertexShader,"SCISSORS world paint VS","vs_5_0",vertexCode)||!compile(kPixelShader,"SCISSORS world paint PS","ps_5_0",pixelCode))return false;
             kept.reserve(kMaxStains);
             spdlog::info("World paint: stain art read ({} bytes)",artFile.size());
+            loaded.store(true,std::memory_order_release);
             return true;
         }catch(...){spdlog::error("World paint: install failed");return false;}
     }
@@ -821,7 +828,7 @@ Out main(VOut v) {
             outgoing.anchor[0]=cubes.anchor.x;outgoing.anchor[1]=cubes.anchor.y;outgoing.anchor[2]=cubes.anchor.z;
             {
                 std::scoped_lock lock(handLock);
-                if(outgoing.full||!handed.fresh)std::swap(handed,outgoing);
+                if(outgoing.full||!handed.fresh){std::swap(handed,outgoing);if(handed.full)gridWaiting.store(true,std::memory_order_release);}
                 else if(handed.nodeAt.size()+outgoing.nodeAt.size()>kNodes)gridDue=true; // the render thread fell far behind: send it whole
                 else {
                     const auto append=[](auto& to,const auto& from){to.insert(to.end(),from.begin(),from.end());};
@@ -958,7 +965,9 @@ Out main(VOut v) {
     }
 
     bool pending() noexcept {
-        return anyStains.load(std::memory_order_acquire)||!poolSnapshots[poolsPublished.load(std::memory_order_acquire)].records.empty();
+        if(anyStains.load(std::memory_order_acquire)||!poolSnapshots[poolsPublished.load(std::memory_order_acquire)].records.empty())return true;
+        // Nothing to draw, but its objects to make or a whole grid to take (loaded).
+        return loaded.load(std::memory_order_acquire)&&(!gpu.tried||(gpu.ready&&gridWaiting.load(std::memory_order_acquire)));
     }
 
     void render(const Frame& frame) noexcept {

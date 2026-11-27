@@ -58,7 +58,7 @@ namespace scissors::world_paint {
         ID3D11RenderTargetView* targets[3]{};ID3D11ShaderResourceView* depth{};
         unsigned width{},height{};bool stereo{};float clock{};
     };
-    bool pending() noexcept;          // anything to draw this frame
+    bool pending() noexcept;          // render thread: anything to draw this frame, or its objects to make or a whole grid to take
     void render(const Frame& frame) noexcept;
     // Co-save (game thread): every kept stain with its space and age; load
     // stages them (record version and length), adopted by the next publish
