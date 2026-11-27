@@ -66,8 +66,6 @@ namespace scissors::corpse_equipment
         std::uint32_t droppedFormId = 0;
     };
 
-    [[nodiscard]] const char* dropStatusName(DropStatus status) noexcept;
-
     [[nodiscard]] bool nodeContainsNode(Services& api, RE::NiAVObject* root, RE::NiAVObject* target, int maxDepth = 32);
 
     [[nodiscard]] ActorEquipmentSelection resolveFarActorEquipmentSelection(Services& api,

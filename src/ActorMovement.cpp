@@ -27,8 +27,6 @@ namespace scissors::movement {
         pushActor=reinterpret_cast<Push>(base+kPush);
         spdlog::info("NPC knockdown ready: push function verified");return true;
     }
-    bool installed() noexcept {return pushActor!=nullptr;}
-
     bool knockDown(RE::Actor* actor,const RE::NiPoint3& from,float force) noexcept {
         auto* process=pushActor&&actor?actor->currentProcess:nullptr;
         if(!process)return false;

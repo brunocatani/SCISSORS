@@ -12,7 +12,6 @@ namespace RE { class Actor; }
 namespace scissors::movement {
     // Load time: verifies the push function. False leaves knockdowns off.
     bool install();
-    bool installed() noexcept;
 
     // ObjectReference.PushActorAway's native push: queues a knockdown away
     // from 'from' (game units) with the engine's knockback force. An owned

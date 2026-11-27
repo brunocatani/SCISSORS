@@ -269,8 +269,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::array<std::atomic<std::uintptr_t>,Runtime::kActorCapacity> ownedWorlds{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> engineWorld{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> handBackSite{};
-        std::atomic<std::uint64_t> driveCalls{},forcedCalls{},nativeCalls{},rejectedCalls{};
-        std::atomic<std::uint32_t> driveThread{};
         // Trace evidence for where an owner's drive runs: per caller (the return address's
         // RVA, first kDriveSites seen), the calls made inside and outside the physics step,
         // since the last report. Written by the drive hook, read and reset by Update.
@@ -639,7 +637,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             for(std::size_t slot=0;key&&slot<kDriverSlots;++slot) {
                 if(ownedDrivers[slot].load(std::memory_order_acquire)!=key)continue;
                 owned=true;
-                driveThread.store(GetCurrentThreadId(),std::memory_order_relaxed);driveCalls.fetch_add(1,std::memory_order_relaxed);
                 if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed))recordDriveSite(reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
                 if(slot%Runtime::kGraphCapacity==0&&tracing.load(std::memory_order_relaxed)) {
                     const auto index=slot/Runtime::kGraphCapacity;const auto current=profile::now();
@@ -651,12 +648,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 auto* master=tracks(output);
                 restore(slot,key,master);restorePose(slot,key,master);restoreFootIk(slot,key,master);
                 const auto applied=limping?applyLimp(output):apply(output,deltaSeconds);
-                switch(applied) {
-                case Applied::Forced:forcedCalls.fetch_add(1,std::memory_order_relaxed);
-                    if(slot%Runtime::kGraphCapacity==0)traceForced[slot/Runtime::kGraphCapacity].fetch_add(1,std::memory_order_relaxed);break;
-                case Applied::Native:nativeCalls.fetch_add(1,std::memory_order_relaxed);break;
-                case Applied::Rejected:rejectedCalls.fetch_add(1,std::memory_order_relaxed);break;
-                }
+                if(applied==Applied::Forced&&slot%Runtime::kGraphCapacity==0)traceForced[slot/Runtime::kGraphCapacity].fetch_add(1,std::memory_order_relaxed);
                 if(applied==Applied::Forced&&!limping)loosenBones(slot,key,master,deltaSeconds);
                 if(applied==Applied::Forced&&!limping)applyFootIk(slot,key,context,output,master);
                 if(applied==Applied::Forced&&!limping)applyPose(slot,key,master);
@@ -2289,7 +2281,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             for(const auto& slot:ownedManagers)if(manager&&slot.load(std::memory_order_acquire)==manager)return true;
             return false;
         }
-        std::atomic<std::uint32_t> handedBack{};
         // Per owner: the hand-back left removal to the engine, which had already taken the ragdoll out.
         std::array<std::atomic<bool>,Runtime::kActorCapacity> skippedRemovals{};
         // The hooked call that called us: its call instruction is the 5 bytes
@@ -2310,7 +2301,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 bool removed=false;
                 if(joints.saved&&joints.gone==joints.saved)skippedRemovals[owner].store(true,std::memory_order_relaxed);
                 else (void)removeRagdoll(manager,&removed);
-                handedBack.fetch_add(1,std::memory_order_relaxed);
             }
         }
         // The engine's own add on an owned manager (its thread, before it
@@ -3413,11 +3403,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(_logInterval<=0) {
             std::size_t owned=0;for(const auto& slot:_owned)owned+=slot.form!=0;
             profile::ragdolls.store(static_cast<std::uint32_t>(owned),std::memory_order_relaxed);
-            const auto calls=driveCalls.exchange(0,std::memory_order_relaxed);
-            if(owned||calls)spdlog::debug("Active ragdoll: owned={} handedBack={} driveCalls={} forced={} native={} rejected={} driveThread={} updateThread={}",owned,
-                handedBack.exchange(0,std::memory_order_relaxed),calls,
-                forcedCalls.exchange(0,std::memory_order_relaxed),nativeCalls.exchange(0,std::memory_order_relaxed),rejectedCalls.exchange(0,std::memory_order_relaxed),
-                driveThread.load(std::memory_order_relaxed),GetCurrentThreadId());
             const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
             if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
             const auto limitedDrives=limitDrives.exchange(0,std::memory_order_relaxed),noAccess=limitNoAccess.exchange(0,std::memory_order_relaxed);

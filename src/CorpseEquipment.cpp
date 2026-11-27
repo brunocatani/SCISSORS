@@ -181,28 +181,6 @@ namespace scissors::corpse_equipment
         }
     }
 
-    const char* dropStatusName(DropStatus status) noexcept
-    {
-        switch (status) {
-        case DropStatus::Success:
-            return "success";
-        case DropStatus::InvalidActor:
-            return "invalid-actor";
-        case DropStatus::NotDeadActor:
-            return "not-dead-actor";
-        case DropStatus::MissingSelection:
-            return "missing-selection";
-        case DropStatus::MissingInventoryStack:
-            return "missing-inventory-stack";
-        case DropStatus::RemoveItemFailed:
-            return "remove-item-failed";
-        case DropStatus::DroppedReferenceUnavailable:
-            return "dropped-reference-unavailable";
-        default:
-            return "unknown";
-        }
-    }
-
     namespace
     {
         bool contains(RE::NiAVObject* root,RE::NiAVObject* target,int depth)
