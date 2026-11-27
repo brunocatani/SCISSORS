@@ -452,19 +452,21 @@ namespace scissors::stumbles {
             body.slip=(std::max)(body.slip,length(flat(worldOf(body.ankles[i])-body.feet[i].at)));
     }
 
-    void Runtime::hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face) noexcept {
-        if(!actor||holder>=Holder::Count||!active_ragdoll::owns(actor)||!active_ragdoll::steering())return;
-        if(!std::isfinite(root.x)||!std::isfinite(root.y)||!std::isfinite(velocity.x)||!std::isfinite(velocity.y)||(face&&!std::isfinite(*face)))return;
+    bool Runtime::hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face) noexcept {
+        // A seated actor stays in his furniture (PLANCK).
+        if(!actor||holder>=Holder::Count||!active_ragdoll::owns(actor)||!active_ragdoll::steering()||active_ragdoll::seated(actor))return false;
+        if(!std::isfinite(root.x)||!std::isfinite(root.y)||!std::isfinite(velocity.x)||!std::isfinite(velocity.y)||(face&&!std::isfinite(*face)))return false;
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
             for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
-            if(!body)return;
-            if(!begin(*body,actor,false,"hold")){*body={};return;}
+            if(!body)return false;
+            if(!begin(*body,actor,false,"hold")){*body={};return false;}
         }
         body->tethers[static_cast<std::size_t>(holder)]={flat(root),flat(velocity),0.0f};
         if(holder==Holder::Hands){body->faces=face!=nullptr;if(face)body->face=*face;}
         // A body on its way out (caught himself, or let go a moment ago) is taken again.
         body->ending=false;
+        return true;
     }
     void Runtime::update(const ni::Frame& frame) noexcept {
         if(frame.menuBlocked)return;
@@ -488,6 +490,19 @@ namespace scissors::stumbles {
                 body.sincePush=0.0f;body.faces=false;
                 if(const float speed=length(body.velocity);speed>kMaxPushGame)body.velocity*=kMaxPushGame/speed;
                 if(!body.legs){body.ending=true;body.reason="let go";}
+            }
+            // Taken by his root alone because the drive had no pose of his
+            // legs yet: a ragdoll added a moment ago, as when a stab stands a
+            // seated NPC up and he is taken again. Once it has, his feet step.
+            if(body.held&&!body.legs&&!body.legsTried&&active_ragdoll::poseReady(actor)) {
+                body.legsTried=true;
+                Body stepping{body.actor,body.form,body.handle};
+                if(begin(stepping,actor,true,"hold, his legs now posed")) {
+                    stepping.tethers=body.tethers;stepping.tether=body.tether;stepping.tetherVelocity=body.tetherVelocity;
+                    stepping.held=true;stepping.faces=body.faces;stepping.face=body.face;stepping.legsTried=true;
+                    stepping.elapsed=body.elapsed;stepping.pushes=body.pushes;stepping.sincePush=body.sincePush;stepping.peak=body.peak;stepping.start=body.start;
+                    body=stepping;
+                }
             }
             const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
             body.elapsed+=delta;body.sincePush+=delta;

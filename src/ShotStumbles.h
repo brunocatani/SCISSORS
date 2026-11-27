@@ -60,8 +60,9 @@ namespace scissors::stumbles {
         // (world; the height is ignored) and how fast that place moves (game
         // units per second). face: the heading he turns to; null keeps his
         // facing. It lapses kHoldLapseSeconds after the last call. Only an
-        // actor the active ragdoll owns is held.
-        void hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face=nullptr) noexcept;
+        // actor the active ragdoll owns and who is not seated is held; false
+        // when he is not.
+        bool hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face=nullptr) noexcept;
         // Every update. A stagger under way when shot stumbles are turned off
         // still ends by itself; the setting only stops new pushes (the caller's).
         void update(const ni::Frame& frame) noexcept;
@@ -111,6 +112,7 @@ namespace scissors::stumbles {
             float face{},stanceHeading{};
             bool held{},faces{};
             bool legs{true};                            // the drive poses his legs; else he is moved by his root alone
+            bool legsTried{};                           // a hold by the root alone has asked once more for his legs
         };
         Body* find(const void* actor,std::uint32_t form) noexcept;
         void react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept;

@@ -511,7 +511,7 @@ namespace scissors {
         if(axial&&inSkin>0&&_stage>=Stage::Skin&&api.balance&&std::isfinite(lateralDistance))
             if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR) {
                 auto* actor=static_cast<RE::Actor*>(reference);
-                api.balance->hold(actor,_slot==0?stumbles::Holder::BladeRight:stumbles::Holder::BladeLeft,sum(actor->GetPosition(),lateral),{});
+                (void)api.balance->hold(actor,_slot==0?stumbles::Holder::BladeRight:stumbles::Holder::BladeLeft,sum(actor->GetPosition(),lateral),{});
             }
         _pushing=false;
         if(axial&&inSkin>0&&(targetBody.flags&6)==2&&std::isfinite(lateralDistance)&&lateralDistance>0.05f) {

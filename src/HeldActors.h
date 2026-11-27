@@ -56,7 +56,8 @@ namespace scissors::held_actors {
             bool dialogue{};
             bool steerRefused{};            // logged once per hold
         };
-        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{};RE::NiPoint3 gripOffset{};float gripDistance{};};
+        // unownedForm: the live NPC in this hand whom no active ragdoll drives, logged once.
+        struct HandMotion {RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{},unownedForm{};RE::NiPoint3 gripOffset{};float gripDistance{};};
         Held* find(std::uint32_t form) noexcept;
         void steer(Services& api,Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept;
         // The hand no longer takes him along (logged); the hold on his balance lapses by itself.

@@ -100,9 +100,8 @@ namespace scissors::held_actors {
             if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} is not taken along: no hand position for body {}",held.form,held.body);}
             release(held);return;
         }
-        // PLANCK: a held foot stays planted so it can be pulled out from under
-        // him, and a seated actor stays in his furniture.
-        if(held.footHeld||active_ragdoll::seated(actor)){release(held);return;}
+        // PLANCK: a held foot stays planted so it can be pulled out from under him.
+        if(held.footHeld){release(held);return;}
         const auto root=actor->GetPosition();
         // The hand's wanted place, not the limb's: the limb's joints and the
         // rest of his body decide where it ends up, so it reports a pull late.
@@ -114,7 +113,10 @@ namespace scissors::held_actors {
         // calm or hostile, whatever he was doing.
         // HeldNpcFacesPlayer: he turns to whoever holds him; otherwise he keeps his facing.
         const float face=std::atan2(player.x-root.x,player.y-root.y);
-        api.balance->hold(actor,stumbles::Holder::Hands,{held.wanted.x-held.rest.x,held.wanted.y-held.rest.y,root.z},held.wantedVelocity,facesPlayer?&face:nullptr);
+        // Not held: seated (he stays in his furniture), or no body is free.
+        if(!api.balance->hold(actor,stumbles::Holder::Hands,{held.wanted.x-held.rest.x,held.wanted.y-held.rest.y,root.z},held.wantedVelocity,facesPlayer?&face:nullptr)) {
+            release(held);return;
+        }
         if(!held.steering) {
             held.steering=true;
             spdlog::info("Held NPC {:08X} taken along by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
@@ -171,6 +173,13 @@ namespace scissors::held_actors {
             const bool holding=api.grab->getHandInteractionState(api.owner,handOf(i),&state)==Status::Ok&&
                 (state.flags&static_cast<std::uint32_t>(grab::HandInteractionFlag::Valid))&&state.phase==grab::HandInteractionPhase::Holding;
             auto* actor=holding?liveActor(state.targetFormId):nullptr;
+            // Evidence, once per hand and NPC: the hand holds a live NPC the
+            // active ragdoll does not drive, so nothing here takes him along.
+            if(actor&&!active_ragdoll::owns(actor)&&motion.unownedForm!=state.targetFormId) {
+                motion.unownedForm=state.targetFormId;
+                spdlog::info("Held NPC {:08X} is in the {} hand but no active ragdoll of his is driven: he is not taken along",state.targetFormId,i==0?"right":"left");
+            }
+            if(!holding)motion.unownedForm=0;
             // Live-limb grabs only: the active ragdoll owns the actor.
             if(actor&&active_ragdoll::owns(actor)) {
                 auto* held=find(state.targetFormId);
