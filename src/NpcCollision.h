@@ -64,6 +64,9 @@ namespace scissors {
             std::size_t fittedLimbs{};
             bool fittedBuilt{};
             float fitWait{},moved{};
+            // The 3D his shapes were fitted on, held so that it stays that 3D
+            // for as long as the fit is kept (Parked).
+            RE::NiPointer<RE::NiAVObject> fittedRoot;
             std::array<Limb,npc::kBodyCapacity> limbs{};
             // A part of a limb with a body of its own (fitted::Extra): a tail
             // bone, a breast. No native body stands behind it: SCISSORS'
@@ -83,6 +86,32 @@ namespace scissors {
         // Fits his limbs' shapes to his skin as he is posed now.
         void fit(Services&,Actor&,RE::NiAVObject* root);
         std::array<Actor,npc::kActorCapacity> _actors{};
+        // The fit of an actor who left his slot (out of reach, or a nearer
+        // one took it), kept while his 3D stays the one it was fitted on. A
+        // fit is 6 to 10 ms in one frame, and with more than a slot's worth of
+        // NPCs about, the same unchanged actors left and came back every few
+        // seconds and were fitted again each time. The entry holds that 3D,
+        // so a root pointer that matches is the same 3D, and it is dropped at
+        // the next discovery once he has another (or none). A limb's shape is
+        // filed by its bone node; a part keeps its anchor and its limb's node.
+        // His slot takes the fit back only when what he is skinned with
+        // (fitted::worn) and every limb still match; otherwise he is fitted anew.
+        struct Parked {
+            RE::ActorHandle handle{};
+            std::uint32_t form{};
+            RE::NiPointer<RE::NiAVObject> root;
+            std::uint64_t worn{},used{};
+            std::size_t fittedLimbs{};
+            struct Limb {std::uintptr_t node{};RPS::Runtime::Physics::ShapeHandle shape;};
+            std::array<Limb,npc::kBodyCapacity> limbs{};
+            struct Part {fitted::Anchor bone;RPS::Runtime::Physics::ShapeHandle shape;std::uintptr_t limbNode{};};
+            std::array<Part,fitted::kMaxExtras> parts{};
+        };
+        std::array<Parked,16> _parked{};
+        std::uint64_t _parkClock{};
+        void park(Actor&);
+        bool unpark(Actor&,RE::NiAVObject* root);
+        void dropStaleParked();
         // A dead wearer is too heavy to drag for a player out of power armor:
         // his corpse's dynamic bodies are latch targets instead.
         struct Corpse {

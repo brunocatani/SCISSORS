@@ -41,12 +41,82 @@ namespace scissors {
         extra.body.retire(api.havok);extra={};
     }
     void NpcCollision::release(Services& api,Actor& actor) {
+        park(actor);
         for(auto& limb:actor.limbs){limb.body.retire(api.havok);limb={};}
         for(auto& extra:actor.extras)retire(api,extra);
         actor.handle={};actor.form=0;actor.root=0;actor.wearing={};actor.heavy=false;
-        actor.worn=0;actor.fittedLimbs=0;actor.fittedBuilt=false;actor.fitWait=actor.moved=0;
+        actor.worn=0;actor.fittedLimbs=0;actor.fittedBuilt=false;actor.fitWait=actor.moved=0;actor.fittedRoot.reset();
+    }
+    // Keeps a leaving actor's fit (Parked): his shapes move out of the slot
+    // before its bodies are retired, which hold their own references.
+    void NpcCollision::park(Actor& actor) {
+        if(!actor.form||!actor.fittedBuilt||actor.wearing.inArmor||!actor.fittedRoot||reinterpret_cast<std::uintptr_t>(actor.fittedRoot.get())!=actor.root)return;
+        Parked* entry=nullptr;
+        for(auto& parked:_parked)if(parked.form==actor.form&&parked.handle==actor.handle)entry=&parked;
+        if(!entry)for(auto& parked:_parked)if(!entry||parked.used<entry->used)entry=&parked;
+        *entry=Parked{};
+        entry->handle=actor.handle;entry->form=actor.form;entry->root=std::move(actor.fittedRoot);
+        entry->worn=actor.worn;entry->fittedLimbs=actor.fittedLimbs;entry->used=++_parkClock;
+        for(std::size_t i=0;i<actor.limbs.size();++i) {
+            if(!npc::valid(actor.limbs[i].source))continue;
+            entry->limbs[i]={actor.limbs[i].source.ownerNode,std::move(actor.limbs[i].fitted)};
+        }
+        for(std::size_t i=0;i<actor.extras.size();++i) {
+            auto& extra=actor.extras[i];
+            if(!extra.shape||extra.limb>=actor.limbs.size())continue;
+            entry->parts[i]={std::move(extra.bone),std::move(extra.shape),actor.limbs[extra.limb].source.ownerNode};
+        }
+    }
+    // Gives a newly taken slot its kept fit back, when it is still his.
+    bool NpcCollision::unpark(Actor& actor,RE::NiAVObject* root) {
+        Parked* entry=nullptr;
+        for(auto& parked:_parked)if(parked.form==actor.form&&parked.handle==actor.handle)entry=&parked;
+        if(!entry||!entry->form)return false;
+        std::size_t known=0;for(const auto& limb:actor.limbs)known+=npc::valid(limb.source);
+        // Every limb he has now must be one the fit was made for.
+        bool same=entry->root.get()==root&&entry->worn==actor.worn&&entry->fittedLimbs==known;
+        std::array<std::size_t,npc::kBodyCapacity> from{};
+        for(std::size_t i=0;same&&i<actor.limbs.size();++i) {
+            if(!npc::valid(actor.limbs[i].source))continue;
+            std::size_t found=entry->limbs.size();
+            for(std::size_t j=0;j<entry->limbs.size();++j)if(entry->limbs[j].node&&entry->limbs[j].node==actor.limbs[i].source.ownerNode)found=j;
+            same=found<entry->limbs.size();from[i]=found;
+        }
+        std::array<std::size_t,fitted::kMaxExtras> partLimb{};
+        for(std::size_t i=0;same&&i<entry->parts.size();++i) {
+            if(!entry->parts[i].shape)continue;
+            std::size_t found=actor.limbs.size();
+            for(std::size_t j=0;j<actor.limbs.size();++j)if(npc::valid(actor.limbs[j].source)&&actor.limbs[j].source.ownerNode==entry->parts[i].limbNode)found=j;
+            same=found<actor.limbs.size();partLimb[i]=found;
+        }
+        if(!same){*entry=Parked{};return false;}
+        std::size_t hulls=0,parts=0;
+        for(std::size_t i=0;i<actor.limbs.size();++i) {
+            if(!npc::valid(actor.limbs[i].source))continue;
+            actor.limbs[i].fitted=std::move(entry->limbs[from[i]].shape);
+            hulls+=actor.limbs[i].fitted?1:0;
+        }
+        for(std::size_t i=0;i<entry->parts.size();++i) {
+            if(!entry->parts[i].shape)continue;
+            auto& extra=actor.extras[i];
+            extra.bone=std::move(entry->parts[i].bone);extra.shape=std::move(entry->parts[i].shape);extra.limb=partLimb[i];
+            ++parts;
+        }
+        actor.fittedRoot=std::move(entry->root);actor.fittedBuilt=true;actor.fittedLimbs=known;actor.fitWait=0;
+        *entry=Parked{};
+        spdlog::info("NPC shapes kept from his last time in reach: actor={:08X} limbs={} hulls={} own bodies={}",actor.form,known,hulls,parts);
+        return true;
+    }
+    // A kept fit goes once its actor has another 3D, or none.
+    void NpcCollision::dropStaleParked() {
+        for(auto& parked:_parked) {
+            if(!parked.form)continue;
+            auto actor=parked.handle.get();
+            if(!actor||actor->GetFormID()!=parked.form||actor->IsDeleted()||actor->IsDead(false)||actor->Get3D()!=parked.root.get())parked=Parked{};
+        }
     }
     void NpcCollision::fit(Services& api,Actor& actor,RE::NiAVObject* root) {
+        const profile::Scope scope{profile::Section::NpcFit};
         LARGE_INTEGER begin{},end{},frequency{};QueryPerformanceCounter(&begin);
         std::array<RE::NiAVObject*,npc::kBodyCapacity> nodes{};
         std::array<RPS::Runtime::Physics::ShapeHandle,npc::kBodyCapacity> shapes{};
@@ -79,7 +149,7 @@ namespace scissors {
             extra.bone=std::move(extras[i].bone);extra.shape=std::move(extras[i].shape);extra.limb=extras[i].limb;
             parts+=fmt::format(" {}",fitted::name(extra.bone));
         }
-        actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;
+        actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;actor.fittedRoot=RE::NiPointer<RE::NiAVObject>(root);
         QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
         spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} (unread {}) flatBones={} slots nodeless={} limbless={} unbound={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; own bodies ({}):{}",
             actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,report.unread,report.rows,report.nodeless,report.limbless,report.unbound,
@@ -89,6 +159,7 @@ namespace scissors {
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);
         for(auto& actor:_actors)release(api,actor);
+        for(auto& parked:_parked)if(parked.form)parked=Parked{};
         _corpses={};_playerInArmor=false;
         _world=0;_discovery=0;_sourceAge=0;_lastActive=_lastPooled=0;_view.reset();
         // Outside Update ROCK refuses the calls; its own retirement already drops
@@ -226,6 +297,7 @@ namespace scissors {
             // limbs are fitted again.
             std::size_t known=0;for(const auto& limb:slot->limbs)known+=npc::valid(limb.source);
             if(const auto worn=fitted::worn(root);worn!=slot->worn||known!=slot->fittedLimbs){slot->worn=worn;slot->fittedBuilt=false;}
+            if(first&&!wearing.inArmor)unpark(*slot,root);
             const auto kind=wearing.inArmor?actor_kinds::Kind::Heavy:actor_kinds::ofRace(actor.get());
             slot->heavy=kind==actor_kinds::Kind::Heavy;
             if(first) {
@@ -300,7 +372,7 @@ namespace scissors {
         if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         _logInterval-=delta;_discovery-=delta;
-        if(_discovery<=0){discover(api,frame);discoverCorpses(api,frame);_discovery=kDiscoverySeconds;}
+        if(_discovery<=0){dropStaleParked();discover(api,frame);discoverCorpses(api,frame);_discovery=kDiscoverySeconds;}
         std::size_t creates=8;
         // Skin and bones are read at slightly different moments of a frame,
         // so an NPC is fitted once his bones have moved under kFitStill since
