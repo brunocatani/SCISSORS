@@ -63,7 +63,6 @@ namespace scissors {
             setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll),
             setting(S::DeathFalls,"ActiveRagdoll",kRagdoll),
             setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll),
-            number(N::MuscleForce,"ActiveRagdoll",kRagdoll),
             number(N::ReactionStrength,"RagdollReactions",kReactions),
             number(N::StumbleForce,"RagdollReactions",kReactions),
             number(N::Flinch,"RagdollReactions",kReactions),

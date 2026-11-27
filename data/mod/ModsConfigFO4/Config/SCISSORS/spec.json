@@ -157,17 +157,6 @@
           "storage": { "path": ["ActiveRagdoll", "ActiveRagdoll"] }
         },
         {
-          "type": "slider",
-          "valueType": "float",
-          "text": "Muscle Strength",
-          "help": "How strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger). Lower and limbs give way more to pushes and blows but lag behind fast animations; higher and they are stiffer.",
-          "default": 300.0,
-          "valueOptions": { "min": 25.0, "max": 3000.0, "step": 25.0 },
-          "display": { "unit": "N" },
-          "enabledWhen": { "setting": "activeRagdoll", "equals": true },
-          "storage": { "path": ["ActiveRagdoll", "RagdollMuscleForce"] }
-        },
-        {
           "type": "section",
           "text": "Hit Reactions",
           "enabledWhen": { "setting": "activeRagdoll", "equals": true },

@@ -94,7 +94,6 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
 | `ActiveRagdollDeathFalls` | `true` | With shot impacts, a dying NPC fights the fall for about a second. Off leaves the game's dead ragdoll alone. |
 | `HeldNpcFacesPlayer` | `false` | A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. |
-| `RagdollMuscleForce` | `300` | With active ragdoll, how strong an NPC's muscles are, in newtons for a 4 kg limb (25 to 3000), so a limb gives way in proportion to what pushes or hits it. Lower gives way more but lets limbs lag behind fast animations; higher is stiffer. |
 | `RagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
 | `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
 | `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing shot a body keeps (0 to 1; 1 is all of it). Very heavy hits keep all of it. |

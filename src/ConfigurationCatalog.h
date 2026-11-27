@@ -44,10 +44,9 @@ namespace scissors::configuration {
         DeathClutchChance = 8,
         DeathSpasmChance = 9,
         DeathThrow = 10,
-        MuscleForce = 11,
-        BladeStabMode = 12,
-        SpawnedNpcReaction = 13,
-        SpawnerPistolNpc = 14,
+        BladeStabMode = 11,
+        SpawnedNpcReaction = 12,
+        SpawnerPistolNpc = 13,
     };
     struct Metadata {
         Setting id;
@@ -134,8 +133,6 @@ namespace scissors::configuration {
             "The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths."},
         NumberMetadata{Number::DeathThrow, Group::Consumer, "RagdollDeathThrow", 0.2f, 0.0f, 1.0f, 0.05f,
             "How much of the game's throw along a killing shot a body keeps; 1 is all of it. Very heavy hits keep all of it. Applies to later deaths."},
-        NumberMetadata{Number::MuscleForce, Group::Consumer, "RagdollMuscleForce", 300.0f, 25.0f, 3000.0f, 25.0f,
-            "With ActiveRagdoll: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger), so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live."},
         NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
             "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
         NumberMetadata{Number::SpawnedNpcReaction, Group::Consumer, "SpawnedNpcReaction", 2.0f, 0.0f, 2.0f, 1.0f,

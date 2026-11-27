@@ -615,17 +615,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             followPose(driveOwner,static_cast<const std::byte*>(poseB));
             openForPose(driveOwner,static_cast<const std::byte*>(poseB));
         }
-        // Force-limited drive (RagdollMuscleForce; defined with the limb
-        // bodies below). The keyframe controller sets each body the velocity
-        // that removes its share of the pose error, whatever force that takes,
-        // so a limb answers a pressing weapon or a blow like a statue. The
-        // drive of an owner's first graph reads his limbs' velocities before
-        // the native call and afterwards cuts each body's change to what its
-        // muscles could give in that step (Blade & Sorcery's force-capped
-        // joint drives): the limb gives way in proportion to what moved it
-        // and comes back at its muscles' pace.
-        bool captureDrive(std::size_t owner) noexcept;
-        void limitDrive(float deltaSeconds) noexcept;
         // The two-handed grip's hold on the support hand (gripHolds, below).
         void holdGrip(std::size_t owner,float deltaSeconds) noexcept;
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
@@ -656,9 +645,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 break;
             }
             freeBoneLengths=owned;
-            const bool capped=limited<Runtime::kActorCapacity&&captureDrive(limited);
             driveToPose(driver,deltaSeconds,context,output);
-            if(capped)limitDrive(deltaSeconds);
             if(limited<Runtime::kActorCapacity)holdGrip(limited,deltaSeconds);
             freeBoneLengths=false;driveOwner=Runtime::kActorCapacity;
         }
@@ -2117,117 +2104,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Per owner: his ragdoll's limb bodies (0: none), published by Update from
         // the validated bone map, so a question about a body touches no engine memory.
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity*kMaxRagdollBones> limbBodies{};
-        // Force-limited drive. A body's muscle force is RagdollMuscleForce for
-        // a limb of kMuscleReferenceMass, growing with the square root of its
-        // mass (a chest is stronger than a hand, less than in proportion), and
-        // its torque that force on a lever of kMuscleLever. A body's linear
-        // change per step is at most force / mass * dt and its angular change
-        // torque * inverse inertia * dt, about its stiffest axis.
-        constexpr float kMuscleReferenceMass=4.0f,kMuscleLever=0.05f;
-        // The limbs of the owner this thread is driving, as the native call
-        // found them. hknp keeps a motion's angular velocity in its own frame.
-        struct DrivenBody {std::uint32_t id{},motion{};havok::physics::Vector4 linear{},angular{};float mass{},inverseInertia{};std::uint32_t bone{};};
-        thread_local std::array<DrivenBody,kMaxRagdollBones> drivenBodies{};
-        thread_local std::uint32_t drivenCount{};
-        // Evidence, per report: drives limited, bodies whose velocity the
-        // native call changed, bodies cut in linear and angular change, the
-        // largest change asked as a multiple of the limit, drives without
-        // world access and velocity writes refused.
-        std::atomic<std::uint64_t> limitDrives{},limitChanged{},limitLinear{},limitAngular{},limitNoAccess{},limitRefused{};
-        std::atomic<float> limitPeak{};
-        // Trace (DebugTestbenchTelemetry): what the cut changes are. Each cut by how far it
-        // asked past the limit (1-2, 2-5, 5-20, over 20 times), whether it turned the body's
-        // motion back (the change against the velocity it had: a drive swinging a body to
-        // and fro) or added to it (a muscle too weak for the motion asked), and the worst
-        // cut with its ragdoll bone, mass and speeds before and asked (Havok units).
-        std::array<std::atomic<std::uint32_t>,4> cutBands{};
-        std::atomic<std::uint32_t> cutsAgainst{},cutsAlong{};
-        struct WorstCut {std::atomic<float> ratio{},mass{},before{},asked{};std::atomic<std::uint32_t> bone{};std::atomic<bool> angular{};};
-        WorstCut worstCut{};
-        void traceCut(const DrivenBody& body,const RE::NiPoint3& linear,const RE::NiPoint3& angular,float linearRatio,float angularRatio) noexcept {
-            const bool turning=angularRatio>linearRatio;const float ratio=(std::max)(linearRatio,angularRatio);
-            cutBands[ratio<2.0f?0:ratio<5.0f?1:ratio<20.0f?2:3].fetch_add(1,std::memory_order_relaxed);
-            const auto& v=turning?body.angular:body.linear;const auto& d=turning?angular:linear;
-            const float speed=std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z),asked=std::sqrt(d.x*d.x+d.y*d.y+d.z*d.z);
-            (v.x*d.x+v.y*d.y+v.z*d.z<-0.5f*speed*asked?cutsAgainst:cutsAlong).fetch_add(1,std::memory_order_relaxed);
-            if(ratio<=worstCut.ratio.load(std::memory_order_relaxed))return;
-            worstCut.ratio.store(ratio,std::memory_order_relaxed);worstCut.mass.store(body.mass,std::memory_order_relaxed);
-            worstCut.before.store(speed,std::memory_order_relaxed);worstCut.asked.store(asked,std::memory_order_relaxed);
-            worstCut.bone.store(body.bone,std::memory_order_relaxed);worstCut.angular.store(turning,std::memory_order_relaxed);
-        }
-        // Outside the Quick Test Cell the drive runs in the graph physics step listener
-        // (1416A3EE0, before the step itself, so the thread's in-step flag is clear), whose
-        // thread holds the world's write lock (hknpWorld +0x6D8, the owner's thread id first;
-        // measured on every drive in Diamond City). That lock is re-entrant for its owner
-        // (141B93330), so the grip hold takes it again and never waits. The force limit still
-        // runs only inside the step: run everywhere, it left hands 65-83 cm (90th
-        // percentile) behind their animation in a fight and could not stop bodies the solver
-        // or a shot set spinning at up to 221 rad/s.
+        // The drive runs in the graph physics step listener (1416A3EE0, before the step
+        // itself, so the thread's in-step flag is clear), whose thread holds the world's write
+        // lock (hknpWorld +0x6D8, the owner's thread id first; measured on every drive in the
+        // Quick Test Cell and in Diamond City). That lock is re-entrant for its owner
+        // (141B93330), so the grip hold takes it again and never waits.
+        // Never cut a driven body's velocity change after the native drive to limit its
+        // force (the removed RagdollMuscleForce): inside the step it never ran, because no
+        // drive runs there, and run from the listener it left fighting NPCs' hands 65-83 cm
+        // (90th percentile) behind their animation and could not stop bodies the solver or a
+        // shot set spinning at up to 221 rad/s, since a cut after the drive cannot damp.
         constexpr std::uintptr_t kWorldWriteLockOwner=0x6D8;
         bool driveOwnsWorld(const RPS::Runtime::RuntimeModule& module,void* world) noexcept {
             return havok::physics::currentThreadInsidePhysicsStep(module)||read<std::uint32_t>(reinterpret_cast<std::uintptr_t>(world)+kWorldWriteLockOwner)==GetCurrentThreadId();
-        }
-        bool captureDrive(std::size_t owner) noexcept {
-            drivenCount=0;
-            const auto* module=gravityModule.load(std::memory_order_acquire);auto* world=gravityWorld.load(std::memory_order_acquire);
-            if(!module||!world||!havok::physics::currentThreadInsidePhysicsStep(*module)){limitNoAccess.fetch_add(1,std::memory_order_relaxed);return false;}
-            for(std::uint32_t bone=0;bone<kMaxRagdollBones;++bone) {
-                const auto id=limbBodies[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed);
-                if(!id)continue;
-                const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{id});
-                // hknp body flags: 2 dynamic, 4 keyframed.
-                if(!state.valid||!state.motion.valid||(state.body.flags&6)!=2)continue;
-                const float inverseMass=havok::unpackHalf(state.motion.packedInverseInertia[3]);
-                const float inverseInertia=(std::min)({havok::unpackHalf(state.motion.packedInverseInertia[0]),havok::unpackHalf(state.motion.packedInverseInertia[1]),
-                    havok::unpackHalf(state.motion.packedInverseInertia[2])});
-                if(!std::isfinite(inverseMass)||inverseMass<=0.0f||!std::isfinite(inverseInertia)||inverseInertia<=0.0f||
-                    !state.motion.linearVelocity.finite()||!state.motion.angularVelocity.finite())continue;
-                drivenBodies[drivenCount++]={id,state.body.motionIndex,state.motion.linearVelocity,state.motion.angularVelocity,1.0f/inverseMass,inverseInertia,bone};
-            }
-            return drivenCount>0;
-        }
-        void limitDrive(float deltaSeconds) noexcept {
-            const auto* module=gravityModule.load(std::memory_order_acquire);auto* world=gravityWorld.load(std::memory_order_acquire);
-            const float force=Configuration::instance().tuning(config::Number::MuscleForce);
-            const float step=std::clamp(deltaSeconds,1.0f/240.0f,0.05f);
-            if(!module||!world||!std::isfinite(force)||force<=0.0f)return;
-            if(!havok::physics::currentThreadInsidePhysicsStep(*module)){limitNoAccess.fetch_add(1,std::memory_order_relaxed);return;}
-            const havok::physics::WorldWriteGuard guard(*module,world);
-            if(!guard.active()){limitNoAccess.fetch_add(1,std::memory_order_relaxed);return;}
-            const havok::physics::Api bodies{*module,world};
-            limitDrives.fetch_add(1,std::memory_order_relaxed);
-            float peak=0.0f;
-            for(std::uint32_t i=0;i<drivenCount;++i) {
-                const auto& before=drivenBodies[i];
-                const auto state=havok::physics::snapshotBodyDuringSafeEpoch(world,havok::physics::BodyId{before.id});
-                if(!state.valid||!state.motion.valid||state.body.motionIndex!=before.motion)continue;
-                const auto& now=state.motion;
-                if(!now.linearVelocity.finite()||!now.angularVelocity.finite())continue;
-                const RE::NiPoint3 linear{now.linearVelocity.x-before.linear.x,now.linearVelocity.y-before.linear.y,now.linearVelocity.z-before.linear.z};
-                const RE::NiPoint3 angular{now.angularVelocity.x-before.angular.x,now.angularVelocity.y-before.angular.y,now.angularVelocity.z-before.angular.z};
-                const float linearChange=std::sqrt(linear.x*linear.x+linear.y*linear.y+linear.z*linear.z);
-                const float angularChange=std::sqrt(angular.x*angular.x+angular.y*angular.y+angular.z*angular.z);
-                if(linearChange<1.0e-5f&&angularChange<1.0e-5f)continue;
-                limitChanged.fetch_add(1,std::memory_order_relaxed);
-                const float muscle=force*std::sqrt(before.mass/kMuscleReferenceMass);
-                const float mostLinear=muscle/before.mass*step,mostAngular=muscle*kMuscleLever*before.inverseInertia*step;
-                peak=(std::max)({peak,linearChange/mostLinear,angularChange/mostAngular});
-                const float keepLinear=linearChange>mostLinear?mostLinear/linearChange:1.0f,keepAngular=angularChange>mostAngular?mostAngular/angularChange:1.0f;
-                if(keepLinear>=1.0f&&keepAngular>=1.0f)continue;
-                if(tracing.load(std::memory_order_relaxed))traceCut(before,linear,angular,linearChange/mostLinear,angularChange/mostAngular);
-                // The setter takes the angular velocity in the world's frame.
-                const float qx=now.orientation.x,qy=now.orientation.y,qz=now.orientation.z,qw=now.orientation.w;
-                if(const float norm=qx*qx+qy*qy+qz*qz+qw*qw;!std::isfinite(norm)||std::abs(norm-1.0f)>0.01f)continue;
-                const RE::NiPoint3 local{before.angular.x+angular.x*keepAngular,before.angular.y+angular.y*keepAngular,before.angular.z+angular.z*keepAngular};
-                // v + 2 q x (q x v + w v): the vector turned by the unit quaternion.
-                const RE::NiPoint3 inner{qy*local.z-qz*local.y+qw*local.x,qz*local.x-qx*local.z+qw*local.y,qx*local.y-qy*local.x+qw*local.z};
-                const havok::physics::Vector4 turned{local.x+2.0f*(qy*inner.z-qz*inner.y),local.y+2.0f*(qz*inner.x-qx*inner.z),local.z+2.0f*(qx*inner.y-qy*inner.x),0.0f};
-                const havok::physics::Vector4 moved{before.linear.x+linear.x*keepLinear,before.linear.y+linear.y*keepLinear,before.linear.z+linear.z*keepLinear,0.0f};
-                if(!bodies.setVelocityDeferred(guard,havok::physics::BodyId{before.id},moved,turned)){limitRefused.fetch_add(1,std::memory_order_relaxed);continue;}
-                if(keepLinear<1.0f)limitLinear.fetch_add(1,std::memory_order_relaxed);
-                if(keepAngular<1.0f)limitAngular.fetch_add(1,std::memory_order_relaxed);
-            }
-            if(peak>limitPeak.load(std::memory_order_relaxed))limitPeak.store(peak,std::memory_order_relaxed);
         }
         void holdGrip(std::size_t owner,float deltaSeconds) noexcept {
             auto& hold=gripHolds[owner];
@@ -3394,16 +3283,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             profile::ragdolls.store(static_cast<std::uint32_t>(owned),std::memory_order_relaxed);
             const auto steps=loosenedSteps.exchange(0,std::memory_order_relaxed),mismatches=looseMismatches.exchange(0,std::memory_order_relaxed);
             if(steps||mismatches)spdlog::info("Active ragdoll loosening: steps={} paletteMismatches={}",steps,mismatches);
-            const auto limitedDrives=limitDrives.exchange(0,std::memory_order_relaxed),noAccess=limitNoAccess.exchange(0,std::memory_order_relaxed);
-            if(limitedDrives||noAccess)spdlog::info("Active ragdoll force limit: drives={} bodiesChanged={} cutLinear={} cutAngular={} peak={:.1f}x muscle={:.0f}N noAccess={} refused={}",
-                limitedDrives,limitChanged.exchange(0,std::memory_order_relaxed),limitLinear.exchange(0,std::memory_order_relaxed),limitAngular.exchange(0,std::memory_order_relaxed),
-                limitPeak.exchange(0.0f,std::memory_order_relaxed),Configuration::instance().tuning(config::Number::MuscleForce),noAccess,limitRefused.exchange(0,std::memory_order_relaxed));
-            if(tracing.load(std::memory_order_relaxed)&&worstCut.ratio.load(std::memory_order_relaxed)>0.0f)
-                spdlog::info("Ragdoll force cuts: over 1-2x={} 2-5x={} 5-20x={} 20x+={} against={} along={} worst: {:.1f}x bone={} mass={:.1f}kg {} before={:.2f} asked={:.2f}",
-                    cutBands[0].exchange(0,std::memory_order_relaxed),cutBands[1].exchange(0,std::memory_order_relaxed),cutBands[2].exchange(0,std::memory_order_relaxed),
-                    cutBands[3].exchange(0,std::memory_order_relaxed),cutsAgainst.exchange(0,std::memory_order_relaxed),cutsAlong.exchange(0,std::memory_order_relaxed),
-                    worstCut.ratio.exchange(0.0f,std::memory_order_relaxed),worstCut.bone.load(std::memory_order_relaxed),worstCut.mass.load(std::memory_order_relaxed),
-                    worstCut.angular.load(std::memory_order_relaxed)?"angular":"linear",worstCut.before.load(std::memory_order_relaxed),worstCut.asked.load(std::memory_order_relaxed));
             if(tracing.load(std::memory_order_relaxed)) {
                 std::string sites;
                 for(auto& site:driveSites)if(const auto rva=site.rva.load(std::memory_order_relaxed))

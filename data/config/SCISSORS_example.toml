@@ -46,10 +46,6 @@ ActiveRagdollDeathFalls = true
 ## A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live.
 HeldNpcFacesPlayer = false
 
-## With ActiveRagdoll: how strong an NPC's muscles are, in newtons for a 4 kg limb (heavier parts are stronger), so a limb gives way in proportion to what pushes or hits it and comes back at the speed its muscles allow. Lower and he gives way more to pushes and blows, but his limbs lag behind fast animations; higher and he is stiffer. Applies live.
-## Range: 25 to 3000.
-RagdollMuscleForce = 300.0
-
 ## === 04. Ragdoll Reactions ===
 [RagdollReactions]
 ## Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live.
