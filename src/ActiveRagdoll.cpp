@@ -1739,17 +1739,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // +0xFC. All radians.
         constexpr std::uintptr_t kJointCone=0x15C,kJointPlanes=0x178,kJointTwist=0x138,kHingeRange=0xFC;
         constexpr std::uintptr_t kJointPivotChild=0x60,kJointPivotParent=0xA0;
-        // The drive's motors live in the same blocks. +0xC2 is the motor atom's enable in both
-        // joint types, and the friction atom's enable is +0x122 (ragdoll joint) or +0xEA (hinge):
-        // the engine's own setters write the pair (ragdoll 1419B2640, hinge 1419AD060: motor =
-        // on, friction = !on). Its motor controller calls them on every drive, by bone weight
-        // (141AF7260), and nothing else turns a motor off: a ragdoll handed back with its
-        // motors on keeps pulling toward the last pose SCISSORS aimed it at until the graph
-        // next drives it. For a killed NPC that is 0.6 to 0.9 s, on legs that spring him back
-        // up from the squat he drops into. So the motors go off as the joints are restored;
-        // the next drive, the engine's or SCISSORS', turns on the ones it wants.
-        constexpr std::uintptr_t kJointMotorOn=0xC2,kJointFrictionOn=0x122,kHingeFrictionOn=0xEA;
-        constexpr std::uintptr_t kRagdollMotorSetter=0x19B2640,kHingeMotorSetter=0x19AD060;
         // follows: pivot moves with the pose (see followPose); child and parent are ragdoll bones.
         // id and bodies: the world's constraint entry the block was read from, see jointAlive.
         // opens: no room table names the bone, so its limits open to the pose (openForPose).
@@ -1779,8 +1768,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Most a pivot may wander from where the engine put it, in Havok units (metres).
         constexpr float kMaxPivotMove=0.15f;
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
-        // Per owner: joints whose motor a restore found on and switched off, reported as the owner is released.
-        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> stoppedMotors{};
         // How many saved joints a restore met, and how many of them the world no longer held.
         struct JointRestore {std::uint32_t saved{},gone{};};
         JointRestore restoreJoints(std::size_t owner) noexcept {
@@ -1792,11 +1779,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!data)continue;
                 ++result.saved;
                 if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);++result.gone;continue;}
-                if(read<std::uint8_t>(data+kJointMotorOn)) {
-                    stoppedMotors[owner].fetch_add(1,std::memory_order_relaxed);
-                    *reinterpret_cast<std::uint8_t*>(data+kJointMotorOn)=0;
-                    *reinterpret_cast<std::uint8_t*>(data+(saved.hinge?kHingeFrictionOn:kJointFrictionOn))=1;
-                }
                 if(saved.follows)std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&saved.pivot,sizeof(saved.pivot));
                 if(saved.hinge){writeFloat(data+kHingeRange,saved.limits[0]);writeFloat(data+kHingeRange+4,saved.limits[1]);continue;}
                 writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
@@ -2850,14 +2832,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto* name=reinterpret_cast<const char*>(read<std::uintptr_t>(base+kDefaultObjectTable+attack.row*kDefaultObjectRowBytes));
             rows&=name&&std::strcmp(name,attack.name)==0;
         }
-        // The joint motor and friction enables a restore switches, as the engine's two setters
-        // write them: test r8b,r8b; mov [rcx+0C2h],r8b; sete al; mov [rcx+122h or 0EAh],al.
-        const bool motors=std::memcmp(reinterpret_cast<void*>(base+kRagdollMotorSetter),"\x45\x84\xc0\x44\x88\x81\xc2\x00\x00\x00\x0f\x94\xc0\x88\x81\x22\x01\x00\x00",19)==0&&
-            std::memcmp(reinterpret_cast<void*>(base+kHingeMotorSetter),"\x45\x84\xc0\x44\x88\x81\xc2\x00\x00\x00\x0f\x94\xc0\x88\x81\xea\x00\x00\x00",19)==0;
-        if(!site||!movement||!route||!manager||!skeleton||!footIk||!moveCall||!channels||!updateData||!mapSites||!thunk||!accessor||!rows||!motors) {
+        if(!site||!movement||!route||!manager||!skeleton||!footIk||!moveCall||!channels||!updateData||!mapSites||!thunk||!accessor||!rows) {
             spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}, "
-                "skeleton getter={}, foot IK={}, move call={}, movement channels={}, animation update={}, mapper sites={}, action thunk={}, default objects={}, attack rows={}, joint motors={}); ActiveRagdoll unavailable",
-                site,movement,route,manager,skeleton,footIk,moveCall,channels,updateData,mapSites,thunk,accessor,rows,motors);return false;
+                "skeleton getter={}, foot IK={}, move call={}, movement channels={}, animation update={}, mapper sites={}, action thunk={}, default objects={}, attack rows={}); ActiveRagdoll unavailable",
+                site,movement,route,manager,skeleton,footIk,moveCall,channels,updateData,mapSites,thunk,accessor,rows);return false;
         }
         directionPoll=reinterpret_cast<ChannelPoll>(directionCallee);speedPoll=reinterpret_cast<ChannelPoll>(speedCallee);
         setMovementSpeed=reinterpret_cast<SetMovement>(base+kSetMovementSpeed);setMovementDirection=reinterpret_cast<SetMovement>(base+kSetMovementDirection);
@@ -2894,7 +2872,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         processAction=reinterpret_cast<ProcessAction>(base+kActionProcessor);
         (void)F4SE::GetTrampoline().write_branch<5>(base+kPerformActionJump,reinterpret_cast<std::uintptr_t>(&performAction));
         (void)F4SE::GetTrampoline().write_call<5>(base+kRedispatchCall,reinterpret_cast<std::uintptr_t>(&performAction));
-        installed=true;spdlog::info("Active ragdoll ready: every drive, movement, graph-manager, skeleton, foot IK, steering, animation, action and joint motor site verified");return true;
+        installed=true;spdlog::info("Active ragdoll ready: every drive, movement, graph-manager, skeleton, foot IK, steering, animation and action site verified");return true;
     }
 
     // Update, while the owner's graphs are validated: his limb bodies from his
@@ -2979,8 +2957,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         else spdlog::info("Active ragdoll released: actor={:08X} reason={} nativeRemove={} removed={}",owned.form,reason,removeNative,removed);
         if(const auto gone=goneJoints[index].exchange(0,std::memory_order_relaxed))
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: refused {} writes to joint blocks the engine had freed or replaced",owned.form,reason,gone);
-        if(const auto motors=stoppedMotors[index].exchange(0,std::memory_order_relaxed))
-            spdlog::info("Active ragdoll: actor={:08X} reason={}: {} joint motors were still on and were switched off",owned.form,reason,motors);
         if(const auto gone=goneBodies[index].exchange(0,std::memory_order_relaxed))
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: left the weight of {} bodies alone, their ids no longer his",owned.form,reason,gone);
         if(skippedRemovals[index].exchange(false,std::memory_order_relaxed))

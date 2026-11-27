@@ -55,6 +55,9 @@ namespace scissors::death_falls {
             std::uintptr_t root{};              // his 3D, gone or swapped ends the fall
             Stage stage{Stage::Free};
             bool confirmed{},hasHit{},pushed{};
+            // Traced only, never pushed: an actor SCISSORS did not drive, killed while the trace is on.
+            bool watchOnly{};
+            std::array<float,8> kneeRest{};     // each knee's thigh-to-calf turn as the fall began (right, left)
             RE::NiPoint3 point{},direction{};   // the last hit, game units and its travel
             float damage{};
             std::array<Body,kParts> bodies{};

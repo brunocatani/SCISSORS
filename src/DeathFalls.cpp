@@ -36,7 +36,9 @@ namespace scissors::death_falls {
         constexpr float kPushPerDamage=0.12f,kMinPush=1.0f,kMaxPush=8.0f,kReferenceMass=4.0f,kMaxScaledPush=20.0f;
         // Hit this hard, no fight at all.
         constexpr float kOverwhelmDamage=120.0f;
-        constexpr float kWoundReach=0.45f,kTraceSeconds=0.1f;
+        // The trace: one line this often (the rebound it looks for lasts 0.2 s), and how long an
+        // undriven actor's fall is watched.
+        constexpr float kWoundReach=0.45f,kTraceSeconds=0.03f,kWatchSeconds=2.5f;
         // The struggle: how long each kind of death fights (s) and how hard (share of full effort).
         constexpr float kLoudSecondsMin=6.0f,kLoudSecondsMax=14.0f,kQuietSecondsMin=3.0f,kQuietSecondsMax=7.0f,kLoudEffort=1.0f,kQuietEffort=0.65f;
         // Bouts of effort and the rests between them (s); rests grow as his life runs out. Below this life only twitches are left.
@@ -73,7 +75,15 @@ namespace scissors::death_falls {
         bool rightSide(std::size_t part){return part==Runtime::UpperR||part==Runtime::ForeR||part==Runtime::HandR;}
         // What a hand can reach and would hold.
         bool clutchable(std::size_t part){return part<=Runtime::Neck||part==Runtime::ThighR||part==Runtime::ThighL||part==Runtime::UpperR||part==Runtime::UpperL||part==Runtime::ForeR||part==Runtime::ForeL;}
-        struct Sample {Vec at{},velocity{};bool live{};};
+        struct Sample {Vec at{},velocity{};bool live{};std::array<float,4> turn{0.0f,0.0f,0.0f,1.0f};};
+        // The turn from body a to body b in a's frame (x, y, z, w), and the angle between two such turns.
+        std::array<float,4> turnBetween(const std::array<float,4>& a,const std::array<float,4>& b) {
+            return {a[3]*b[0]-a[0]*b[3]-a[1]*b[2]+a[2]*b[1],a[3]*b[1]+a[0]*b[2]-a[1]*b[3]-a[2]*b[0],a[3]*b[2]-a[0]*b[1]+a[1]*b[0]-a[2]*b[3],a[3]*b[3]+a[0]*b[0]+a[1]*b[1]+a[2]*b[2]};
+        }
+        float degreesApart(const std::array<float,4>& a,const float* b) {
+            const float d=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
+            return 2.0f*std::acos(std::clamp(d,0.0f,1.0f))*57.2958f;
+        }
     }
 
     void trace(bool on) noexcept {tracing.store(on,std::memory_order_relaxed);}
@@ -92,12 +102,14 @@ namespace scissors::death_falls {
         return nullptr;
     }
     void Runtime::died(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {
-        if(auto* fall=claim(handle,form))fall->confirmed=true;
+        if(auto* fall=claim(handle,form)){fall->confirmed=true;fall->watchOnly=false;}
     }
     void Runtime::hit(RE::ObjectRefHandle handle,std::uint32_t form,const RE::NiPoint3& point,const RE::NiPoint3& direction,float damage) noexcept {
         auto* fall=claim(handle,form);
         if(!fall)return;
         fall->point=point;fall->direction=direction;fall->damage=(std::max)(fall->stage==Stage::Waiting?fall->damage:0.0f,damage);fall->hasHit=true;fall->pushed=false;
+        // Evidence while tracing: the fall of an actor SCISSORS did not drive, beside its own.
+        if(tracing.load(std::memory_order_relaxed)&&!fall->confirmed&&fall->stage==Stage::Waiting){fall->confirmed=true;fall->watchOnly=true;}
     }
     void Runtime::clear() noexcept {_falls={};}
 
@@ -164,7 +176,8 @@ namespace scissors::death_falls {
         // Logged after the world lock is released.
         struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
         std::array<Line,8> lines{};std::size_t lineCount=0;
-        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{},limbs{};};
+        struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{},limbs{};
+            float kneeR{},kneeL{},thighR{},thighL{},calfR{},calfL{},footR{},footL{};bool watched{};};
         std::array<Trace,8> traces{};std::size_t traceCount=0;
         const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
             if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
@@ -192,7 +205,8 @@ namespace scissors::death_falls {
                 const float inverse=unpackHalf(snapshot.motion.packedInverseInertia[3]);
                 body.mass=std::isfinite(inverse)&&inverse>0.0f?1.0f/inverse:0.0f;
                 if(!(body.mass>0.0f)){body.present=false;continue;}
-                s[part]={toVec(snapshot.motion.position),toVec(snapshot.motion.linearVelocity),true};
+                s[part]={toVec(snapshot.motion.position),toVec(snapshot.motion.linearVelocity),true,
+                    {snapshot.motion.orientation.x,snapshot.motion.orientation.y,snapshot.motion.orientation.z,snapshot.motion.orientation.w}};
                 mass+=body.mass;
             }
             if(!s[Pelvis].live||!s[Chest].live){say(fall,"ended: pelvis or chest gone",fall.elapsed,0.0f,0.0f);fall={};continue;}
@@ -206,9 +220,11 @@ namespace scissors::death_falls {
             if(fall.elapsed==0.0f) {
                 // Ground: where his feet stood when the fall began.
                 fall.ground=(std::min)(s[FootR].live?s[FootR].at.z:s[Pelvis].at.z,s[FootL].live?s[FootL].at.z:s[Pelvis].at.z)-0.08f;
+                const auto right=turnBetween(s[ThighR].turn,s[CalfR].turn),left=turnBetween(s[ThighL].turn,s[CalfL].turn);
+                std::copy(right.begin(),right.end(),fall.kneeRest.begin());std::copy(left.begin(),left.end(),fall.kneeRest.begin()+4);
             }
             // The killing hit, and any hit after it.
-            if(fall.hasHit) {
+            if(fall.hasHit&&!fall.watchOnly) {
                 const auto hit=mul(fall.point,toHavok);
                 std::size_t nearest=kParts;float best=kWoundReach;
                 for(std::size_t part=0;part<kParts;++part) {
@@ -253,9 +269,14 @@ namespace scissors::death_falls {
                 float limbs=0.0f;
                 for(const std::size_t end:{std::size_t{HandR},std::size_t{HandL},std::size_t{FootR},std::size_t{FootL}})
                     if(s[end].live)limbs=(std::max)(limbs,length(sub(s[end].velocity,s[Pelvis].velocity)));
+                const auto height=[&](std::size_t part){return s[part].live?s[part].at.z-fall.ground:-1.0f;};
                 if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
-                    std::hypot(whole.x,whole.y),dot(whole,hitLine),limbs};
+                    std::hypot(whole.x,whole.y),dot(whole,hitLine),limbs,
+                    degreesApart(turnBetween(s[ThighR].turn,s[CalfR].turn),fall.kneeRest.data()),degreesApart(turnBetween(s[ThighL].turn,s[CalfL].turn),fall.kneeRest.data()+4),
+                    height(ThighR),height(ThighL),height(CalfR),height(CalfL),height(FootR),height(FootL),fall.watchOnly};
             }
+            // A watched fall is only measured.
+            if(fall.watchOnly){if(fall.elapsed>kWatchSeconds)fall={};continue;}
             // A hand on its way somewhere carries its arm's weight, paid by the chest.
             const auto reach=[&](std::size_t hand,const Vec& target,const Vec& targetVelocity,std::size_t against,float strength) {
                 if(!s[hand].live||!(strength>0.0f))return;
@@ -415,7 +436,9 @@ namespace scissors::death_falls {
         }
         }
         for(std::size_t i=0;i<traceCount;++i)
-            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg limbs={:.2f}m/s",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass,traces[i].limbs);
+            spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg limbs={:.2f}m/s "
+                "knees={:.0f}/{:.0f}deg thighs={:.2f}/{:.2f}m calves={:.2f}/{:.2f}m feet={:.2f}/{:.2f}m driven={}",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass,traces[i].limbs,
+                traces[i].kneeR,traces[i].kneeL,traces[i].thighR,traces[i].thighL,traces[i].calfR,traces[i].calfL,traces[i].footR,traces[i].footL,!traces[i].watched);
         for(std::size_t i=0;i<lineCount;++i)
             spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
     }
