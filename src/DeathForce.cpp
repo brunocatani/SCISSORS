@@ -10,8 +10,6 @@
 namespace scissors::death_force {
     namespace {
         constexpr std::uintptr_t kForce=0x64EBE0,kForceSite=0xE59D2B;
-        // A blow this heavy keeps the engine's whole force.
-        constexpr float kHeavyDamage=120.0f;
         using Force=float(*)(float damage,bool ranged);
         Force original{};
         bool installed{};
@@ -19,7 +17,7 @@ namespace scissors::death_force {
 
         float force(float damage,bool ranged) {
             const float engine=original(damage,ranged);
-            if(!enabled.load(std::memory_order_acquire)||!(std::abs(damage)<kHeavyDamage))return engine;
+            if(!enabled.load(std::memory_order_acquire))return engine;
             const float applied=engine*std::clamp(Configuration::instance().tuning(config::Number::DeathThrow),0.0f,1.0f);
             try{spdlog::info("Death force: blow={:.1f} {} engine={:.1f} applied={:.1f}",damage,ranged?"ranged":"close",engine,applied);}catch(...){}
             return applied;

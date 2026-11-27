@@ -14,8 +14,10 @@
 // (141059698).
 //
 // SCISSORS owns the call at 140E59D2B and lets through RagdollDeathThrow of the
-// force, for every actor, whether SCISSORS drives his ragdoll or not. A blow of
-// kHeavyDamage or more keeps the engine's whole force.
+// force, for every actor and every blow, whether SCISSORS drives his ragdoll or
+// not. No blow is exempt: a heavy round's own push on the body it strikes is the
+// impact push (BulletForce.h), and a round that keeps the whole throw sends a
+// body flying under automatic fire.
 //
 // Thread model: the call runs on whichever thread handles the hit or the kill and
 // reads two atomics.

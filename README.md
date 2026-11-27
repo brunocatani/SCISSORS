@@ -96,7 +96,7 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | `HeldNpcFacesPlayer` | `false` | A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. |
 | `RagdollReactionStrength` | `1.0` | Every reaction reads a hit's damage times this (0 to 10). The damage the NPC takes stays the same. |
 | `RagdollDeathSpasmChance` | `0.75` | The chance that a dying NPC fights death once down (0 to 1): curling up, kicking, trying to rise or crawl, weakening until he lies still. Belly, pelvis and limb wounds, or a lost limb, fight for 6 to 14 seconds, neck and chest wounds for 3 to 7; a head shot or a blow far past his health kills at once. |
-| `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing blow a body keeps, for every NPC (0 to 1; 1 is all of it). Very heavy hits keep all of it. |
+| `RagdollDeathThrow` | `0.2` | How much of the game's throw along a killing blow a body keeps, for every NPC and every weapon (0 to 1; 1 is all of it). |
 | `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
 
 `SCISSORS_Developer.toml`:

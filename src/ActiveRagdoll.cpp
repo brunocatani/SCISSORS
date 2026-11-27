@@ -263,6 +263,38 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Per owner: a seated or special-idle actor that dies or passes out
         // goes limp (set by Update, read by the drive hook).
         std::array<std::atomic<bool>,Runtime::kActorCapacity> limp{};
+        // The ragdoll drivers of killed actors, SCISSORS' owners or not: the drive hook
+        // makes their ragdolls limp (applyLimp). Set by the kill function's own add
+        // (kKillAdd, on the killing thread) and by Update for an owner found dead;
+        // cleared by any other native add or driver reset on the same drivers, which
+        // means the actor lives again. Pointers are compared, never dereferenced.
+        constexpr std::size_t kDeadDrivers=32;
+        constexpr std::uint32_t kKillAdd=0xE04B56;
+        std::array<std::atomic<std::uintptr_t>,kDeadDrivers> deadDrivers{};
+        std::array<std::atomic<std::uint64_t>,kDeadDrivers> deadSince{};   // tick the entry was set
+        std::array<std::atomic<std::uint32_t>,kDeadDrivers> deadTraced{};  // trace lines written for it
+        std::atomic<std::uint32_t> deadCount{},deadNext{};
+        void markDead(std::uintptr_t driver,bool dead) noexcept {
+            if(!driver)return;
+            for(std::size_t i=0;i<kDeadDrivers;++i) {
+                if(deadDrivers[i].load(std::memory_order_acquire)!=driver)continue;
+                if(dead)return;
+                auto expected=driver;
+                if(deadDrivers[i].compare_exchange_strong(expected,0,std::memory_order_acq_rel))deadCount.fetch_sub(1,std::memory_order_relaxed);
+                return;
+            }
+            if(!dead)return;
+            for(std::size_t i=0;i<kDeadDrivers;++i) {
+                std::uintptr_t expected=0;
+                if(!deadDrivers[i].compare_exchange_strong(expected,driver,std::memory_order_acq_rel))continue;
+                deadSince[i].store(GetTickCount64(),std::memory_order_relaxed);deadTraced[i].store(0,std::memory_order_relaxed);
+                deadCount.fetch_add(1,std::memory_order_relaxed);return;
+            }
+            // Full: the oldest entry in turn gives way.
+            const auto i=deadNext.fetch_add(1,std::memory_order_relaxed)%kDeadDrivers;
+            deadDrivers[i].store(driver,std::memory_order_release);
+            deadSince[i].store(GetTickCount64(),std::memory_order_relaxed);deadTraced[i].store(0,std::memory_order_relaxed);
+        }
         // Per owner: the world its graphs hold while owned; whether the engine
         // has since set that world itself (it then stays when SCISSORS lets go);
         // and the native call site that handed the actor back (RVA, 0 = none).
@@ -617,6 +649,27 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // The two-handed grip's hold on the support hand (gripHolds, below).
         void holdGrip(std::size_t owner,float deltaSeconds) noexcept;
+        // Evidence while tracing: what the engine's graph asks of a killed actor's ragdoll,
+        // before it is made limp. The first kDeadTraceLines steps of each, then every 0.1 s.
+        constexpr std::uint32_t kDeadTraceLines=6,kDeadTraceMost=30;
+        void traceDead(std::size_t entry,std::uintptr_t driver,void* output) noexcept {
+            const auto written=deadTraced[entry].load(std::memory_order_relaxed);
+            const auto elapsed=GetTickCount64()-deadSince[entry].load(std::memory_order_relaxed);
+            if(written>=kDeadTraceMost||(written>=kDeadTraceLines&&elapsed<std::uint64_t{written-kDeadTraceLines+1}*100))return;
+            auto* master=tracks(output);
+            if(!master)return;
+            deadTraced[entry].store(written+1,std::memory_order_relaxed);
+            const auto* headers=reinterpret_cast<const TrackHeader*>(master+1);
+            const auto& rigid=headers[kRigidTrack];const auto& powered=headers[kPoweredTrack];const auto& mode=headers[kModeTrack];
+            float most=0.0f,tau=0.0f;
+            if(usable(*master,powered,sizeof(PoweredControl)))for(std::int16_t i=0;i<powered.numData;++i) {
+                PoweredControl control{};std::memcpy(&control,data(master,powered)+i*powered.elementSize,sizeof(control));
+                if(control.maxForce>most){most=control.maxForce;tau=control.tau;}
+            }
+            const int world=usable(*master,mode,8)&&mode.numData>0?static_cast<int>(static_cast<std::uint8_t>(data(master,mode)[6])):-1;
+            try{spdlog::info("Dead ragdoll controls: driver={:X} t={}ms rigid on={:.2f} n={} flags={:02X}; powered on={:.2f} n={} flags={:02X} maxForce={:.1f} tau={:.2f}; mode on={:.2f} worldFromModel={}",
+                driver,elapsed,rigid.onFraction,rigid.numData,rigid.flags,powered.onFraction,powered.numData,powered.flags,most,tau,mode.onFraction,world);}catch(...){}
+        }
         void drive(void* driver,float deltaSeconds,void* context,void* output) noexcept {
             const profile::Scope scope{profile::Section::DriveToPose};
             const auto key=reinterpret_cast<std::uintptr_t>(driver);
@@ -643,6 +696,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!limping&&slot%Runtime::kGraphCapacity==0)driveOwner=slot/Runtime::kGraphCapacity;
                 if(applied==Applied::Forced&&!limping&&slot%Runtime::kGraphCapacity==0)limited=slot/Runtime::kGraphCapacity;
                 break;
+            }
+            // A killed actor's ragdoll gets no drive from the graph: every joint limp.
+            if(!owned&&key&&deadCount.load(std::memory_order_relaxed)) {
+                for(std::size_t entry=0;entry<kDeadDrivers;++entry) {
+                    if(deadDrivers[entry].load(std::memory_order_acquire)!=key)continue;
+                    if(tracing.load(std::memory_order_relaxed))traceDead(entry,key,output);
+                    (void)applyLimp(output);
+                    break;
+                }
             }
             freeBoneLengths=owned;
             driveToPose(driver,deltaSeconds,context,output);
@@ -2195,8 +2257,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         SiteCallees<std::size(kNativeAddCalls)> addSites{};
         SiteCallees<std::size(kNativeSetWorldCalls)> setWorldSites{};
         SiteCallees<std::size(kNativeResetCalls)> resetSites{};
+        // Every ragdoll driver of this manager is a killed actor's, or no longer is.
+        void markManager(void* manager,bool dead) noexcept;
         std::uint64_t nativeAddRagdoll(void* manager,void* args) noexcept {
-            handBack(manager,callSite(_ReturnAddress()));
+            const auto site=callSite(_ReturnAddress());
+            handBack(manager,site);
+            // The kill function's add starts a death ragdoll; any other add is for a living actor.
+            markManager(manager,site==kKillAdd);
             return addSites.at(_ReturnAddress(),addRagdoll)(manager,args);
         }
         GraphManagerCall resetDrivers{};
@@ -2204,6 +2271,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // goes first, so the reset only ever meets a ragdoll out of the world.
         std::uint64_t nativeResetDrivers(void* manager,void* args) noexcept {
             handBack(manager,callSite(_ReturnAddress()));
+            markManager(manager,false);
             return resetSites.at(_ReturnAddress(),resetDrivers)(manager,args);
         }
         // The engine's own set-world on an owned manager: setting the world
@@ -2278,6 +2346,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 result.graphs[i]=graph;result.drivers[i]=driver;
             }
             result.count=count;return result;
+        }
+        void markManager(void* manager,bool dead) noexcept {
+            if(!manager||(!dead&&!deadCount.load(std::memory_order_relaxed)))return;
+            try {
+                const auto graphs=graphsOf(static_cast<RE::BSAnimationGraphManager*>(manager));
+                for(const auto driver:graphs.drivers)markDead(driver,dead);
+            }catch(...){}
         }
     }
 
@@ -3038,6 +3113,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             needsWorld|=!read<std::uintptr_t>(graphs.graphs[i]+kGraphWorld);removeWhenIdle|=read<std::uint8_t>(graphs.drivers[i]+kDriverRemoveWhenIdle)!=0;
         }
         if((needsWorld||seated(actor))&&distance2>kNearReachGame*kNearReachGame){block(actor->GetFormID(),kFarIdleSeconds);return Acquired::FarIdle;}
+        // He lives (acquire takes no dead actor): an entry left from an earlier death of his goes.
+        for(std::uint32_t i=0;i<graphs.count;++i)markDead(graphs.drivers[i],false);
         // A warp (moveto, setpos, a spawn's placement) moves the actor at once and his
         // skeleton only with his next update: bodies placed now land on the old pose,
         // hundreds of units off, and the lost-body check has to reseat him a second later.
@@ -3181,6 +3258,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // left in the world undriven for the native add to find.
             if(actor->IsDead(false)) {
                 noteDeath(actor->GetHandle(),slot.form);
+                for(std::uint32_t g=0;g<slot.graphCount;++g)markDead(slot.drivers[g],true);
                 release(slot,true,"dead");continue;
             }
             // release() empties the slot: the form is kept for the block.
