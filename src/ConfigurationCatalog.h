@@ -103,7 +103,7 @@ namespace scissors::configuration {
         Metadata{Setting::DeathFalls, Group::Consumer, "ActiveRagdollDeathFalls", true,
             "With ActiveRagdollShotImpacts: a dying NPC fights the fall for about a second: his knees give way under him, a hand may go to the wound or reach out toward the fall, and he may twitch for a few seconds once down. Off leaves the game's own dead ragdoll alone. Applies live."},
         Metadata{Setting::HeldNpcFacesPlayer, Group::Consumer, "HeldNpcFacesPlayer", false,
-            "A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off he turns toward where he walks. Applies live."},
+            "A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live."},
         Metadata{Setting::CaliberForce, Group::Consumer, "CaliberBulletForce", true,
             "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,

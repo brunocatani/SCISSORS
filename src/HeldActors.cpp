@@ -1,6 +1,7 @@
 #include "HeldActors.h"
 #include "ActiveRagdoll.h"
 #include "ActorMovement.h"
+#include "ShotStumbles.h"
 #include <RE/Fallout.h>
 #include <REL/Relocation.h>
 #include <spdlog/spdlog.h>
@@ -44,14 +45,9 @@ namespace scissors::held_actors {
         constexpr float kYankMetresPerSecond=1.5f,kUnitsPerMetre=70.0f;
         constexpr float kGrabKnockdownHealth=6.0f;
         constexpr float kActionPointsPerSecond=3.0f,kHostileActionPointsPerSecond=10.0f,kHealthInfluence=0.8f;
-        // Steering (PLANCK's keep-offset on the hand): the actor walks to keep
-        // the held limb where it was, relative to his body, when grabbed.
-        // Speed in game units per second for each unit of error beyond the
-        // dead zone, capped at a run.
-        constexpr float kSteerDeadZoneGame=8.0f,kSteerGain=5.0f,kSteerMaxSpeed=350.0f;
-        // His walk takes this long to change (a 30-unit tug walked him 44 and
-        // the next one 70 back), so the error is read this far ahead.
-        constexpr float kSteerLookAheadSeconds=0.4f,kWantedVelocitySmoothing=0.2f;
+        // How fast the place the hand wants the held limb moves, smoothed by
+        // this share an update: his balance is taken there at that speed.
+        constexpr float kWantedVelocitySmoothing=0.2f;
         // A held foot or calf this far (horizontally) from the actor's root
         // pulls his leg out from under him: PLANCK's 35-unit bone displacement
         // measured against the standing pose.
@@ -77,11 +73,6 @@ namespace scissors::held_actors {
             const std::string_view name=reinterpret_cast<RE::NiAVObject*>(sample.identity.ownerNode)->name.c_str();
             return std::ranges::find(kFootBones,name)!=std::end(kFootBones);
         }
-        // Release also reaches dead or knocked actors: their controller keeps the mode.
-        RE::Actor* loadedActor(std::uint32_t form,RE::ObjectRefHandle handle) {
-            auto* object=form?RE::TESForm::GetFormByID(form):nullptr;auto* actor=object?object->As<RE::Actor>():nullptr;
-            return actor&&!actor->IsDeleted()&&actor->GetHandle()==handle?actor:nullptr;
-        }
         RE::Actor* liveActor(std::uint32_t form) {
             auto* object=form?RE::TESForm::GetFormByID(form):nullptr;auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&!actor->IsDisabled()&&!actor->IsDead(false)&&actor->Get3D()?actor:nullptr;
@@ -95,7 +86,6 @@ namespace scissors::held_actors {
             if(std::memcmp(reinterpret_cast<const void*>(base+function.rva),function.prologue.data(),function.prologue.size())!=0) {
                 spdlog::error("Held NPC binary preflight failed at {} (0x{:X}); held NPCs stay unaffected",function.name,function.rva);return false;
             }
-        if(!movement::installed()){spdlog::error("Held NPC behaviour needs NPC movement; held NPCs stay unaffected");return false;}
         assaultAlarm=reinterpret_cast<AssaultAlarm>(base+kAssaultAlarm.rva);
         startCombat=reinterpret_cast<StartCombat>(base+kStartCombat.rva);say=reinterpret_cast<Say>(base+kSay.rva);
         installed=true;spdlog::info("Held NPC behaviour ready: assault alarm, combat and dialogue functions verified");return true;
@@ -105,47 +95,39 @@ namespace scissors::held_actors {
         for(auto& held:_held)if(held.form==form)return &held;
         return nullptr;
     }
-    void Runtime::steer(Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept {
-        if(!actor||!held.hands||!held.wantedValid) {
-            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: no hand position for body {}",held.form,held.body);}
-            release(held,actor);return;
+    void Runtime::steer(Services& api,Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept {
+        if(!actor||!api.balance||!held.hands||!held.wantedValid) {
+            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} is not taken along: no hand position for body {}",held.form,held.body);}
+            release(held);return;
         }
         // PLANCK: a held foot stays planted so it can be pulled out from under
         // him, and a seated actor stays in his furniture.
-        if(held.footHeld||active_ragdoll::seated(actor)){release(held,actor);return;}
+        if(held.footHeld||active_ragdoll::seated(actor)){release(held);return;}
         const auto root=actor->GetPosition();
         // The hand's wanted place, not the limb's: the limb's joints and the
         // rest of his body decide where it ends up, so it reports a pull late.
-        // The rest stays in the world because he turns while led, and a rest
-        // turning with him would throw the limb around and walk him for it.
-        const RE::NiPoint3 offset{held.wanted.x-root.x,held.wanted.y-root.y,0.0f};
-        if(!held.steering&&!held.restValid){held.rest=offset;held.restValid=true;}
-        const auto velocity=active_ragdoll::rootVelocity(actor);
-        const RE::NiPoint3 error{offset.x-held.rest.x+(held.wantedVelocity.x-velocity.x)*kSteerLookAheadSeconds,
-            offset.y-held.rest.y+(held.wantedVelocity.y-velocity.y)*kSteerLookAheadSeconds,0.0f};
-        const float distance=length(error);
-        const float speed=distance>kSteerDeadZoneGame?(std::min)((distance-kSteerDeadZoneGame)*kSteerGain,kSteerMaxSpeed):0.0f;
-        // HeldNpcFacesPlayer: he keeps facing whoever holds him and steps whichever
-        // way the hand takes him. Otherwise he turns toward where he walks.
+        // The rest stays in the world's axes: a rest turning with him would
+        // throw the limb around and move him for it.
+        if(!held.restValid){held.rest={held.wanted.x-root.x,held.wanted.y-root.y,0.0f};held.restValid=true;}
+        // His root belongs where the limb sits at the hand's place as it sat
+        // when taken. His balance takes him there (stumbles::Runtime::hold):
+        // calm or hostile, whatever he was doing.
+        // HeldNpcFacesPlayer: he turns to whoever holds him; otherwise he keeps his facing.
         const float face=std::atan2(player.x-root.x,player.y-root.y);
-        if(!movement::lead(actor,speed>0.0f?std::atan2(error.x,error.y):actor->data.angle.z,speed,facesPlayer?&face:nullptr)) {
-            if(!held.steerRefused){held.steerRefused=true;spdlog::warn("Held NPC {:08X} cannot be steered: the movement lead refused him",held.form);}
-            release(held,actor);return;
-        }
+        api.balance->hold(actor,stumbles::Holder::Hands,{held.wanted.x-held.rest.x,held.wanted.y-held.rest.y,root.z},held.wantedVelocity,facesPlayer?&face:nullptr);
         if(!held.steering) {
             held.steering=true;
-            spdlog::info("Held NPC {:08X} steered by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
+            spdlog::info("Held NPC {:08X} taken along by the hand: rest offset ({:.0f}, {:.0f})",held.form,held.rest.x,held.rest.y);
         }
     }
-    void Runtime::release(Held& held,RE::Actor* actor) noexcept {
+    void Runtime::release(Held& held) noexcept {
         if(!held.steering)return;
         held.steering=false;
-        spdlog::info("Held NPC {:08X} back to his own movement; animation-driven requests held off while led: {}",held.form,
-            movement::release(held.form,actor));
+        spdlog::info("Held NPC {:08X} no longer taken along by the hand",held.form);
     }
     void Runtime::knockDown(RE::Actor* actor,const RE::NiPoint3& direction,float force,const char* reason) noexcept {
         if(!actor||!actor->currentProcess)return;
-        if(auto* held=find(actor->GetFormID()))release(*held,actor);
+        if(auto* held=find(actor->GetFormID()))release(*held);
         RE::NiPoint3 away{direction.x,direction.y,0.0f};float size=length(away);
         if(size<1e-3f){const auto player=RE::PlayerCharacter::GetSingleton()->GetPosition(),self=actor->GetPosition();away={self.x-player.x,self.y-player.y,0.0f};size=length(away);}
         if(size>1e-3f)away*=1.0f/size;
@@ -161,11 +143,9 @@ namespace scissors::held_actors {
         std::uint64_t command{};const auto status=api.grab->requestForceRelease(api.owner,&request,&command);
         if(status!=Status::Ok&&status!=Status::RequestQueued)spdlog::warn("Held NPC release refused: hand={} status={}",static_cast<unsigned>(state.hand),static_cast<unsigned>(status));
     }
-    void Runtime::releaseMovement() noexcept {
-        for(auto& held:_held)if(held.steering)release(held,loadedActor(held.form,held.handle));
-    }
     void Runtime::clear() noexcept {
-        releaseMovement();_held={};_hands={};_footCooldown=0;
+        for(auto& held:_held)release(held);
+        _held={};_hands={};_footCooldown=0;
     }
 
     void Runtime::update(Services& api,const ni::Frame& frame) {
@@ -214,7 +194,7 @@ namespace scissors::held_actors {
                     // The first hand on him steers; a new limb sets a new rest, and
                     // whether it is a foot (which is never led) goes with the limb.
                     if(!held->hands&&held->body!=state.primaryBodyId) {
-                        release(*held,actor);held->body=state.primaryBodyId;held->restValid=false;
+                        release(*held);held->body=state.primaryBodyId;held->restValid=false;
                         held->footHeld=footBone(api,state.primaryBodyId);
                     }
                     held->hands|=1u<<i;
@@ -262,11 +242,11 @@ namespace scissors::held_actors {
         for(auto& held:_held) {
             if(!held.form)continue;
             auto* actor=liveActor(held.form);
-            if(!actor||actor->GetHandle()!=held.handle){release(held,loadedActor(held.form,held.handle));held={};continue;}
+            if(!actor||actor->GetHandle()!=held.handle){release(held);held={};continue;}
             // A pending knockdown pushes once ROCK's hold has ended, so the
             // native ragdoll never takes bodies ROCK still drives.
             if(held.pendingKnock>0) {
-                held.pendingKnock-=delta;release(held,actor);
+                held.pendingKnock-=delta;release(held);
                 if(held.hands&&held.pendingKnock>0)continue;
                 if(!held.hands)knockDown(actor,actor->GetPosition()-player->GetPosition(),0.0f,held.knockReason);
                 else spdlog::warn("Held NPC {:08X} {} skipped: the hand did not let go",held.form,held.knockReason);
@@ -278,8 +258,8 @@ namespace scissors::held_actors {
             held.grabbedSeconds=std::clamp(held.grabbedSeconds,0.0f,kMaxGrabSeconds);
             const bool teammate=RE::IsPlayerTeammate(*actor);
             const bool hostile=actor->GetHostileToActor(player);
-            // Hostile actors fight instead of being led.
-            if(touched&&!hostile)steer(held,actor,origin,api.settings.heldNpcFacesPlayer);else release(held,actor);
+            // Calm or hostile, he goes where the hand takes him; a hostile one fights on.
+            if(touched)steer(api,held,actor,origin,api.settings.heldNpcFacesPlayer);else release(held);
             if(!teammate) {
                 const auto previous=held.mood;
                 switch(held.mood) {
@@ -291,7 +271,6 @@ namespace scissors::held_actors {
                 case Mood::VeryMiffed:
                     if(held.grabbedSeconds<=kVeryMiffedSeconds)held.mood=Mood::Miffed;
                     else if(held.grabbedSeconds>kAssaultSeconds&&!hostile) {
-                        release(held,actor);
                         assaultAlarm(actor,player,false);
                         if(actor->currentProcess&&!(actor->niFlags.flags&kNoCombatFlag))startCombat(actor->currentProcess,actor,player,nullptr);
                         held.mood=Mood::Assaulted;

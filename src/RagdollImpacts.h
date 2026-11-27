@@ -36,6 +36,8 @@ namespace scissors::ragdoll_impacts {
         void update(Services&,const ni::Frame&);
         // ROCK's Retire: queued shots belong to the world that ended.
         void clear() noexcept;
+        // The balance of the NPCs it drives, for what holds one (hands, blades).
+        stumbles::Runtime& balance() noexcept {return _stumbles;}
         struct Shot; // one queued shot (RagdollImpacts.cpp)
     private:
         // Update thread only; reported every few seconds.

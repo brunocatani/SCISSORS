@@ -261,7 +261,7 @@ namespace scissors::ragdoll_impacts {
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         _detailBudget=(std::min)(kDetailBurst,_detailBudget+delta*kDetailPerSecond);
         follow(api,delta);
-        _stumbles.update(frame,stumbling.load(std::memory_order_acquire)&&enabled.load(std::memory_order_acquire));
+        _stumbles.update(frame);
         std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
         const auto died=active_ragdoll::takeDeaths(deaths);
         const bool falling=enabled.load(std::memory_order_acquire)&&api.settings.deathFalls;

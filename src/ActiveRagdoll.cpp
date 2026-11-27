@@ -371,12 +371,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // of being matched back to the animation within a few steps.
         constexpr float kLooseGainScale=0.05f;
         // Reactions, per owner (published by Update, read by the move and
-        // drive hooks). Root authority: whether he is steered and his world
-        // velocity (x, y float bits). Pose authority: the plan's floats under
+        // drive hooks). Root authority: whether he is steered, his world
+        // velocity (x, y float bits), his turn rate (float bits) and whether
+        // he may start attacks. Pose authority: the plan's floats under
         // a sequence counter (odd while Update writes), whether a plan is
         // active, and the animation skeleton the drive found the leg bones of.
         std::array<std::atomic<bool>,Runtime::kActorCapacity> steered{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> steerVelocity{};
+        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> steerTurn{};
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> steerAttacks{};
         // Per owner, from Update: his root's horizontal world velocity, smoothed
         // over a few updates (x, y float bits), so a stagger starts from it.
         constexpr float kRootVelocitySmoothing=0.25f;
@@ -1440,8 +1443,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         }
         // Root authority: the actor's own move, for every actor. A steered
         // owner's step is replaced by his steering velocity in his own frame,
-        // and his heading is kept; then the move runs as the engine called it
-        // (through his vtable, as the hooked call did).
+        // and his turn by the steering's (zero keeps his heading); then the
+        // move runs as the engine called it (through his vtable, as the
+        // hooked call did).
         void steeredMove(RE::Actor* actor,float delta,float* displacement,float* rotation) noexcept {
             const auto key=reinterpret_cast<std::uintptr_t>(actor);
             for(std::size_t i=0;key&&displacement&&i<ownedActors.size();++i) {
@@ -1451,7 +1455,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     const float x=bitsFloat(static_cast<std::uint32_t>(packed)),y=bitsFloat(static_cast<std::uint32_t>(packed>>32));
                     const float heading=actor->data.angle.z,c=std::cos(heading),s=std::sin(heading);
                     displacement[0]=(x*c-y*s)*delta;displacement[1]=(x*s+y*c)*delta;
-                    if(rotation)rotation[2]=0.0f;
+                    if(rotation)rotation[2]=bitsFloat(steerTurn[i].load(std::memory_order_relaxed))*delta;
                     steeredMoves.fetch_add(1,std::memory_order_relaxed);
                 }
                 const float step=std::sqrt(displacement[0]*displacement[0]+displacement[1]*displacement[1]);
@@ -1479,7 +1483,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 bool attack=false;
                 for(const auto& start:attackActions)attack|=action&&start.load(std::memory_order_relaxed)==action;
                 if(!attack)break;
-                if(steered[i].load(std::memory_order_acquire)){refusedAttacks.fetch_add(1,std::memory_order_relaxed);traceRefused[i].fetch_add(1,std::memory_order_relaxed);return false;}
+                if(steered[i].load(std::memory_order_acquire)&&!steerAttacks[i].load(std::memory_order_relaxed)){refusedAttacks.fetch_add(1,std::memory_order_relaxed);traceRefused[i].fetch_add(1,std::memory_order_relaxed);return false;}
                 passedAttacks.fetch_add(1,std::memory_order_relaxed);traceAttacks[i].fetch_add(1,std::memory_order_relaxed);
                 break;
             }
@@ -2715,12 +2719,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(owner>=Runtime::kActorCapacity)return {};
         return {bitsFloat(watchNow[owner].load(std::memory_order_relaxed)),bitsFloat(watchPeak[owner].load(std::memory_order_relaxed))};
     }
-    bool steer(const void* actor,const RE::NiPoint3* velocity) noexcept {
+    bool steer(const void* actor,const Steering* steering) noexcept {
         const auto owner=ownerIndex(actor);
         if(owner>=Runtime::kActorCapacity||!steeringReady)return false;
-        if(!velocity){steered[owner].store(false,std::memory_order_release);return true;}
-        if(!std::isfinite(velocity->x)||!std::isfinite(velocity->y))return false;
-        steerVelocity[owner].store(std::uint64_t{floatBits(velocity->x)}|(std::uint64_t{floatBits(velocity->y)}<<32),std::memory_order_relaxed);
+        if(!steering){steered[owner].store(false,std::memory_order_release);return true;}
+        if(!std::isfinite(steering->velocity.x)||!std::isfinite(steering->velocity.y)||!std::isfinite(steering->turn))return false;
+        steerVelocity[owner].store(std::uint64_t{floatBits(steering->velocity.x)}|(std::uint64_t{floatBits(steering->velocity.y)}<<32),std::memory_order_relaxed);
+        steerTurn[owner].store(floatBits(steering->turn),std::memory_order_relaxed);
+        steerAttacks[owner].store(steering->attacks,std::memory_order_relaxed);
         steered[owner].store(true,std::memory_order_release);
         return true;
     }

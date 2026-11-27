@@ -4,6 +4,7 @@
 #include "Configuration.h"
 #include "Decals.h"
 #include "PhysicalMeleePolicy.h"
+#include "ShotStumbles.h"
 #include "Telemetry.h"
 #include <RE/Bethesda/Actor.h>
 #include <RPS/Runtime/PhysicsApi.h>
@@ -502,6 +503,16 @@ namespace scissors {
                 release(api,"torn-out");return;
             }
         }
+        // Past his skin the blade holds him as a hand on a limb does: his
+        // balance keeps his root where the wound stays on the hand's blade
+        // (stumbles::Runtime::hold), so he neither walks nor runs off it and
+        // goes where the blade takes him. Only the hand moves the blade along
+        // itself. A hand faster than his feet still tears it out (above).
+        if(axial&&inSkin>0&&_stage>=Stage::Skin&&api.balance&&std::isfinite(lateralDistance))
+            if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR) {
+                auto* actor=static_cast<RE::Actor*>(reference);
+                api.balance->hold(actor,_slot==0?stumbles::Holder::BladeRight:stumbles::Holder::BladeLeft,sum(actor->GetPosition(),lateral),{});
+            }
         _pushing=false;
         if(axial&&inSkin>0&&(targetBody.flags&6)==2&&std::isfinite(lateralDistance)&&lateralDistance>0.05f) {
             // Under blade authority the physics step pins him (pin).

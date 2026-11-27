@@ -95,9 +95,14 @@ namespace scissors::active_ragdoll {
     // +0x568, the early route's or the deferred late one) goes at this horizontal world
     // velocity (game units per second) instead of the AI's step, through his
     // character controller, so walls and other actors still stop and push
-    // him; his facing is kept and he starts no attack (bindActions). Null
-    // ends it. False: not owned or unavailable.
-    bool steer(const void* actor,const RE::NiPoint3* velocity) noexcept;
+    // him, whatever his AI, his package or his animation wants (a hostile
+    // NPC in combat too). His heading turns at `turn` (radians per second;
+    // zero keeps his facing) instead of the AI's turn. Unless `attacks`, he
+    // starts no attack (bindActions): a stagger is no time to aim, while an
+    // NPC held by a hand or a blade fights on. Null ends it. False: not
+    // owned or unavailable.
+    struct Steering {RE::NiPoint3 velocity{};float turn{};bool attacks{};};
+    bool steer(const void* actor,const Steering* steering) noexcept;
     // Pose authority: a procedural pose the drive targets in place of the
     // animation's, blended by weight. Model space of the actor's skeleton
     // (+x right, +y forward, +z up, game units at scale 1); feet are indexed

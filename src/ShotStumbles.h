@@ -7,7 +7,8 @@
 
 namespace RE { class Actor; class NiAVObject; }
 
-// Balance of active ragdolls hit by shots (ActiveRagdollShotStumbles).
+// Balance of active ragdolls: pushed by shots (ActiveRagdollShotStumbles) and
+// held by hands and blades (always, with the active ragdoll).
 // Each shot pushes the NPC's body along the shot: a velocity from the hit's
 // damage, the share of the struck limb that reaches his balance (body and
 // legs most, arms least) and the mass of his ragdoll. The body travels on
@@ -31,16 +32,40 @@ namespace RE { class Actor; class NiAVObject; }
 // leg hit sinks him as the knee gives; a struck arm drops, since a loosened arm
 // has no weight to droop with. While he steps, the free arm goes out for balance.
 //
-// Thread model: ROCK's NativeInteraction Update, after the shot impulses and
-// outside the world lock. A hand that holds him (movement lead) ends it.
+//
+// A hand on one of his limbs or a blade in him holds that same body (hold):
+// instead of braking, the body is drawn to where the holder wants his root,
+// as fast as that place moves, and his feet catch it the same way, so he
+// goes where he is pulled or pushed and nowhere else. This is the whole of
+// a hold: root authority replaces his own step, so no package, idle, bump
+// reaction, flight or fight walks him off a hand or a blade. A request to
+// his movement controller (planner direct control) did: it lost to every
+// animation-driven idle and to combat, and a held NPC walked away while the
+// hand fell behind. A held NPC still attacks; let go, the body brakes and he
+// catches himself, so one thrown aside staggers on. A skeleton whose legs
+// the drive cannot pose (a creature's) is held by its root alone.
+//
+// Thread model: ROCK's NativeInteraction callbacks on the frame thread
+// (Update for pushes, hands and the step; the weapon update for blades),
+// outside the world lock.
 namespace scissors::stumbles {
+    // What holds him: his root follows the mean of what each wants.
+    enum class Holder : std::uint8_t {Hands,BladeRight,BladeLeft,Count};
     class Runtime {
     public:
         // One applied hit: travel direction (game axes), damage, struck limb
         // name (null: body), the ragdoll's total mass (kg, 0: unknown), where it landed.
         void push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,const RE::NiPoint3& point) noexcept;
-        void update(const ni::Frame& frame,bool enabled) noexcept;
-        // World retire, disconnect and off: every stagger ends at once.
+        // Every update while the holder has him: where it wants his root
+        // (world; the height is ignored) and how fast that place moves (game
+        // units per second). face: the heading he turns to; null keeps his
+        // facing. It lapses kHoldLapseSeconds after the last call. Only an
+        // actor the active ragdoll owns is held.
+        void hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face=nullptr) noexcept;
+        // Every update. A stagger under way when shot stumbles are turned off
+        // still ends by itself; the setting only stops new pushes (the caller's).
+        void update(const ni::Frame& frame) noexcept;
+        // World retire and disconnect: every stagger and hold ends at once.
         void clear() noexcept;
     private:
         struct Foot {
@@ -78,12 +103,23 @@ namespace scissors::stumbles {
             int clutchArm{-1};
             RE::NiAVObject* woundNode{};                // a bone node of that 3D
             RE::NiPoint3 woundLocal{};                  // where the wrist goes, on that bone
+            // Holds: each holder's latest wish and how long ago it came; the
+            // mean of the live ones (held), and the heading he turns to.
+            struct Tether {RE::NiPoint3 root{},velocity{};float age{1.0e9f};};
+            std::array<Tether,static_cast<std::size_t>(Holder::Count)> tethers{};
+            RE::NiPoint3 tether{},tetherVelocity{};
+            float face{},stanceHeading{};
+            bool held{},faces{};
+            bool legs{true};                            // the drive poses his legs; else he is moved by his root alone
         };
         Body* find(const void* actor,std::uint32_t form) noexcept;
         void react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept;
-        bool begin(Body& body,RE::Actor* actor) noexcept;
+        // legs: his legs must be posable (a stagger steps or does not start);
+        // a hold without them moves his root alone.
+        bool begin(Body& body,RE::Actor* actor,bool legs,const char* cause) noexcept;
         void step(Body& body,const RE::NiPoint3& root,float heading,float delta) noexcept;
-        void publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float delta) noexcept;
+        // rootVelocity, turn, attacks: his root authority this update (active_ragdoll::Steering).
+        void publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float turn,bool attacks,float delta) noexcept;
         void end(Body& body,RE::Actor* actor,const char* why) noexcept;
         std::array<Body,8> _bodies{};
         float _logBudget{};

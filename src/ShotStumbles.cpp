@@ -1,6 +1,5 @@
 #include "ShotStumbles.h"
 #include "ActiveRagdoll.h"
-#include "ActorMovement.h"
 #include "Decals.h"
 #include <RE/Fallout.h>
 #include <spdlog/spdlog.h>
@@ -56,6 +55,25 @@ namespace scissors::stumbles {
         // The root follows the body (correction gain per second); a body
         // this far ahead of the root has met an obstacle that stops it.
         constexpr float kRootGain=10.0f,kMaxRootGame=250.0f,kBlockedGame=8.0f;
+        // A hold (a hand on a limb, a blade in him). His root may stand
+        // kHoldSlackGame from where the holder wants it before he is moved:
+        // a limb gives that much, and a hand never holds still. Past it the
+        // body goes there at kHoldGain per second of the rest, never faster
+        // than it can stop again at kHoldAccelGame (so it arrives, without
+        // swinging past) nor than a run, plus the speed that place itself
+        // moves at; its own velocity changes at most kHoldAccelGame, which is
+        // what a yank feels of his weight. A wish lapses kHoldLapseSeconds
+        // after the holder last gave it.
+        constexpr float kHoldSlackGame=6.0f,kHoldGain=5.0f,kHoldAccelGame=600.0f,kHoldMaxGame=350.0f,kHoldLapseSeconds=0.1f;
+        // The root keeps up with a held body at a run, and a swing foot
+        // reaches farther the faster he is taken, past a stagger's speeds.
+        constexpr float kMaxHeldRootGame=420.0f,kStepReachPerSpeed=0.2f;
+        // Turning to face (HeldNpcFacesPlayer): radians per second for each
+        // radian off, at most kTurnMax; his feet step back under him once he
+        // has turned kStanceTurn from the heading his stance was taken at.
+        constexpr float kTurnGain=4.0f,kTurnMax=3.0f,kStanceTurn=0.4f;
+        // A push on a held body is a stagger for this long: he does not attack through it.
+        constexpr float kHeldStaggerSeconds=1.0f;
         // Pose: blend in fast (the feet start where they stand), out slowly.
         constexpr float kWeightInSeconds=0.08f,kWeightOutSeconds=0.35f;
         // The pelvis sinks while stepping (knees bend), more when faster.
@@ -151,14 +169,21 @@ namespace scissors::stumbles {
         return nullptr;
     }
 
-    bool Runtime::begin(Body& body,RE::Actor* actor) noexcept {
+    bool Runtime::begin(Body& body,RE::Actor* actor,bool legs,const char* cause) noexcept {
         auto* root=actor->Get3D();
+        if(!root)return false;
         const auto ankles=ankleNodes(root);
-        if(!root||!ankles[kRight]||!ankles[kLeft])return false;
+        body.legs=ankles[kRight]&&ankles[kLeft]&&active_ragdoll::poseReady(actor);
+        if(legs&&!body.legs)return false;
         const auto position=actor->GetPosition();const float heading=actor->data.angle.z;
         body.root=reinterpret_cast<std::uintptr_t>(root);body.ankles=ankles;
         body.scale=root->world.scale>0.1f&&std::isfinite(root->world.scale)?root->world.scale:1.0f;
-        body.centre=flat(position);body.start=body.centre;
+        body.centre=flat(position);body.start=body.centre;body.stanceHeading=heading;
+        if(!body.legs) {
+            body.velocity=flat(active_ragdoll::rootVelocity(actor));
+            spdlog::info("Balance taken ({}): actor={:08X} by his root alone, the drive has no pose of his legs",cause,body.form);
+            return true;
+        }
         float height=0.0f;
         for(std::size_t s=0;s<2;++s){body.feet[s]={};body.feet[s].at=worldOf(ankles[s]);height+=body.feet[s].at.z-position.z;}
         body.ankleHeight=std::clamp(height*0.5f,2.0f,14.0f);
@@ -179,7 +204,7 @@ namespace scissors::stumbles {
         body.stanceWidth=stride?kPlainWidthGame:length(flat(body.feet[kRight].at-body.feet[kLeft].at));
         body.stanceSlack=stride?0.0f:outside(body.centre-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at);
         body.lastSwing=static_cast<int>(actor->GetFormID()&1u); // uneven: which foot moves first varies by actor
-        spdlog::info("Shot stagger began: actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg, moving {:.2f}m/s",body.form,
+        spdlog::info("Balance taken ({}): actor={:08X} feet {:.0f} units apart, ankles {:.1f} above the root, facing {:.0f}deg, moving {:.2f}m/s",cause,body.form,
             length(flat(body.feet[kRight].at-body.feet[kLeft].at)),body.ankleHeight,heading*kDegrees,moving/kUnitsPerMetre);
         return true;
     }
@@ -187,7 +212,7 @@ namespace scissors::stumbles {
     void Runtime::end(Body& body,RE::Actor* actor,const char* why) noexcept {
         (void)active_ragdoll::steer(body.actor,nullptr);(void)active_ragdoll::pose(body.actor,nullptr);
         const float moved=actor?length(flat(actor->GetPosition()-body.start)):0.0f;
-        spdlog::info("Shot stagger ended: actor={:08X} moved {:.0f}cm in {:.0f}ms, {} steps, peak {:.2f}m/s, {} pushes, foot slip {:.1f}cm ({})",body.form,
+        spdlog::info("Balance given back: actor={:08X} moved {:.0f}cm in {:.0f}ms, {} steps, peak {:.2f}m/s, {} pushes, foot slip {:.1f}cm ({})",body.form,
             moved*100.0f/kUnitsPerMetre,body.elapsed*1000.0f,body.steps,body.peak/kUnitsPerMetre,body.pushes,body.slip*100.0f/kUnitsPerMetre,why);
         body={};
     }
@@ -229,21 +254,22 @@ namespace scissors::stumbles {
         const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*Configuration::instance().tuning(config::Number::StumbleForce);
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
-            if(added<kMinPushGame||active_ragdoll::seated(actor)||movement::leads(actor->GetFormID()))return;
+            if(added<kMinPushGame||active_ragdoll::seated(actor))return;
             if(!active_ragdoll::steering())return;
-            if(!active_ragdoll::poseReady(actor)) {
-                if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger of {:08X} refused: the drive has no full pose of his legs",actor->GetFormID());}
-                return;
-            }
             for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
             if(!body)return;
-            if(!begin(*body,actor)){spdlog::info("Shot stagger of {:08X} refused: his foot nodes were not found",actor->GetFormID());*body={};return;}
+            if(!begin(*body,actor,true,"shot")) {
+                if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger of {:08X} refused: the drive has no full pose of his legs",actor->GetFormID());}
+                *body={};return;
+            }
         }
         body->velocity+=along*added;body->pushed=along;++body->pushes;body->sincePush=0.0f;body->ending=false;
-        react(*body,actor,limb,damage,point,along);
+        // A body held by its root alone is only carried along.
+        if(body->legs)react(*body,actor,limb,damage,point,along);
         body->whip=(std::min)(kMaxWhip,body->whip+added*kWhipPerSpeed);
         float speed=length(body->velocity);
-        const bool capped=speed>kMaxPushGame;
+        // A held body's speed is the hold's to bring back (step).
+        const bool capped=!body->held&&speed>kMaxPushGame;
         if(capped){body->velocity*=kMaxPushGame/speed;speed=kMaxPushGame;}
         body->peak=(std::max)(body->peak,speed);
         if(_logBudget>=1.0f) {
@@ -257,15 +283,33 @@ namespace scissors::stumbles {
     void Runtime::step(Body& body,const RE::NiPoint3& root,float heading,float delta) noexcept {
         // A body ahead of the root has met what stopped the character
         // controller (a wall, another actor): it loses the speed into it.
-        const auto ahead=flat(body.centre-root);const float gap=length(ahead);
-        if(gap>kBlockedGame) {
+        // The root is moved an update after the body, so at a run it trails
+        // by two updates' travel without anything in its way.
+        const auto ahead=flat(body.centre-root);const float gap=length(ahead),blocked=kBlockedGame+2.0f*length(body.velocity)*delta;
+        if(gap>blocked) {
             const auto normal=ahead*(1.0f/gap);const float into=dot(body.velocity,normal);
             if(into>0.0f)body.velocity-=normal*into;
-            body.centre=flat(root)+normal*kBlockedGame;
+            body.centre=flat(root)+normal*blocked;
         }
         float speed=length(body.velocity);
-        if(speed>0.0f){body.velocity*=(std::max)(0.0f,speed-kBrakeGame*delta)/speed;speed=length(body.velocity);}
+        if(body.held) {
+            // Drawn to where the holders want his root, as fast as that place
+            // moves; within the slack he only loses what speed he has.
+            const auto off=flat(body.tether-body.centre);const float far=length(off),past=far-kHoldSlackGame;
+            RE::NiPoint3 wanted{};
+            if(past>0.0f) {
+                const float closing=(std::min)({past*kHoldGain,std::sqrt(2.0f*kHoldAccelGame*past),kHoldMaxGame});
+                wanted=off*(closing/far)+body.tetherVelocity*(std::min)(1.0f,past/kHoldSlackGame);
+                if(const float size=length(wanted);size>kHoldMaxGame)wanted*=kHoldMaxGame/size;
+            }
+            const auto change=wanted-body.velocity;const float size=length(change),most=kHoldAccelGame*delta;
+            body.velocity=size>most?body.velocity+change*(most/size):wanted;
+            speed=length(body.velocity);
+            body.peak=(std::max)(body.peak,speed);
+        }
+        else if(speed>0.0f){body.velocity*=(std::max)(0.0f,speed-kBrakeGame*delta)/speed;speed=length(body.velocity);}
         body.centre+=body.velocity*delta;
+        if(!body.legs)return;
         const auto forward=forwardOf(heading),right=rightOf(heading);
         const auto along=unit(body.velocity);
         // Each foot's place around the body, in his stance.
@@ -279,7 +323,8 @@ namespace scissors::stumbles {
             at+=inStance(foot);
             const float across=dot(flat(at-stance),right)*sideOf(foot);
             if(across<kMinWidthGame)at+=right*(sideOf(foot)*(kMinWidthGame-across));
-            auto reach=flat(at-stance);const float far=length(reach),limit=(std::max)(kMaxStepGame,body.stanceWidth);
+            auto reach=flat(at-stance);const float far=length(reach);
+            const float limit=(std::max)(kMaxStepGame+kStepReachPerSpeed*(std::max)(0.0f,speed-kMaxPushGame),body.stanceWidth);
             if(far>limit)at=flat(stance)+reach*(limit/far);
             at.z=root.z+body.ankleHeight;
             return at;
@@ -332,6 +377,9 @@ namespace scissors::stumbles {
                 return;
             }
         }
+        // Turned to face (a hold's `face`) with his feet still where they
+        // stood: they come back under him.
+        if(std::fabs(std::remainder(heading-body.stanceHeading,6.2831853f))>kStanceTurn){body.stanceHeading=heading;body.settled=false;body.settleSteps=0;}
         // Slowing down: each foot comes back to its place in his stance around
         // the body, the one farther from it first, at most one step each.
         if(speed<kSettleSpeedGame&&!body.settled) {
@@ -344,12 +392,15 @@ namespace scissors::stumbles {
             if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling");return;}
             body.settled=true;
         }
-        // A hand on the wound or an arm hanging finishes before he is himself again.
-        if(speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled&&body.armHold[kRight]<=0.0f&&body.armHold[kLeft]<=0.0f){body.ending=true;body.reason="caught himself";}
+        // A hand on the wound or an arm hanging finishes before he is himself
+        // again. A held body is his until the hold lapses.
+        if(!body.held&&speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled&&body.armHold[kRight]<=0.0f&&body.armHold[kLeft]<=0.0f){body.ending=true;body.reason="caught himself";}
     }
 
-    void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float delta) noexcept {
+    void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float turn,bool attacks,float delta) noexcept {
         body.weight=std::clamp(body.weight+(body.ending?-delta/kWeightOutSeconds:delta/kWeightInSeconds),0.0f,1.0f);
+        const active_ragdoll::Steering steering{rootVelocity,turn,attacks};
+        if(!body.legs){(void)active_ragdoll::steer(actor,&steering);return;}
         const float speed=length(body.velocity);
         const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
         body.buckle*=std::exp(-delta/kBuckleSeconds);
@@ -395,14 +446,27 @@ namespace scissors::stumbles {
         active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{0.0f,0.0f},
             body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets};
         (void)active_ragdoll::pose(actor,&plan);
-        (void)active_ragdoll::steer(actor,&rootVelocity);
+        (void)active_ragdoll::steer(actor,&steering);
         // Evidence: how far a planted foot's ragdoll drifts from where it landed.
         if(w>0.99f)for(std::size_t i=0;i<2;++i)if(!body.feet[i].swinging&&body.ankles[i])
             body.slip=(std::max)(body.slip,length(flat(worldOf(body.ankles[i])-body.feet[i].at)));
     }
 
-    void Runtime::update(const ni::Frame& frame,bool enabled) noexcept {
-        if(!enabled){clear();return;}
+    void Runtime::hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face) noexcept {
+        if(!actor||holder>=Holder::Count||!active_ragdoll::owns(actor)||!active_ragdoll::steering())return;
+        if(!std::isfinite(root.x)||!std::isfinite(root.y)||!std::isfinite(velocity.x)||!std::isfinite(velocity.y)||(face&&!std::isfinite(*face)))return;
+        auto* body=find(actor,actor->GetFormID());
+        if(!body) {
+            for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
+            if(!body)return;
+            if(!begin(*body,actor,false,"hold")){*body={};return;}
+        }
+        body->tethers[static_cast<std::size_t>(holder)]={flat(root),flat(velocity),0.0f};
+        if(holder==Holder::Hands){body->faces=face!=nullptr;if(face)body->face=*face;}
+        // A body on its way out (caught himself, or let go a moment ago) is taken again.
+        body->ending=false;
+    }
+    void Runtime::update(const ni::Frame& frame) noexcept {
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _logBudget=(std::min)(kLogBurst,_logBudget+delta*kLogPerSecond);
@@ -410,19 +474,37 @@ namespace scissors::stumbles {
             if(!body.actor)continue;
             auto* actor=owned(body.actor,body.form);
             if(!actor||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=body.root){end(body,nullptr,"no longer an active ragdoll");continue;}
-            if(movement::leads(body.form)){end(body,actor,"a hand holds him");continue;}
+            // The holders that still have him, and the mean of what they want.
+            RE::NiPoint3 wanted{},wantedVelocity{};float live=0.0f;
+            for(auto& tether:body.tethers) {
+                tether.age+=delta;
+                if(tether.age<=kHoldLapseSeconds){wanted+=tether.root;wantedVelocity+=tether.velocity;live+=1.0f;}
+            }
+            const bool was=body.held;
+            body.held=live>0.0f;
+            if(body.held){body.tether=wanted*(1.0f/live);body.tetherVelocity=wantedVelocity*(1.0f/live);}
+            else if(was) {
+                // Let go: he keeps the speed he was taken at and catches himself as after a push.
+                body.sincePush=0.0f;body.faces=false;
+                if(const float speed=length(body.velocity);speed>kMaxPushGame)body.velocity*=kMaxPushGame/speed;
+                if(!body.legs){body.ending=true;body.reason="let go";}
+            }
             const auto root=actor->GetPosition();const float heading=actor->data.angle.z;
             body.elapsed+=delta;body.sincePush+=delta;
             step(body,root,heading,delta);
-            if(!body.ending&&body.sincePush>kBackstopSeconds){body.ending=true;body.velocity={};body.reason="backstop: still stepping at the time limit";}
+            if(!body.held&&!body.ending&&body.sincePush>kBackstopSeconds){body.ending=true;body.velocity={};body.reason="backstop: still stepping at the time limit";}
             const auto toCentre=flat(body.centre-root)*kRootGain;
             auto velocity=body.ending?toCentre:body.velocity+toCentre;
-            if(const float size=length(velocity);size>kMaxRootGame)velocity*=kMaxRootGame/size;
-            publish(body,actor,root,heading,velocity,delta);
-            if(body.ending&&body.weight<=0.0f)end(body,actor,body.reason);
+            const float fastest=body.held?kMaxHeldRootGame:kMaxRootGame;
+            if(const float size=length(velocity);size>fastest)velocity*=fastest/size;
+            const float turn=body.held&&body.faces?std::clamp(std::remainder(body.face-heading,6.2831853f)*kTurnGain,-kTurnMax,kTurnMax):0.0f;
+            // Held, he fights on, but for the moment a push staggers him.
+            const bool attacks=body.held&&(body.pushes==0||body.sincePush>kHeldStaggerSeconds);
+            publish(body,actor,root,heading,velocity,turn,attacks,delta);
+            if(body.ending&&body.weight<=0.0f)end(body,actor,body.reason?body.reason:"caught himself");
         }
     }
     void Runtime::clear() noexcept {
-        for(auto& body:_bodies)if(body.actor)end(body,nullptr,"stumbles off");
+        for(auto& body:_bodies)if(body.actor)end(body,nullptr,"cleared");
     }
 }

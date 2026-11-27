@@ -11,6 +11,8 @@
 #include "WorldDraw.h"
 #include <RE/NetImmerse/NiTransform.h>
 
+namespace scissors::stumbles { class Runtime; }
+
 namespace scissors {
     namespace ni=rock::api::native_interaction;
     namespace math=rock::transform_math;
@@ -24,6 +26,9 @@ namespace scissors {
         const rock::api::collision::Api* collision{}; // World raycasts for blood spatter; optional.
         const rock::api::grab::Api* grab{}; // Which hand holds a live NPC, and letting go; optional.
         const rock::api::touch::Api* touch{}; // Hands latch onto power armor wearers; optional.
+        // The balance of the NPCs the active ragdoll drives, for what holds
+        // one (a hand, a blade). Frame-thread callbacks only.
+        stumbles::Runtime* balance{};
         havok::Runtime havok;
         WorldDraw draw;
         Settings settings;

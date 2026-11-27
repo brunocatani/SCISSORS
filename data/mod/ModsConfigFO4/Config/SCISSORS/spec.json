@@ -248,7 +248,7 @@
               "type": "switcher",
               "valueType": "bool",
               "text": "Held NPC Faces You",
-              "help": "A held NPC led by your hand keeps facing you and steps whichever way the hand takes him. Off: he turns toward where he walks.",
+              "help": "A held NPC turns to face you while your hand takes him along. Off: he keeps the way he was facing.",
               "default": false,
               "storage": { "path": ["ActiveRagdoll", "HeldNpcFacesPlayer"] }
             },

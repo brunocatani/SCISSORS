@@ -129,6 +129,7 @@ namespace scissors {
         }
         void registerExtension() {
             ni::Callbacks callbacks{};callbacks.context=this;
+            _services.balance=&_impacts.balance();
             callbacks.update=[](const ni::Frame* frame,void* value) noexcept {
                 auto& app=self(value);
                 app.run([&] {
@@ -216,9 +217,6 @@ namespace scissors {
             else if(status!=Status::NotReady&&!_registrationFailureLogged){_registrationFailureLogged=true;spdlog::error("Native interaction registration rejected: status={}",static_cast<unsigned>(status));}
         }
     public:
-        // The movement controller saves its mode: nobody is saved led by a
-        // hand or a stumble (a stumble takes him again next update).
-        void saving() noexcept {run([&]{_held.releaseMovement();movement::releaseAll();},true);}
         // Any thread (F4SE delivers loads off the game thread): the next frame clears the old session.
         void sessionChanged() noexcept {_sessionChanged.store(true,std::memory_order_release);}
         // Load time; without it NPC bodies stay off while other features run.
@@ -284,8 +282,7 @@ namespace scissors {
         // Every plugin's DLL is loaded: Mods Config FO4 VR, when installed, takes SCISSORS' client.
         case F4SE::MessagingInterface::kPostLoad:mods_config_client::connect();break;
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();weapon_blood::install();gore_insides::prepare();movement::bindNames();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
-        case F4SE::MessagingInterface::kPreSaveGame:runtime().saving();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();weapon_blood::install();gore_insides::prepare();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;
         case F4SE::MessagingInterface::kGameLoaded:
@@ -340,7 +337,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         (void)scissors::passive_npcs::install();
         // Optional: a failed preflight leaves ActiveRagdoll without effect.
         (void)scissors::active_ragdoll::install();
-        // Optional: a failed preflight leaves held NPCs off.
+        // Optional: a failed preflight leaves held NPCs without knockdowns.
         (void)scissors::movement::install();
         // Optional: a failed preflight leaves held NPCs unaffected.
         (void)scissors::held_actors::install();
