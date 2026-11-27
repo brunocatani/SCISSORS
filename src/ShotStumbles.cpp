@@ -65,9 +65,37 @@ namespace scissors::stumbles {
         // what a yank feels of his weight. A wish lapses kHoldLapseSeconds
         // after the holder last gave it.
         constexpr float kHoldSlackGame=6.0f,kHoldGain=5.0f,kHoldAccelGame=600.0f,kHoldMaxGame=350.0f,kHoldLapseSeconds=0.1f;
-        // The root keeps up with a held body at a run, and a swing foot
-        // reaches farther the faster he is taken, past a stagger's speeds.
-        constexpr float kMaxHeldRootGame=420.0f,kStepReachPerSpeed=0.2f;
+        // The root keeps up with a held body at a run.
+        constexpr float kMaxHeldRootGame=420.0f;
+        // A held body is taken along at a speed that lasts, so he walks
+        // rather than catches a fall. Judged as a fall (a foot moves once the
+        // body's stopping place has left his feet, to where a braking body
+        // stops) he first moved 0.4-0.6 s after the body, by which time it
+        // stood a leg's length ahead of his feet, and then stepped at one
+        // fixed 0.36 s beat whatever his speed, his planted foot dragged up
+        // to 35 cm. A walk at speed v takes a step every kGaitPeriod at 1 m/s,
+        // sooner the faster (by the cube root of the speed, within
+        // kGaitMinPeriod and kGaitMaxPeriod), each v x period long, the foot
+        // in the air kSwingShare of the period. A foot leaves when his feet
+        // would stand, by the time it lands, kGaitTrail of a step (at least
+        // kGaitMinTrailGame) behind the body: at once when he is first
+        // pulled, and at a walk's rhythm after. It lands kGaitLead of a step
+        // ahead of its place beside the body as that will be, at most
+        // kGaitReach steps (never over kMaxGaitStepGame, a leg's reach) from
+        // the other foot. A foot that leaves late swings up to kUrgentShare
+        // quicker, never under kMinSwingSeconds.
+        constexpr float kGaitPeriod=0.55f,kGaitMinPeriod=0.30f,kGaitMaxPeriod=0.68f,kSwingShare=0.75f;
+        constexpr float kGaitTrail=0.9f,kGaitMinTrailGame=7.0f,kGaitLead=0.6f,kGaitReach=1.3f,kMaxGaitStepGame=78.0f;
+        constexpr float kUrgentShare=0.4f,kMinSwingSeconds=0.16f,kMaxSwingSeconds=0.5f,kGaitWait=0.6f;
+        // No two steps alike: each one's length, time and lift vary by these shares.
+        constexpr float kVaryLength=0.12f,kVaryTime=0.1f,kVaryLift=0.25f;
+        // A swinging foot leaves toes down and comes in toes up, by up to
+        // kToePitch (radians) for a step of kToeStepGame or longer along his
+        // facing; a step backward the other way round, a side step flat.
+        // The foot peaks early in its swing (kLiftEarly), as a knee lifts it.
+        constexpr float kToePitch=0.4f,kToeStepGame=45.0f,kToeLanding=0.6f,kLiftEarly=0.7f;
+        // The hips ride highest over the standing foot, mid swing, and this much lower as a foot lands.
+        constexpr float kBobGame=1.5f;
         // Turning to face (HeldNpcFacesPlayer): radians per second for each
         // radian off, at most kTurnMax; his feet step back under him once he
         // has turned kStanceTurn from the heading his stance was taken at.
@@ -107,7 +135,18 @@ namespace scissors::stumbles {
         RE::NiPoint3 forwardOf(float heading){return {std::sin(heading),std::cos(heading),0.0f};}
         RE::NiPoint3 rightOf(float heading){return {std::cos(heading),-std::sin(heading),0.0f};}
         float sideOf(std::size_t foot){return foot==kRight?1.0f:-1.0f;}
-        float smoother(float t){t=std::clamp(t,0.0f,1.0f);return t*t*t*(t*(t*6.0f-15.0f)+10.0f);}
+        // A swing foot's travel: it leaves the ground already moving (faster
+        // than the body it has fallen behind, so it trails no farther once it
+        // has left) and comes to rest on it. Eased in from rest as well, each
+        // step was a separate move with a pause at both ends, and the foot
+        // fell another 15 units behind the body before it gained on it.
+        float eased(float t){t=std::clamp(t,0.0f,1.0f);return 0.6f*t*(2.0f-t)+0.4f*t*t*(3.0f-2.0f*t);}
+        // -1..1, the same for the same actor, step and salt.
+        float varied(std::uint32_t form,std::uint32_t step,std::uint32_t salt) {
+            std::uint32_t h=form*2654435761u^(step+1u)*2246822519u^salt*3266489917u;
+            h^=h>>15;h*=2246822519u;h^=h>>13;
+            return static_cast<float>(h&0xFFFFu)/32767.5f-1.0f;
+        }
         float approach(float value,float target,float delta,float seconds){return value+(target-value)*(1.0f-std::exp(-delta/seconds));}
         // Distance from p to the support (the line between two points), in the ground plane.
         float outside(const RE::NiPoint3& p,const RE::NiPoint3& a,const RE::NiPoint3& b) {
@@ -314,56 +353,94 @@ namespace scissors::stumbles {
         const auto along=unit(body.velocity);
         // Each foot's place around the body, in his stance.
         const auto inStance=[&](std::size_t foot){return right*body.stanceRight[foot]+forward*body.stanceForward[foot];};
-        // Where the swing foot lands, taking `time` to get there.
-        const auto target=[&](std::size_t foot,float time) {
+        // A held body's walk at this speed (the gait constants): how often a
+        // step comes, how long it is and how long its foot is in the air.
+        const float period=std::clamp(kGaitPeriod*std::cbrt(kUnitsPerMetre/(std::max)(speed,1.0f)),kGaitMinPeriod,kGaitMaxPeriod);
+        const float stride=speed*period,swingTime=kSwingShare*period;
+        // Where the swing foot lands, taking `time` to get there, its step
+        // `reach` times its usual length. A held body keeps its speed; a
+        // pushed one brakes and the foot lands kLeadShare of the way on to
+        // where it stops.
+        const auto target=[&](std::size_t foot,float time,float reach) {
             const auto& stance=body.feet[1-foot].at;
-            const float travel=speed>0.0f?(std::min)(time,speed/kBrakeGame):0.0f;
-            const float landing=(std::max)(0.0f,speed-kBrakeGame*time);
-            auto at=body.centre+along*(speed*travel-0.5f*kBrakeGame*travel*travel+kLeadShare*landing*landing/(2.0f*kBrakeGame));
+            RE::NiPoint3 at{};
+            if(body.held)at=body.centre+body.velocity*time+along*(kGaitLead*stride*reach);
+            else {
+                const float travel=speed>0.0f?(std::min)(time,speed/kBrakeGame):0.0f;
+                const float landing=(std::max)(0.0f,speed-kBrakeGame*time);
+                at=body.centre+along*(speed*travel-0.5f*kBrakeGame*travel*travel+reach*kLeadShare*landing*landing/(2.0f*kBrakeGame));
+            }
             at+=inStance(foot);
             const float across=dot(flat(at-stance),right)*sideOf(foot);
             if(across<kMinWidthGame)at+=right*(sideOf(foot)*(kMinWidthGame-across));
-            auto reach=flat(at-stance);const float far=length(reach);
-            const float limit=(std::max)(kMaxStepGame+kStepReachPerSpeed*(std::max)(0.0f,speed-kMaxPushGame),body.stanceWidth);
-            if(far>limit)at=flat(stance)+reach*(limit/far);
+            const auto apart=flat(at-stance);const float far=length(apart);
+            const float limit=(std::max)(body.held?std::clamp(kGaitReach*stride,kMaxStepGame,kMaxGaitStepGame):kMaxStepGame,body.stanceWidth);
+            if(far>limit)at=flat(stance)+apart*(limit/far);
             at.z=root.z+body.ankleHeight;
             return at;
         };
-        const auto duration=[&](float distance){return std::clamp(kStepSeconds-kStepSecondsPerSpeed*speed,kMinStepSeconds,kStepSeconds)+kStepSecondsPerUnit*distance;};
+        // How long the swing takes: a walk's step its share of the period,
+        // quicker by how late the foot leaves (0..1); a catch or settling
+        // step 0.2-0.3 s by its speed and length. `varies`: this step's own
+        // share, -1..1.
+        // A walk's step also lands before the other foot, standing meanwhile,
+        // has fallen kGaitWait of a step behind its place: his first step
+        // from a stand is a quick one, or the second foot waits a whole swing
+        // while the body leaves it.
+        const auto duration=[&](std::size_t foot,float distance,bool walk,float late,float varies) {
+            if(!walk)return (std::clamp(kStepSeconds-kStepSecondsPerSpeed*speed,kMinStepSeconds,kStepSeconds)+kStepSecondsPerUnit*distance)*(1.0f+kVaryTime*varies);
+            const float waiting=dot(flat(body.centre+inStance(1-foot)-body.feet[1-foot].at),along);
+            const float spare=(kGaitWait*stride-waiting)/(std::max)(speed,1.0f);
+            return std::clamp((std::min)(swingTime*(1.0f-kUrgentShare*late)*(1.0f+kVaryTime*varies),spare),kMinSwingSeconds,kMaxSwingSeconds);
+        };
         bool swinging=false;
         for(std::size_t s=0;s<2;++s) {
             auto& foot=body.feet[s];
             if(!foot.swinging)continue;
             foot.time+=delta;
             const float t=(std::min)(foot.time/foot.duration,1.0f);
-            // A later push moves the landing while the foot is still early in its swing.
-            if(t<0.6f){const auto again=target(s,foot.duration-foot.time);foot.to+=(again-foot.to)*(std::min)(1.0f,delta*10.0f);}
-            const auto across=foot.from+(foot.to-foot.from)*smoother(t);
-            foot.at={across.x,across.y,root.z+body.ankleHeight+foot.lift*std::sin(3.14159265f*t)};
-            if(t>=1.0f){foot.at=foot.to;foot.swinging=false;body.sinceLanding=0.0f;++body.steps;}
+            // A later push or pull moves the landing while the foot is still early in its swing.
+            if(t<0.6f){const auto again=target(s,foot.duration-foot.time,foot.reach);foot.to+=(again-foot.to)*(std::min)(1.0f,delta*10.0f);}
+            const auto across=foot.from+(foot.to-foot.from)*eased(t);
+            foot.at={across.x,across.y,root.z+body.ankleHeight+foot.lift*std::sin(3.14159265f*std::pow(t,kLiftEarly))};
+            // Toes down as it leaves, up as it comes in, flat as it lands.
+            foot.pitch=foot.toe*(t<0.5f?-std::sin(6.2831853f*t):kToeLanding*std::sin(6.2831853f*(t-0.5f)));
+            if(t>=1.0f){foot.at=foot.to;foot.pitch=0.0f;foot.swinging=false;body.sinceLanding=0.0f;++body.steps;}
             else swinging=true;
         }
         if(!swinging)body.sinceLanding+=delta;
         // Ending: a swing in the air still lands, nothing new starts.
         if(body.ending||swinging||body.sinceLanding<kDoubleSupport)return;
-        // Falling: the place the body stops lies outside his feet.
-        const auto rest=body.centre+along*(speed*speed/(2.0f*kBrakeGame));
+        // Falling: the place the body stops (a held one, where it is) lies outside his feet.
+        const auto rest=body.held?body.centre:body.centre+along*(speed*speed/(2.0f*kBrakeGame));
         const bool falling=outside(rest-forward*kFootForwardGame,body.feet[kRight].at,body.feet[kLeft].at)>kSupportRadiusGame+kStepMarginGame+body.stanceSlack;
-        const auto start=[&](std::size_t foot,const RE::NiPoint3& to,const char* why) {
+        // Walking with a hold: by the time a foot could land, his feet would
+        // stand a step's share behind where they belong round the body.
+        float late=0.0f;bool walking=false;
+        if(body.held) {
+            const auto feet=flat((body.feet[kRight].at+body.feet[kLeft].at)*0.5f),places=(inStance(kRight)+inStance(kLeft))*0.5f;
+            const float behind=dot(flat(body.centre+body.velocity*swingTime+places-feet),along),trail=(std::max)(kGaitTrail*stride,kGaitMinTrailGame);
+            walking=behind>=trail;
+            late=std::clamp((behind-trail)/trail,0.0f,1.0f);
+        }
+        const auto start=[&](std::size_t foot,const RE::NiPoint3& to,const char* why,bool walk,float reach,float varies) {
             auto& f=body.feet[foot];
-            const float distance=length(flat(to-f.at));
-            f.from=f.at;f.to=to;f.time=0.0f;f.duration=duration(distance);f.lift=std::clamp(kLiftGame+kLiftPerUnit*distance,kLiftGame,kMaxLiftGame);f.swinging=true;
+            const auto step=flat(to-f.at);const float distance=length(step);
+            f.from=f.at;f.to=to;f.time=0.0f;f.reach=reach;f.duration=duration(foot,distance,walk,late,varies);f.swinging=true;
+            f.lift=std::clamp(kLiftGame+kLiftPerUnit*distance,kLiftGame,kMaxLiftGame)*(1.0f+kVaryLift*varied(body.form,body.steps,3));
+            f.toe=distance>0.0f?kToePitch*(std::min)(distance/kToeStepGame,1.0f)*dot(step,forward)/distance:0.0f;
             body.lastSwing=static_cast<int>(foot);
-            if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger step: actor={:08X} {} foot {:.0f}cm in {:.0f}ms at {:.2f}m/s ({})",body.form,kSideNames[foot],
-                distance*100.0f/kUnitsPerMetre,f.duration*1000.0f,speed/kUnitsPerMetre,why);}
+            if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Balance step: actor={:08X} {} foot {:.0f}cm in {:.0f}ms at {:.2f}m/s, a step every {:.0f}ms, {:.0f}% late ({})",body.form,kSideNames[foot],
+                distance*100.0f/kUnitsPerMetre,f.duration*1000.0f,speed/kUnitsPerMetre,period*1000.0f,late*100.0f,why);}
         };
-        if(falling) {
+        if(falling||walking) {
             // The foot farther from where it must land moves; when both are
             // about as far, the one the push leans toward, else the other one
             // than last time. A step that would barely move is not taken.
+            const float reach=1.0f+kVaryLength*varied(body.form,body.steps,1),varies=varied(body.form,body.steps,2);
             std::array<RE::NiPoint3,2> to{};std::array<float,2> travel{};
             for(std::size_t s=0;s<2;++s) {
-                to[s]=target(s,duration(length(flat(target(s,kStepSeconds)-body.feet[s].at))));
+                to[s]=target(s,duration(s,length(flat(target(s,kStepSeconds,reach)-body.feet[s].at)),walking,late,varies),reach);
                 travel[s]=length(flat(to[s]-body.feet[s].at));
             }
             std::size_t best=travel[kRight]>travel[kLeft]?kRight:kLeft;
@@ -372,7 +449,7 @@ namespace scissors::stumbles {
                 best=std::fabs(lateral)>0.3f?(lateral>0.0f?kRight:kLeft):(body.lastSwing==static_cast<int>(kRight)?kLeft:kRight);
             }
             if(travel[best]>=kMinStepGame) {
-                start(best,to[best],"catching his balance");
+                start(best,to[best],walking?"walking with the hold":"catching his balance",walking,reach,varies);
                 body.settled=false;body.settleSteps=0;
                 return;
             }
@@ -389,7 +466,7 @@ namespace scissors::stumbles {
                 error[s]=length(flat(place[s]-body.feet[s].at));
             }
             const std::size_t foot=error[kRight]>error[kLeft]?kRight:kLeft;
-            if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling");return;}
+            if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling",false,1.0f,varied(body.form,body.steps,2));return;}
             body.settled=true;
         }
         // A hand on the wound or an arm hanging finishes before he is himself
@@ -404,15 +481,18 @@ namespace scissors::stumbles {
         const float speed=length(body.velocity);
         const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
         body.buckle*=std::exp(-delta/kBuckleSeconds);
-        body.drop=approach(body.drop,(stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f):kStandDropGame)+body.buckle,delta,kDropSeconds);
+        // The hips ride over the standing foot: highest mid swing, lowest as a foot leaves and lands.
+        float bob=0.0f;
+        for(const auto& foot:body.feet)if(foot.swinging&&foot.duration>0.0f)bob=kBobGame*std::fabs(2.0f*(std::min)(foot.time/foot.duration,1.0f)-1.0f);
+        body.drop=approach(body.drop,(stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f)+bob:kStandDropGame)+body.buckle,delta,kDropSeconds);
         body.hunchWanted*=std::exp(-delta/kHunchSeconds);
         body.hunch=approach(body.hunch,body.hunchWanted,delta,kHunchInSeconds);
         // Lean: from the support to the body, plus the push's snap.
         const auto forward=forwardOf(heading);
-        RE::NiPoint3 support{};
-        if(body.feet[kRight].swinging)support=body.feet[kLeft].at;
-        else if(body.feet[kLeft].swinging)support=body.feet[kRight].at;
-        else support=(body.feet[kRight].at+body.feet[kLeft].at)*0.5f;
+        // A held body walks, each standing foot ahead of him and then behind:
+        // his torso stays over both feet, or it would rock with every step.
+        RE::NiPoint3 support=(body.feet[kRight].at+body.feet[kLeft].at)*0.5f;
+        if(!body.held){if(body.feet[kRight].swinging)support=body.feet[kLeft].at;else if(body.feet[kLeft].swinging)support=body.feet[kRight].at;}
         const auto off=flat(body.centre-(support-forward*kFootForwardGame));
         const float pendulum=(std::min)(std::atan(length(off)/kComHeightGame),kMaxPendulumLean);
         body.whip*=std::exp(-delta/kWhipSeconds);
@@ -427,8 +507,10 @@ namespace scissors::stumbles {
             return RE::NiPoint3{(dx*c-dy*s)*inverse,(dx*s+dy*c)*inverse,(p.z-predicted.z)*inverse};
         };
         const float w=body.weight*body.weight*(3.0f-2.0f*body.weight);
-        // Arms: a hand on the wound, a struck arm hanging, or the free arm out for balance.
-        const float balance=stepping?kBalanceWeight*(std::min)(speed/kBalanceSpeedGame,1.0f):0.0f;
+        // Arms: a hand on the wound, a struck arm hanging, or the free arm out
+        // for balance. A held body walks rather than falls, and the arm may be
+        // the one in the hand: it is left to his animation and the hold.
+        const float balance=stepping&&!body.held?kBalanceWeight*(std::min)(speed/kBalanceSpeedGame,1.0f):0.0f;
         for(std::size_t arm=0;arm<2;++arm) {
             body.armHold[arm]=(std::max)(0.0f,body.armHold[arm]-delta);
             const bool held=body.armHold[arm]>0.0f;
@@ -443,7 +525,7 @@ namespace scissors::stumbles {
             body.handTargets[arm]=body.armWeight[arm]>0.01f?body.handTargets[arm]+(target-body.handTargets[arm])*(1.0f-std::exp(-delta/kTargetSeconds)):target;
             body.armWeight[arm]=approach(body.armWeight[arm],wanted,delta,wanted>body.armWeight[arm]?kArmInSeconds:kArmOutSeconds);
         }
-        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{0.0f,0.0f},
+        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{body.feet[kRight].pitch,body.feet[kLeft].pitch},
             body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets};
         (void)active_ragdoll::pose(actor,&plan);
         (void)active_ragdoll::steer(actor,&steering);

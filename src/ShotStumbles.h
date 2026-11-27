@@ -35,8 +35,13 @@ namespace RE { class Actor; class NiAVObject; }
 //
 // A hand on one of his limbs or a blade in him holds that same body (hold):
 // instead of braking, the body is drawn to where the holder wants his root,
-// as fast as that place moves, and his feet catch it the same way, so he
-// goes where he is pulled or pushed and nowhere else. This is the whole of
+// as fast as that place moves, so he goes where he is pulled or pushed and
+// nowhere else. A held body keeps its speed, so his feet walk under it
+// rather than catch a fall: a step as soon as they would trail it, at a
+// walk's rhythm for that speed (longer and quicker steps the faster), each
+// landing ahead of the body, no two alike. Every swing foot, a catch step's
+// too, leaves toes down, comes in toes up, and the hips ride over the
+// standing foot. This is the whole of
 // a hold: root authority replaces his own step, so no package, idle, bump
 // reaction, flight or fight walks him off a hand or a blade. A request to
 // his movement controller (planner direct control) did: it lost to every
@@ -73,6 +78,10 @@ namespace scissors::stumbles {
             RE::NiPoint3 at{};          // ankle, world: planted, or where the swing has carried it
             RE::NiPoint3 from{},to{};   // swing start and landing
             float time{},duration{},lift{};
+            // This swing's step length against the usual (it varies), its toe
+            // pitch at full swing, signed by its direction along his facing,
+            // and the foot's pitch now (radians, toes up positive).
+            float reach{1.0f},toe{},pitch{};
             bool swinging{};
         };
         struct Body {
