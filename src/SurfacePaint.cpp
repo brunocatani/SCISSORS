@@ -618,6 +618,18 @@ static const float kSearOpacity[3] = { 1.0, 1.0, 0.7 };
 static const float3 kPlasmaResidue = float3(0.020, 0.045, 0.022);
 static const float kPlasmaGlaze = 0.5, kResidue = 0.6;
 bool searedProfile(uint profile) { return profile == 5u || profile == 6u; }
+// Power armour (count.z bit 4): an opening there is damage to the plate, never
+// a wound. Nothing of it bleeds, ages or shows flesh, whatever its profile: a
+// bullet leaves a shallow pit and a blade a scratch (kPlateDepth of the
+// opening's depth) of bare gouged steel, bright at the rim where the paint is
+// off (kPlateBare) and dark at the bottom (kPlateDark), inside a ring
+// kPlateBand of the profile's band wide: paint chipped to the primer
+// (kPlatePrimer), then a scuff (kPlateScuff) fading into the paint. Bare steel
+// shines (kPlateShine, gloss with no wet look). An energy wound keeps hard
+// armour's soot and pit.
+bool plated() { return (count.z & 16u) != 0u; }
+static const float3 kPlateBare = float3(0.42, 0.41, 0.39), kPlatePrimer = float3(0.050, 0.048, 0.046), kPlateScuff = float3(0.16, 0.155, 0.15), kPlateDark = float3(0.012, 0.012, 0.012);
+static const float kPlateBand = 0.5, kPlateOpacity = 0.75, kPlateShine = 0.55, kPlateDepth = 0.2;
 struct Surround { float3 colour; float alpha, wet; };
 Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, BloodAge g) {
     Surround s;
@@ -641,6 +653,12 @@ Surround surroundOf(uint profile, float gap, float band, float3 p, uint k, Blood
         bandColour = lerp(kSearInner[surface], kSearOuter[surface], smoothstep(0.0, 0.7, t));
         banded *= kSearOpacity[surface];
         s.wet = profile == 6u ? kPlasmaGlaze * lipped : 0.0;
+    }
+    else if (plated()) {
+        lipColour = kPlateBare * (1.0 + 0.4 * mottle);
+        bandColour = lerp(kPlatePrimer, kPlateScuff, smoothstep(0.0, 0.7, t));
+        banded *= kPlateOpacity;
+        s.wet = kPlateShine * lipped;
     }
     s.colour = lerp(bandColour, lipColour, lipped);
     s.alpha = max(lipped * 0.97, banded);
@@ -744,16 +762,20 @@ Out main(In i) {
         float4 lay = hole[k * 4 + 3];
         uint profile = (uint)(lay.w + 0.5);
         bool seared = searedProfile(profile);
+        // Power armour: the plate is pitted or scratched, nothing opens into flesh (plated).
+        bool plate = plated() && !seared;
         if (seared) depth *= profile == 5u ? kSearDepth[surface].x : kSearDepth[surface].y;
+        if (plate) depth *= kPlateDepth;
         float open = across(q0, axis, major, minor, rMajor, rMinor, depth);
         open += (noise(i.bind * 2.5 + k * 7.31) - 0.5) * lay.y;
-        // Blood ages on a wound's lip and in its cavity; a cauterised one has none.
+        // Blood ages on a wound's lip and in its cavity; a cauterised one and a plate's have none.
         BloodAge g = (BloodAge)0;
-        if (!seared) g = bloodAge(clock.x - lay.x, kHoleThickness);
+        if (!seared && !plate) g = bloodAge(clock.x - lay.x, kHoleThickness);
+        float band = plate ? lay.z * kPlateBand : lay.z;
         if (open >= 1.0) {
             float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
-            if (gap > lay.z * kBandReach) continue;
-            Surround s = surroundOf(profile, gap, lay.z, i.bind, k, g);
+            if (gap > band * kBandReach) continue;
+            Surround s = surroundOf(profile, gap, band, i.bind, k, g);
             if (s.alpha > alpha) { alpha = s.alpha; colour = s.colour; wet = max(wet, s.wet); }
             continue;
         }
@@ -781,6 +803,13 @@ Out main(In i) {
             // Dry, but for plasma's glaze down from the rim.
             colour = searedAt(clamp(h, 0.0, depth), depth, i.bind, profile, surface);
             if (profile == 6u) wet = max(wet, kPlasmaGlaze * (1.0 - smoothstep(0.0, 0.3, saturate(h / depth))));
+            continue;
+        }
+        if (plate) {
+            // Gouged steel, streaked: bright under the rim, dark at the bottom.
+            float down = saturate(h / depth);
+            colour = lerp(kPlateBare, kPlateDark, smoothstep(0.1, 0.8, down + (noise(i.bind * 9.0 + k * 2.3) - 0.5) * 0.3));
+            wet = max(wet, kPlateShine * (1.0 - down));
             continue;
         }
         float2 uv = float2(atan2(dot(wall, minor), dot(wall, major)) * 0.5 * (rMajor + rMinor), h) / kFleshTile + k * 0.37;
@@ -1030,6 +1059,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::uint64_t version{};   // names this paint's state: a new one on every change
             HairKind hair{};           // hair: painted right after the engine draws it (drawHair)
             SurfaceClass surface{};    // classOf, when the shape took the slot
+            bool plating{};            // power armour (Classed::Power): its openings are damage to the plate
             // An item's paint (the player's weapon) has its key and no actor;
             // rigid: drawn with its world transform (kRigidVertexShader).
             ItemKey item{};bool rigid{};
@@ -1091,6 +1121,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             // Hair: its kind, its material's texture offset and scale, and strands' alpha test threshold (of 255).
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
             SurfaceClass surface{};    // the slot's, for the shader (count.z bits 2-3) and the grid's reach
+            bool plating{};            // the slot's, for the shader (count.z bit 4)
             // rigid: drawn from its world transform; firstPerson: under the
             // player's first-person 3D, drawn by the engine's first-person
             // accumulator, and painted right after that draw (drawHeld).
@@ -1591,7 +1622,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[3]=d.threshold;
-            cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u)|(static_cast<std::uint32_t>(d.surface)<<2);
+            cb.count[2]=(flesh.usable?1u:0u)|(flesh.usable&&flesh.linearise?2u:0u)|(static_cast<std::uint32_t>(d.surface)<<2)|(d.plating?16u:0u);
             cb.clock[0]=now;cb.clock[1]=depth.low;cb.clock[2]=depth.scale;
             std::memcpy(cb.grid,slotGpu.origin,sizeof(cb.grid));std::memcpy(cb.cells,slotGpu.dims,sizeof(cb.cells));
             if(!upload(c,gpu.stains,&cb,sizeof(cb)))return false;
@@ -2278,10 +2309,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             for(const auto keyword:kPlateHelmets)if(armor->HasKeywordID(keyword))return Classed::Helmet;
             return carried(actor,armor)?Classed::Cloth:Classed::NakedSkin;
         }
-        // A slot's class, counted for the report.
-        SurfaceClass classOf(RE::Actor& actor,RE::NiAVObject* shape) {
+        // A slot's class, counted for the report; plating: it is power armour.
+        SurfaceClass classOf(RE::Actor& actor,RE::NiAVObject* shape,bool& plating) {
             const Classed reason=reasonOf(actor,shape);
             ++classed[static_cast<std::size_t>(reason)];
+            plating=reason==Classed::Power;
             return classOf(reason);
         }
         // A free slot for a new shape, or the one to give up (archived, then
@@ -2312,7 +2344,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
             if(!slot)slot=takeSlot(actor.GetFormID()==kPlayerForm);
             if(!slot->shape) {
-                slot->shape.reset(shape);slot->actor=actor.GetFormID();slot->hair=hairKindOf(shape);slot->surface=classOf(actor,shape);
+                slot->shape.reset(shape);slot->actor=actor.GetFormID();slot->hair=hairKindOf(shape);slot->surface=classOf(actor,shape,slot->plating);
                 slot->name=shape->name.c_str()?shape->name.c_str():"";slot->triangles=trianglesOf(shape);
                 // The paint this shape had before it left the scene.
                 for(std::size_t i=0;i<archive.size();++i)
@@ -2538,6 +2570,26 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             for(const auto& p:painted)if(p.shape&&p.shape.get()==shape)return p.surface;
             return classOf(reasonOf(actor,shape));
         }catch(...){return SurfaceClass::Absorbent;}
+    }
+
+    bool plating(RE::Actor& actor,const RE::NiPoint3& point,float reach) noexcept {
+        try {
+            // Nobody out of power armour pays for the skin search.
+            const auto biped=actor.GetBiped();
+            if(!biped)return false;
+            bool worn=false;
+            for(const auto& part:biped->object) {
+                const auto* armor=part.parent.object?part.parent.object->As<RE::TESObjectARMO>():nullptr;
+                if(armor&&armor->HasKeywordID(kArmorTypePower)){worn=true;break;}
+            }
+            if(!worn)return false;
+            // Hair counts: a hit in the hair of a bare head is not one on the collar beside it.
+            std::array<decals::BindPoint,8> shapes{};
+            const auto count=decals::bindPoints(bodyOf(actor),point,reach,decals::Surfaces::SkinAndHair,shapes.data(),shapes.size());
+            const decals::BindPoint* nearest=nullptr;
+            for(std::size_t i=0;i<count;++i)if(!nearest||shapes[i].distance<nearest->distance)nearest=&shapes[i];
+            return nearest&&reasonOf(actor,nearest->shape)==Classed::Power;
+        }catch(...){return false;}
     }
 
     void extend(const Mark& handle,const RE::NiPoint3& to,float strength) noexcept {
@@ -2967,7 +3019,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(hair)next.hair[next.hairCount++]=next.count;
                 if(held)next.held[next.heldCount++]=next.count;
                 auto& d=next.shapes[next.count++];
-                d.hair=p.hair;d.surface=p.surface;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
+                d.hair=p.hair;d.surface=p.surface;d.plating=p.plating;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.rigid=p.rigid;d.firstPerson=held;
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
@@ -3046,7 +3098,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 for(auto& p:painted)if(p.shape.get()==shape){slot=&p;break;}
                 if(!slot)for(auto& p:painted)if(!p.shape){slot=&p;break;}
                 if(!slot)break;
-                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;slot->hair=hairKindOf(shape);slot->surface=classOf(*actor,shape);}
+                if(!slot->shape){slot->shape.reset(shape);slot->actor=s.actor;slot->name=s.name;slot->triangles=s.triangles;slot->touched=++paintClock;slot->hair=hairKindOf(shape);slot->surface=classOf(*actor,shape,slot->plating);}
                 adopt(*slot,s);
                 done.push_back(i);
             }

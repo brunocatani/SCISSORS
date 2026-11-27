@@ -177,6 +177,10 @@ namespace scissors::blood {
             std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
             bool skin{},exits{},grazes{},ghoul{},humanHead{};
             bool unstruck{}; // blood::entered's stab: no hit thread placed its wound
+            // The skin it struck is power armour (surface_paint::plating):
+            // it marks the plate (plateDamage) and nothing bleeds: no wound
+            // decal, spatter, bleeding site, soak, run, pool or weapon blood.
+            bool plated{};
         };
         // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
         struct Bore {float diameter{},energy{};bool known{};};
@@ -594,6 +598,12 @@ namespace scissors::blood {
         // along its travel, an edge or a blunt face along the contact normal
         // into the body, searched kMeleeSearch either side of the contact.
         constexpr float kMeleeSearch=20.0f;
+        // Whether a hit struck power armour is read from the skin nearest its
+        // point: within kPlateReach of a point onSkin put on the skin, within
+        // kPlateReachInside of one still on its collision shape (a blade
+        // already inside, a hit whose line found no skin).
+        constexpr float kPlateReach=3.0f,kPlateReachInside=12.0f;
+        std::atomic<std::uint64_t> platedHits{};
         bool crossing(RE::Actor& target,const Vec& from,const Vec& direction,float before,float after,decals::Crossing& out) {
             return decals::crossSkin(target.Get3D(),sub(from,mul(direction,before)),direction,before+after,kUnderHair,out);
         }
@@ -751,6 +761,14 @@ namespace scissors::blood {
         void wound(RE::Actor& target,Hit& hit,bool sent) {
             static thread_local Random random{0x2545F491u};
             if(!target.Get3D()||!target.GetParentCell()||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            // Power armour takes no wound decal: a wound's art on a plate is
+            // flesh on metal. Its cut still waits for its swing, to be
+            // scratched along it (placeAlong); the rest is the game thread's (plateDamage).
+            if(hit.plated) {
+                platedHits.fetch_add(1,std::memory_order_relaxed);
+                if(opens(hit.phase)&&hit.plan.valid&&!absorbed(hit))(void)defer(hit);
+                return;
+            }
             // A blade already inside opens no new hole: past the deep depth it
             // only bleeds, and out through the far side it leaves an exit slit.
             if(hit.phase==native_melee::Phase::Skewer){skewered(hit,target.Get3D(),target.GetParentCell(),sent&&surface_paint::installed(),random);return;}
@@ -849,13 +867,14 @@ namespace scissors::blood {
                 else if(hit.phase==native_melee::Phase::Skewer)skewerExit(*target,hit);
                 hit.plan=plan(hit,motion(hit),random);
                 if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
+                hit.plated=surface_paint::plating(*target,hit.point,opens(hit.phase)&&hit.skin?kPlateReach:kPlateReachInside);
                 if(opens(hit.phase)&&melee(hit.cause)) {
                     hit.prior=priorBlows(hit.target);
                     hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
                 }
                 // The player's weapon keeps the blood of a wound it opened and
                 // of a blade driven deeper, his fist's knuckles theirs (weapon_blood).
-                if(strike&&(strike->unarmed||strike->mark.weapon)&&melee(hit.cause))weaponWound(hit,*strike);
+                if(strike&&(strike->unarmed||strike->mark.weapon)&&melee(hit.cause)&&!hit.plated)weaponWound(hit,*strike);
                 // Queued before its wound is placed: a hit the game thread never
                 // takes is not painted, so its wound keeps its decal (paints).
                 // The syringe has nothing for the game thread: its decal is its
@@ -1615,7 +1634,9 @@ namespace scissors::blood {
         // a cut's slit links take a trauma halo along each cut, a blunt
         // split's none (blunt bruises the blow already). Returns the links
         // carved: none where the line found no skin to cut.
-        std::size_t carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward,surface_paint::HoleProfile profile) {
+        // plate: the line lies on power armour: the links are scratches in
+        // the plate (surface paint draws them so), and nothing soaks or flushes.
+        std::size_t carve(RE::Actor& target,const Groove& g,float strength,const Vec& from,const Vec& to,const Vec& outward,surface_paint::HoleProfile profile,bool plate=false) {
             Vec normal{};
             if(!unit(outward,normal))return 0;
             const float span=length(sub(to,from));
@@ -1635,10 +1656,10 @@ namespace scissors::blood {
                         const Vec middle=mul(add(a,b),0.5f);
                         surface_paint::hole(target,middle,into,link,length(link)*0.5f+kGrooveOverlap,g.halfWidth*strength*shape,
                             g.depth*strength*shape,g.ragged,profile);
-                        surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
+                        if(!plate)surface_paint::soak(target,middle,1.0f+6.0f*g.halfWidth*strength,0.6f);
                         ++grooveLinks;++links;
                     }
-                    if(profile==surface_paint::HoleProfile::Slit) {
+                    if(profile==surface_paint::HoleProfile::Slit&&!plate) {
                         const float radius=kGrooveHaloRadius+kGrooveHaloPerWidth*g.halfWidth*strength;
                         const auto straight=[&](std::size_t a,std::size_t b) {
                             for(std::size_t i=a+1;i<b;++i)if(offLine(points[i],points[a],points[b])>radius*0.5f)return false;
@@ -1679,7 +1700,7 @@ namespace scissors::blood {
             Vec along{};
             if(!onSurface(motion(hit).tangent,hit.outward,along))return;
             const float half=grooveOf(hit.cause).halfLength*grooveStrength(hit);
-            carve(target,grooveOf(hit.cause),grooveStrength(hit),sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward,surface_paint::HoleProfile::Slit);
+            carve(target,grooveOf(hit.cause),grooveStrength(hit),sub(hit.point,mul(along,half)),add(hit.point,mul(along,half)),hit.outward,surface_paint::HoleProfile::Slit,hit.plated);
         }
         // Blunt blows (TTWVR doc 07, blunt: cracks and bruises). Every blunt
         // blow bruises; every blunt weapon but bare fists and boxing gloves
@@ -1932,6 +1953,14 @@ namespace scissors::blood {
             // Every wound laid along a swing is a cut (Lay::Motion).
             const bool cuts=hit.plan.spray==Spray::Cut&&surface_paint::installed();
             Vec along{};
+            if(hit.plated) {
+                // Power armour: the swing scratches the plate along its path,
+                // or where it struck when it was only a touch; no wound is laid.
+                if(!cuts)return;
+                if(span<kShortestPath||!onSurface(travel,cut.outward,along)){if(!path.entered)carveAt(target,cut);return;}
+                (void)carve(target,grooveOf(cut.cause),grooveStrength(cut),path.start,path.end,cut.outward,surface_paint::HoleProfile::Slit,true);
+                return;
+            }
             if(span<kShortestPath||!onSurface(travel,cut.outward,along)) {
                 // Only a touch. Where the blade then went in, the stab's slit
                 // is its wound (blood::entered) and the touch lays no cut.
@@ -2297,7 +2326,41 @@ namespace scissors::blood {
             if(singe>0.0f)surface_paint::singeHair(actor,hit.line,hit.lineDirection,hit.lineToSkin,singe,1.0f);
             ++(laser?burnsLaser:burnsPlasma);
         }
+        // Power armour: what struck it marks the plate and nothing bleeds. A
+        // shot leaves its pit, a stab its slit and a cut its scratch, the
+        // openings a wound would take, which surface paint draws on a power
+        // armour shape as damage to the metal; an energy hit leaves the soot
+        // and pit it leaves on any hard surface. No exit, crater, split or
+        // bruise: a round does not leave through the suit, and a blunt blow
+        // does not mark it.
+        std::uint64_t plateMarks{};
+        void plateDamage(const Hit& hit) {
+            auto* actor=hit.skin&&hit.phase!=native_melee::Phase::Skewer?woundable(hit.target):nullptr;
+            if(!actor)return;
+            Vec into=mul(hit.outward,-1.0f),travel{};
+            if(unit(hit.velocity,travel)&&dot(travel,into)>0.25f)into=travel;
+            switch(hit.plan.spray) {
+            case Spray::Burn:if(hit.cause==Cause::Syringe)return;energyWound(*actor,hit);break;
+            case Spray::Shot: {
+                const Bore bore=boreOf(hit);
+                const float entry=(bore.known?bore.diameter*kRadiusPerInch:kBulletHole+kBulletHolePerSize*std::clamp(hit.damage/25.0f,0.6f,2.0f))*kHoleShown;
+                surface_paint::hole(*actor,hit.point,into,Vec{},entry,entry,kBulletDepth,kEntryRagged,surface_paint::HoleProfile::BulletEntry);
+                break;
+            }
+            case Spray::Stab: {
+                // Teeth leave no blade's slit (paints).
+                if(hit.cause==Cause::Bite||hit.cause==Cause::SmallBite)return;
+                const Slit slit=slitOf(hit);
+                surface_paint::hole(*actor,hit.point,into,hit.edge,slit.halfLength,slit.halfWidth,slit.depth,kEntryRagged,surface_paint::HoleProfile::Slit);
+                break;
+            }
+            case Spray::Cut:if(carvedLater(hit))return;carveAt(*actor,hit);break;
+            default:return;
+            }
+            ++plateMarks;
+        }
         void startSites(const Hit& hit,double now) {
+            if(hit.plated){plateDamage(hit);return;}
             if(hit.plan.spray==Spray::Burn) {
                 if(hit.skin&&hit.cause!=Cause::Syringe)if(auto* actor=woundable(hit.target))energyWound(*actor,hit);
                 return;
@@ -2505,7 +2568,7 @@ namespace scissors::blood {
             // A swing whose path never came is carved where it struck (carveAt, on the skin only).
             for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)) {
                 const bool carved=due[i].plan.spray==Spray::Cut&&due[i].skin&&surface_paint::installed();
-                placeNow(*actor,due[i],carved,cutting);
+                if(!due[i].plated)placeNow(*actor,due[i],carved,cutting);
                 if(due[i].plan.spray==Spray::Cut)carveAt(*actor,due[i]);
             }
         }
@@ -2539,11 +2602,11 @@ namespace scissors::blood {
             const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&!burnsLaser&&!burnsPlasma&&!burnsFlame&&poolPeak<1.0;
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
-                spdlog::info("BLOOD hits={} bloodless={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
+                spdlog::info("BLOOD hits={} bloodless={} plated={} plateMarks={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
                     "drops={} scenes={} sceneRefusals={} sceneTruncated={} sceneLandings={} casts={} castRefusals={} landed={} stains={} refusedStains={} bodyLandings={} bodyStains={} bodyRuns={} bodyGone={} lost={} queueOverflow={} failures={} "
 "vanillaHandler={:.1f}us(max {:.1f}) woundPlacement={:.1f}us(max {:.1f}) update={:.1f}us/frame(max {:.1f}) pools={:.1f}us/frame(max {:.1f}) "
                     "parts: hits={:.1f}(max {:.1f}) paint={:.1f}(max {:.1f}) swings={:.1f}(max {:.1f}) arcs={:.1f}(max {:.1f}) streams={:.1f}(max {:.1f}) drawn={:.1f}(max {:.1f}) sites={:.1f}(max {:.1f}) runs={:.1f}(max {:.1f}) spawn={:.1f}(max {:.1f}) pools={:.1f}(max {:.1f}) start={:.1f}(max {:.1f})us/frame",
-                    h,b,w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
+                    h,b,platedHits.exchange(0),std::exchange(plateMarks,0),w,kSprays[0],k(0),kSprays[1],k(1),kSprays[2],k(2),kSprays[3],k(3),kSprays[4],k(4),kSprays[5],k(5),pw,rw,groovesCut,grooveLinks,bruisesLaid,splitsLaid,knucklePrints,blackEyes,noseBleeds,splitLips,craters,burnsLaser,burnsPlasma,burnsFlame,flameMarks,flameFed,streamPieces,streamPredictions,splashes,squirtsSeen,squirtsStained,squirtsFlownOn,squirtsBelow,unseenLate,sitesStarted,jetsStarted,stumpsStarted,sitesLost,siteCount,
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
@@ -2677,9 +2740,13 @@ namespace scissors::blood {
             if(enabled.load(std::memory_order_acquire)) {
                 const PartTimer timing{Part::Hits};
                 for(std::size_t i=0;i<count;++i) {
-                    if(batch[i].unstruck&&!layUnstruck(batch[i]))continue;
-                    {const PartTimer t{Part::Spawn};spawn(batch[i],now);}
-                    {const PartTimer t{Part::Pools};bleed(batch[i]);}
+                    // No hit thread saw an unstruck stab: whether it went into power armour is read here.
+                    if(batch[i].unstruck)if(auto* actor=woundable(batch[i].target))batch[i].plated=surface_paint::plating(*actor,batch[i].point,kPlateReach);
+                    if(!batch[i].plated) {
+                        if(batch[i].unstruck&&!layUnstruck(batch[i]))continue;
+                        {const PartTimer t{Part::Spawn};spawn(batch[i],now);}
+                        {const PartTimer t{Part::Pools};bleed(batch[i]);}
+                    }
                     {const PartTimer t{Part::Start};startSites(batch[i],now);}
                 }
                 std::array<std::pair<std::uint32_t,std::uint32_t>,8> cut{};std::size_t cuts{};

@@ -138,6 +138,19 @@ namespace scissors::surface_paint {
     enum class SurfaceClass : std::uint8_t {Skin,Absorbent,Hard};
     // Game thread: the class of a shape of the actor (its paint slot's, or classified now).
     SurfaceClass surfaceOf(RE::Actor& actor,RE::NiAVObject* shape) noexcept;
+    // Power armour is metal over the wearer, never his skin: an opening laid
+    // on a shape of a worn piece or frame (ArmorTypePower) is drawn as damage
+    // to the plate, whatever its profile: a bullet's a shallow pit and a
+    // blade's a scratch of bare gouged steel in a ring of chipped paint, with
+    // no flesh, no blood ageing and no wet look (an energy wound keeps hard
+    // armour's soot and pit). Blood that lands there from elsewhere lies as
+    // on any hard surface.
+    // plating: the skin nearest point (world) within reach is such a shape,
+    // so what struck there struck metal and nothing there bleeds. False for
+    // an actor wearing no power armour, without any skin search. Hit thread
+    // or game thread (decals::bindPoints' threads); reads only the actor's
+    // biped data and the posed skin.
+    bool plating(RE::Actor& actor,const RE::NiPoint3& point,float reach) noexcept;
     // Game thread. A stroke's line through the actor's hair before it reaches
     // the skin (or past an exit): on each hair shape it crosses within
     // `length` of start, a matted soak from its first crossing to its last
