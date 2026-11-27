@@ -1124,7 +1124,9 @@ namespace scissors::decals {
                 return;
             }
             if(!vcall<void*>(object,0x50)||!at<void*>(object,kSkin))return;
-            if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hair(static_cast<const RE::NiAVObject*>(object))))return;
+            // Asked for hair overlays alone, every other shape is passed before it is posed.
+            if(out.surfaces==Surfaces::HairOverlay){if(!hairOverlay(static_cast<const RE::NiAVObject*>(object)))return;}
+            else if(at<void*>(object,kAlpha)&&!(out.surfaces==Surfaces::SkinAndHair&&hair(static_cast<const RE::NiAVObject*>(object))))return;
             if(out.surfaces==Surfaces::BareSkin&&!bareSkin(static_cast<const RE::NiAVObject*>(object)))return;
             // FaceGen parts (dynamic, positions in their dynamic block) count too.
             const auto desc=engine.vertexDesc(object);

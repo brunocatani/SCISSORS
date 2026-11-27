@@ -1000,6 +1000,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // bruise's blue-purple).
         enum class MarkKind : std::uint32_t {Blood,Bruise,Speckle,Burn,Coat,Flush};
         struct Capsule {float ax,ay,az,radius;float bx,by,bz,strength;float made,kind;};
+        // A trail mark a run is stretching (extend): its index and
+        // generation and the end it was filed at in the cell grid. Every
+        // frame of a live run moved one mark's end, and that alone rebuilt
+        // the shape's whole grid and uploaded its marks, holes and grid again
+        // on the render thread. The grid files an open mark kOpenSlack wider
+        // round its filed end (as far as a run stretches one mark before it
+        // starts the next, body_runs' kMarkLongest), so an end moving within
+        // that of it stays in its cells and only the marks' rows change. More
+        // candidates for a pixel to test, never fewer: the picture is the
+        // same. A mark not stretched for kOpenLinger is filed tight again; a
+        // shape with more than kOpenMarks open ones rebuilds as before.
+        struct OpenMark {std::uint32_t index{},generation{};float bx{},by{},bz{};};
+        constexpr std::size_t kOpenMarks=32;
+        constexpr float kOpenSlack=3.0f,kOpenLinger=0.5f;
         const std::uint64_t clockStart=GetTickCount64();
         float paintClockNow(){return static_cast<float>(GetTickCount64()-clockStart)/1000.0f;}
         // A hole in the shape's bind space: centre on the skin, unit axis into
@@ -1057,6 +1071,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::size_t count{},next{};std::uint64_t touched{};
             std::array<Hole,kMaxHoles> holes{};std::size_t holeCount{},holeNext{};
             std::uint64_t version{};   // names this paint's state: a new one on every change
+            // Names what the paint's cell grid is filed from: a new one on every
+            // change but a trail's extension inside its filed box (extend).
+            std::uint64_t grid{};
+            // The marks a run is stretching now, with the end each was filed
+            // at: the grid files such a mark kOpenSlack wider round that end,
+            // so its end moves that far without leaving its cells.
+            std::array<OpenMark,kOpenMarks> open{};std::uint32_t openCount{};
             HairKind hair{};           // hair: painted right after the engine draws it (drawHair)
             SurfaceClass surface{};    // classOf, when the shape took the slot
             bool plating{};            // power armour (Classed::Power): its openings are damage to the plate
@@ -1068,7 +1089,11 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         constexpr std::uint32_t kPlayerForm=0x14;
         bool Painted::player() const {return item.valid()||actor==kPlayerForm;}
         std::uint64_t versionClock{};
-        void changed(Painted& p){p.version=++versionClock;}
+        // Any change: rows and grid are new, and every open trail is filed again at the end it has now.
+        void changed(Painted& p) {
+            p.version=p.grid=++versionClock;
+            for(std::uint32_t i=0;i<p.openCount;++i){const auto& m=p.marks[p.open[i].index];p.open[i].bx=m.bx;p.open[i].by=m.by;p.open[i].bz=m.bz;}
+        }
         // Paint whose shape left the scene, kept by actor (or item), shape
         // name and triangle count until that shape is in the scene again; the
         // oldest gives way past kMaxArchived. Item paint keeps its own
@@ -1117,7 +1142,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // uploads them to the slot's own buffers only then.
         struct DrawShape {
             RE::NiAVObject* shape{};void* indexHolder{};std::uint32_t indexCount{};bool cut{};
-            std::uint32_t slot{},count{},holeCount{};std::uint64_t version{};
+            std::uint32_t slot{},count{},holeCount{};std::uint64_t version{},grid{};
             // Hair: its kind, its material's texture offset and scale, and strands' alpha test threshold (of 255).
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
             SurfaceClass surface{};    // the slot's, for the shader (count.z bits 2-3) and the grid's reach
@@ -1127,7 +1152,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             // accumulator, and painted right after that draw (drawHeld).
             bool rigid{},firstPerson{};
         };
-        struct SlotData {std::uint64_t version{};std::vector<Capsule> marks;std::vector<Hole> holes;};
+        // holes and open are copied when the grid version changed, marks when either did.
+        struct SlotData {std::uint64_t version{},grid{};std::vector<Capsule> marks;std::vector<Hole> holes;std::vector<OpenMark> open;};
         // hair and held: the indices into shapes of the hair and of the held
         // weapon's shapes, which the G-buffer end pass skips: each is painted
         // right after the engine draws it.
@@ -1156,7 +1182,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             struct SlotBuffers {
                 ID3D11Buffer* marks{};ID3D11ShaderResourceView* markView{};ID3D11Buffer* holes{};ID3D11ShaderResourceView* holeView{};
                 ID3D11Buffer* grid{};ID3D11ShaderResourceView* gridView{};float origin[4]{};std::uint32_t dims[4]{};
-                std::uint64_t version{};
+                std::uint64_t version{},gridVersion{};
             };
             std::array<SlotBuffers,kMaxShapes> slots{};
             ID3D11BlendState* blend{};ID3D11DepthStencilState* depth{};ID3D11RasterizerState* raster{};
@@ -1165,6 +1191,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             std::array<Layout,24> layouts{};
         } gpu;
         std::uint64_t calls{},painting{},shapesDrawn{},shapesStale{},unresolved{},faults{},lastReport{},interiorsDrawn{};
+        // Uploads of a slot's mark rows, and how many of them also rebuilt its grid (OpenMark).
+        std::uint64_t rowUploads{},gridBuilds{};
         // Hair overlays and strands painted after their own draw, and draws of
         // one passed over (not the pass its kind is painted in).
         std::uint64_t hairDrawn{},strandsDrawn{},hairPassed{},hairFaults{};
@@ -1491,6 +1519,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const float r=k.kind>2.5f?1.3f*k.radius:k.kind>1.5f?k.radius:k.kind>0.5f?1.15f*k.radius:bloodReach(surface,k.radius);
                 boxes.push_back({{std::min(k.ax,k.bx)-r,std::min(k.ay,k.by)-r,std::min(k.az,k.bz)-r},{std::max(k.ax,k.bx)+r,std::max(k.ay,k.by)+r,std::max(k.az,k.bz)+r}});
             }
+            // An open trail's box holds every end within kOpenSlack of the end it is filed at.
+            for(const auto& o:paint.open) {
+                if(o.index>=paint.marks.size())continue;
+                const auto& k=paint.marks[o.index];auto& box=boxes[o.index];
+                const float r=k.kind>2.5f?1.3f*k.radius:k.kind>1.5f?k.radius:k.kind>0.5f?1.15f*k.radius:bloodReach(surface,k.radius);
+                const float end[3]{o.bx,o.by,o.bz};
+                for(int a=0;a<3;++a){box.lo[a]=std::min(box.lo[a],end[a]-kOpenSlack-r);box.hi[a]=std::max(box.hi[a],end[a]+kOpenSlack+r);}
+            }
             for(const auto& h:paint.holes) {
                 const float big=std::max(h.rAcross,h.rSide),deep=big+0.3f,wide=big*(1.0f+0.5f*std::fabs(h.ragged))+h.band*kBandReach;
                 const float r=std::sqrt(deep*deep+wide*wide)+0.1f;
@@ -1609,16 +1645,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     std::memcpy(m,row,sizeof(row));m+=12;
                 }
                 c->Unmap(slotGpu.marks,0);
-                if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
-                auto* h=static_cast<float*>(mapped.pData);
-                for(const auto& k:paint.holes) {
-                    const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.band,static_cast<float>(k.profile)};
-                    std::memcpy(h,row,sizeof(row));h+=16;
+                // Holes and the grid only when what the grid is filed from changed (OpenMark).
+                if(slotGpu.gridVersion!=d.grid) {
+                    if(FAILED(c->Map(slotGpu.holes,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+                    auto* h=static_cast<float*>(mapped.pData);
+                    for(const auto& k:paint.holes) {
+                        const float row[16]{k.cx,k.cy,k.cz,k.rAcross,k.ax,k.ay,k.az,k.depth,k.mx,k.my,k.mz,k.rSide,k.made,k.ragged,k.band,static_cast<float>(k.profile)};
+                        std::memcpy(h,row,sizeof(row));h+=16;
+                    }
+                    c->Unmap(slotGpu.holes,0);
+                    buildGrid(paint,d.surface,slotGpu);
+                    if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return false;
+                    slotGpu.gridVersion=d.grid;++gridBuilds;
                 }
-                c->Unmap(slotGpu.holes,0);
-                buildGrid(paint,d.surface,slotGpu);
-                if(!upload(c,slotGpu.grid,gridScratch.list.data(),gridScratch.list.size()*sizeof(std::uint32_t)))return false;
-                slotGpu.version=d.version;
+                slotGpu.version=d.version;++rowUploads;
             }
             struct {std::uint32_t count[4];float clock[4];float grid[4];std::uint32_t cells[4];} cb{};
             cb.count[0]=d.count;cb.count[1]=d.holeCount;cb.count[3]=d.threshold;
@@ -1825,12 +1865,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto took=[](Classed c){return classed[static_cast<std::size_t>(c)].exchange(0);};
             spdlog::info("SURFACE_PAINT frames={} painted={} shapesDrawn={} interiorsDrawn={} hairDrawn={} strandsDrawn={} hairPassed={} hairFaults={} hairSoaks={} hairSpeckles={} hairTrails={} hairSinges={} "
                 "classed: skin={} nakedSkin={} cloth={} unowned={} power={} plate={} helmet={} handMarks={} weaponMarks={} weaponShapesDrawn={} weaponPassSkipped={} weaponPixels={} heldPixels={} heldNoObject={} "
-                "shapesStale={} unresolved={} faults={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
+                "shapesStale={} unresolved={} faults={} rowUploads={} gridBuilds={} gpuWorld={:.3f}ms(max {:.3f}) gpuBodies={:.3f}ms(max {:.3f}) gpuSamples={}",
                 calls,painting,shapesDrawn,interiorsDrawn,hairDrawn,strandsDrawn,hairPassed,hairFaults,hairSoaks.exchange(0),hairSpeckles.exchange(0),hairTrails.exchange(0),hairSinges.exchange(0),
                 took(Classed::Skin),took(Classed::NakedSkin),took(Classed::Cloth),took(Classed::Unowned),took(Classed::Power),took(Classed::Plate),took(Classed::Helmet),
                 handMarks.exchange(0),weaponMarks.exchange(0),weaponShapesDrawn,weaponPassSkipped,weaponPixels,heldPixels,heldNoObject,
-                shapesStale,unresolved,faults,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
-            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=0;weaponShapesDrawn=weaponPassSkipped=weaponPixels=heldPixels=heldNoObject=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
+                shapesStale,unresolved,faults,rowUploads,gridBuilds,worldGpu/samples,worldGpuPeak,bodiesGpu/samples,bodiesGpuPeak,gpuSamples);
+            calls=painting=shapesDrawn=shapesStale=unresolved=interiorsDrawn=hairDrawn=strandsDrawn=hairPassed=hairFaults=rowUploads=gridBuilds=0;weaponShapesDrawn=weaponPassSkipped=weaponPixels=heldPixels=heldNoObject=0;worldGpu=worldGpuPeak=bodiesGpu=bodiesGpuPeak=0.0;gpuSamples=0;
         }
         bool guardedPaint() {
             __try {paint();return true;}
@@ -2596,8 +2636,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         if(!handle.generation||handle.slot>=kMaxShapes||handle.index>=kMaxMarks)return;
         auto& p=painted[handle.slot];
         if(!p.shape||p.generation[handle.index]!=handle.generation)return;
-        auto& m=p.marks[handle.index];changed(p);
+        auto& m=p.marks[handle.index];
         m.bx=to.x;m.by=to.y;m.bz=to.z;m.strength=std::clamp(strength,0.0f,1.0f);m.made=paintClockNow();
+        // Within its filed box only the marks' rows change (OpenMark).
+        OpenMark* open=nullptr;
+        for(std::uint32_t i=0;i<p.openCount&&!open;++i)if(p.open[i].index==handle.index&&p.open[i].generation==handle.generation)open=&p.open[i];
+        if(open&&std::fabs(m.bx-open->bx)<=kOpenSlack&&std::fabs(m.by-open->by)<=kOpenSlack&&std::fabs(m.bz-open->bz)<=kOpenSlack){p.version=++versionClock;return;}
+        if(!open&&p.openCount<p.open.size())p.open[p.openCount++]={handle.index,handle.generation};
+        changed(p);
     }
 
     namespace {
@@ -2678,9 +2724,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 for(std::size_t i=0;i<layers;++i)lays[count++]={over[i].shape,over[i].lastBind};
                 if(count)return count;
                 std::array<decals::BindPoint,16> found{};
-                const std::size_t nearby=decals::bindPoints(root,point,kHairReach,decals::Surfaces::SkinAndHair,found.data(),found.size());
+                const std::size_t nearby=decals::bindPoints(root,point,kHairReach,decals::Surfaces::HairOverlay,found.data(),found.size());
                 const decals::BindPoint* best=nullptr;
-                for(std::size_t i=0;i<nearby;++i)if(decals::hairOverlay(found[i].shape)&&(!best||found[i].distance<best->distance))best=&found[i];
+                for(std::size_t i=0;i<nearby;++i)if(!best||found[i].distance<best->distance)best=&found[i];
                 if(best)lays[count++]={best->shape,best->bind};
                 return count;
             };
@@ -2999,10 +3045,18 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         try {
             // A shape left the scene (his 3D was rebuilt or unloaded), or an
             // item's shape is no longer under that item's 3D or is hidden: its paint goes.
+            const float clock=paintClockNow();
             for(auto& p:painted) {
                 if(!p.shape)continue;
                 const bool gone=!p.shape->parent||(p.item.valid()&&!under(p.shape.get(),itemRoot(p.item)));
-                if(gone){archiveOf(p);p=Painted{};changed(p);}
+                if(gone){archiveOf(p);p=Painted{};changed(p);continue;}
+                // A trail no run stretches any more (or whose mark was replaced) is filed tight again.
+                std::uint32_t kept=0;
+                for(std::uint32_t i=0;i<p.openCount;++i) {
+                    const auto& o=p.open[i];
+                    if(p.generation[o.index]==o.generation&&clock-p.marks[o.index].made<=kOpenLinger)p.open[kept++]=o;
+                }
+                if(kept!=p.openCount){p.openCount=kept;changed(p);}
             }
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
@@ -3022,12 +3076,16 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 d.hair=p.hair;d.surface=p.surface;d.plating=p.plating;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
                 d.rigid=p.rigid;d.firstPerson=held;
-                d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;
+                d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;d.grid=p.grid;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
                 auto& data=next.slots[d.slot];
                 if(data.version!=p.version) {
                     data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
-                    data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
+                    if(data.grid!=p.grid) {
+                        data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
+                        data.open.assign(p.open.begin(),p.open.begin()+p.openCount);
+                        data.grid=p.grid;
+                    }
                     data.version=p.version;
                 }
             }
@@ -3037,7 +3095,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
     }
 
     void clearSession() noexcept {
-        for(auto& p:painted){p=Painted{};changed(p);}
+        // A slot that holds nothing is left alone: this runs every frame while
+        // blood is off, and resetting all 64 slots wrote megabytes each time.
+        for(auto& p:painted) {
+            if(!p.shape&&!p.actor&&!p.count&&!p.holeCount&&!p.rigid&&p.name.empty())continue;
+            p=Painted{};changed(p);
+        }
         archive.clear();restoreNext=0;itemArchive.clear();itemRestoreNext=0;
         snapshots[0].count=snapshots[1].count=0;
     }

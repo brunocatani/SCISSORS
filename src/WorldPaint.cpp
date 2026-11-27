@@ -754,6 +754,9 @@ Out main(VOut v) {
     void revert() noexcept {staged.clear();}
 
     void clearSession() noexcept {
+        // Already clear: this runs every frame while blood is off, and a grid
+        // marked due is rebuilt and published again each time.
+        if(kept.empty()&&std::none_of(poolStates.begin(),poolStates.end(),[](const PoolState& state){return state.active;}))return;
         kept.clear();keptNext=0;gridDue=true;
         for(auto& state:poolStates)state=PoolState{};
         poolsDirty=true;

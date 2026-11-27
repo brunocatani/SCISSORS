@@ -1321,13 +1321,19 @@ namespace scissors::blood {
         constexpr float kSquirtJump=40.0f;
         struct Squirt {std::uintptr_t system{};std::uint32_t key{},scene{};Vec tested{},velocity{};bool alive{},landed{},matched{};};
         std::array<std::array<Squirt,kMaxSquirts>,2> squirtTables{};std::size_t squirtTable{};
+        // How many squirts each table holds: an empty one is neither cleared
+        // nor scanned, which was half of an idle frame's blood update.
+        std::array<std::size_t,2> squirtCounts{};
+        void clearSquirts() {
+            for(std::size_t t=0;t<squirtTables.size();++t)if(squirtCounts[t]){for(auto& e:squirtTables[t])e={};squirtCounts[t]=0;}
+        }
         std::array<vanilla_blood::Particle,kMaxSquirts/2> sampled{};
         std::uint64_t squirtsSeen{},squirtsStained{},squirtsFlownOn{},squirtsBelow{};
         constexpr float kUnderFloor=64.0f; // how far above a squirt a floor's top marks it as under it
         std::size_t slotOf(std::uintptr_t system,std::uint32_t key){return static_cast<std::size_t>(((system>>4)^(key*2654435761u))&(kMaxSquirts-1));}
         void followSquirts(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& budget,double now) {
             auto& previous=squirtTables[squirtTable];auto& next=squirtTables[squirtTable^1];
-            for(auto& e:next)e={};
+            if(squirtCounts[squirtTable^1]){for(auto& e:next)e={};squirtCounts[squirtTable^1]=0;}
             const std::size_t count=vanilla_blood::sample(sampled);
             bool raysRefused=false;
             for(std::size_t k=0;k<count;++k) {
@@ -1373,14 +1379,14 @@ namespace scissors::blood {
                     }else if(tested)e.tested=position;
                 }
                 for(std::size_t h=slotOf(p.system,p.key),probe=0;probe<kMaxSquirts;h=(h+1)&(kMaxSquirts-1),++probe)
-                    if(!next[h].alive){next[h]=e;break;}
+                    if(!next[h].alive){next[h]=e;++squirtCounts[squirtTable^1];break;}
             }
             // Gone since the last frame: died in the air (or landed, already stained).
             // One that died where its scene holds no surface, or under a floor
             // (sprayed down out of a body lying on it, as the game draws it),
             // flies on nowhere: on its arc it fell for over a second, and the
             // empty scenes it asked for pushed out the ones the drops in sight used.
-            for(const auto& old:previous) {
+            if(squirtCounts[squirtTable])for(const auto& old:previous) {
                 if(!old.alive||old.matched||old.landed)continue;
                 if(const Scene* scene=sceneOf(old.scene,now);scene&&contains(*scene,old.tested,old.tested)) {
                     float up{};Vec normal{};std::uint32_t triangle{};
@@ -2635,7 +2641,7 @@ namespace scissors::blood {
         dropCount=0;stainCount=0;siteCount=0;
         for(auto& p:pieces)p.alive=false;
         for(auto& s:scenes)s.id=0;
-        for(auto& table:squirtTables)for(auto& e:table)e={};
+        clearSquirts();
         surface_paint::clearSession();
         weapon_blood::clearSession();
         body_cuts::clearSession();
@@ -2763,7 +2769,7 @@ namespace scissors::blood {
                 {const PartTimer runsTiming{Part::Runs};fell=body_runs::update(runStep,falls.data(),falls.size());}
                 for(std::size_t i=0;i<fell;++i)emitDrop(add(falls[i].point,Vec{0.0f,0.0f,-kSiteLift}),Vec{0.0f,0.0f,-kRunDripSpeed},now,falls[i].victim);
             }
-            else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;for(auto& table:squirtTables)for(auto& e:table)e={};surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
+            else {dropCount=0;stainCount=0;siteCount=0;for(auto& p:pieces)p.alive=false;clearSquirts();surface_paint::clearSession();body_cuts::clearSession();body_runs::clear();world_paint::clearSession();for(auto& r:wallRuns)r.alive=false;}
             {
                 const PartTimer timing{Part::Paint};
                 body_cuts::update();

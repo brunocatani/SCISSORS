@@ -80,8 +80,9 @@ namespace scissors::decals {
     // Skin: opaque shapes only (bodies, clothing, armour). SkinAndHair: also
     // hair (hair: overlays and strands), which takes its own copy of the
     // paint where it lies. BareSkin: only the opaque shapes that are bare
-    // skin (bareSkin).
-    enum class Surfaces : std::uint8_t {Skin,SkinAndHair,BareSkin};
+    // skin (bareSkin). HairOverlay: hair overlays alone (hairOverlay), so a
+    // query for them poses no other shape.
+    enum class Surfaces : std::uint8_t {Skin,SkinAndHair,BareSkin,HairOverlay};
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept;
     // Hair: skinned geometry whose lighting shader tints it from the hair
     // palette (shader flag bit 4) or the hair tint (bit 18), with an alpha

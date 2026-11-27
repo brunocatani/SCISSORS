@@ -62,7 +62,7 @@ namespace scissors {
         using Striker=PhysicalMelee::Striker;
         std::array<PhysicalMelee,kWeaponSlots> _melee{PhysicalMelee{Striker::Weapon,0},PhysicalMelee{Striker::Weapon,1}};
         std::array<PhysicalMelee,2> _fists{PhysicalMelee{Striker::Hand,0},PhysicalMelee{Striker::Hand,1}}; // right, left
-        std::uint64_t _frameCallback{};
+        std::uint64_t _frameCallback{},_logFlushed{};
         bool _registered{},_registrationFailureLogged{},_grabEventsBound{};
         std::atomic<bool> _faulted{},_sessionChanged{};
         template<class F> bool run(F&& function,bool cleanup=false) noexcept {
@@ -100,6 +100,16 @@ namespace scissors {
             if(_sessionChanged.exchange(false,std::memory_order_acq_rel)) {
                 blood::clearSession();bleed_outs::clear();thrown_hits::clear();death_voices::clearSession();
                 spdlog::info("Session changed: blood, pools, bleed-outs, throws and death verdicts of the old game cleared");
+            }
+            // The log is buffered once frames run: a flush for every info line
+            // was a file write on whichever thread logged, the render thread
+            // and the hit thread among them. Info lines reach the file within
+            // a second, from here; warnings and errors at once. Until the
+            // first frame every line is still flushed as it is written, so a
+            // failed load leaves its whole log.
+            if(const auto now=GetTickCount64();now-_logFlushed>=1000) {
+                if(!_logFlushed)spdlog::default_logger_raw()->flush_on(spdlog::level::warn);
+                _logFlushed=now;spdlog::default_logger_raw()->flush();
             }
             // The bench's telemetry key also samples the profiler and the ragdoll's bone tracking.
             profile::report(_services.settings.profile||_services.settings.telemetry);

@@ -64,7 +64,10 @@ namespace scissors::body_runs {
             const void* shape{};std::size_t indices{},vertices{};std::uint64_t used{};
             std::vector<std::uint32_t> welded;std::vector<std::int32_t> neighbour;std::vector<std::uint8_t> flip;
         };
-        std::array<Topology,8> topologies{};
+        // One for every shape a run can be on at once: with fewer, runs on more
+        // shapes than slots evicted each other every frame, and a miss sorts
+        // every vertex and edge of the shape.
+        std::array<Topology,kMaxRuns> topologies{};
         std::uint64_t topologyClock{};
         void build(Topology& t,const decals::PosedShape& posed) {
             const std::size_t vertices=posed.bind.size(),triangles=posed.indices.size()/3;

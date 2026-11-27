@@ -1,5 +1,6 @@
 #include "ActorHits.h"
 #include "Blood.h"
+#include "Decals.h"
 #include "HookSites.h"
 #include "RagdollImpacts.h"
 #include <F4SE/F4SE.h>
@@ -25,6 +26,10 @@ namespace scissors::actor_hits {
         // uses 0.001): the strike left no wound.
         constexpr float kWoundlessDamage=0.01f;
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
+            // One pose for the whole hit: the vanilla handler's face share and
+            // the wound cross the same skin in one call chain, and each posed
+            // every mesh for itself (about 2 ms and 1.2 ms a head hit).
+            const decals::SkinSession posedOnce;
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
             handler(target,damage,data);
             QueryPerformanceCounter(&end);
