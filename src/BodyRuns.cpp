@@ -1,5 +1,6 @@
 #include "BodyRuns.h"
 #include "Decals.h"
+#include "Profile.h"
 #include "SurfacePaint.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/NetImmerse/NiAVObject.h>
@@ -280,12 +281,14 @@ namespace scissors::body_runs {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            if(!started&&!walked)return;
-            std::string ends;
-            for(std::size_t i=0;i<ended.size();++i)if(ended[i])ends+=fmt::format(" {}={}",kEndNames[i],ended[i]);
-            LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
-            spdlog::info("BODY_RUNS started={} (skin={} cloth={} hard={}) refused={} runFrames={} headFrames={} hairMs={:.2f} crossings={} slowestMs={:.3f} ended:{}",
-                started,startedOn[0],startedOn[1],startedOn[2],refused,walked,headFrames,1000.0*static_cast<double>(hairTicks)/static_cast<double>(frequency.QuadPart),crossings,slowestMs,ends);
+            // The developer profiler's (DebugProfile).
+            if(profile::enabled.load(std::memory_order_relaxed)&&(started||walked)) {
+                std::string ends;
+                for(std::size_t i=0;i<ended.size();++i)if(ended[i])ends+=fmt::format(" {}={}",kEndNames[i],ended[i]);
+                LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
+                spdlog::info("BODY_RUNS started={} (skin={} cloth={} hard={}) refused={} runFrames={} headFrames={} hairMs={:.2f} crossings={} slowestMs={:.3f} ended:{}",
+                    started,startedOn[0],startedOn[1],startedOn[2],refused,walked,headFrames,1000.0*static_cast<double>(hairTicks)/static_cast<double>(frequency.QuadPart),crossings,slowestMs,ends);
+            }
             started=refused=walked=crossings=headFrames=0;hairTicks=0;startedOn.fill(0);ended.fill(0);slowestMs=0.0;
         }
     }

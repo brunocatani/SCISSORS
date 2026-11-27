@@ -1524,7 +1524,8 @@ namespace scissors::blood {
             const float dt=static_cast<float>(std::clamp(now-lastWallStep,0.0,kLongestWallStep));
             lastWallStep=now;
             if(now-lastWallReport>=5.0&&wallRunsStarted) {
-                spdlog::info("BLOOD wall runs started={} level={} fell={} edge={} spent={}",wallRunsStarted,wallRunsLevel,wallRunsFell,wallRunsEdge,wallRunsDone);
+                if(profile::enabled.load(std::memory_order_relaxed))
+                    spdlog::info("BLOOD wall runs started={} level={} fell={} edge={} spent={}",wallRunsStarted,wallRunsLevel,wallRunsFell,wallRunsEdge,wallRunsDone);
                 wallRunsStarted=wallRunsLevel=wallRunsFell=wallRunsEdge=wallRunsDone=0;lastWallReport=now;
             }
             if(dt<=0.0f)return;
@@ -2606,7 +2607,11 @@ namespace scissors::blood {
             const auto h=hits.exchange(0),w=wounds.exchange(0),pw=paintedWounds.exchange(0),rw=refusedWounds.exchange(0),o=overflow.exchange(0),f=failures.exchange(0),b=bloodless.exchange(0);
             const auto vanilla=vanillaTicks.exchange(0),ours=woundTicks.exchange(0),vPeak=vanillaPeak.exchange(0),wPeak=woundPeak.exchange(0);
             const double frames=updates?static_cast<double>(updates):1.0;
-            const bool quiet=!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&!burnsLaser&&!burnsPlasma&&!burnsFlame&&poolPeak<1.0;
+            // A lost hit is told to everyone; the counts and times are the developer profiler's (DebugProfile).
+            if(o||f)spdlog::warn("Blood: {} hits were dropped by a full queue and {} failed in the last 5 s",o,f);
+            const auto skin=decals::takeSkinTimes();
+            const bool quiet=!profile::enabled.load(std::memory_order_relaxed)||
+                (!h&&!spawned&&!squirtsSeen&&!placed&&!rw&&!f&&!sitesStarted&&!groovesCut&&!bruisesLaid&&!noseBleeds&&!splitLips&&!burnsLaser&&!burnsPlasma&&!burnsFlame&&poolPeak<1.0);
             if(!quiet) {
                 const auto k=[](std::size_t i){return kinds[i].exchange(0);};
                 spdlog::info("BLOOD hits={} bloodless={} plated={} plateMarks={} wounds={} ({}={} {}={} {}={} {}={} {}={} {}={}) painted={} refusedWounds={} grooves={} grooveLinks={} bruises={} splits={} knucklePrints={} blackEyes={} nosebleeds={} splitLips={} craters={} burnsPainted: laser={} plasma={} flame={} (flameMarks={} flameFed={}) streamPieces={} streamCasts={} splashes={} squirts={} squirtStains={} squirtsFlownOn={} squirtsBelow={} squirtsLate={} bleedingSites={} arterial={} stumps={} sitesLost={} bleedingNow={} "
@@ -2617,9 +2622,6 @@ namespace scissors::blood {
                     spawned,sceneQueries,sceneRefusals,sceneTruncated,sceneLandings,casts,castRefusals,landed,placed,refusedStains,bodyLandings,bodyStains,bodyRuns,bodyGone,lost,o,f,
                     ticksToMicroseconds(vanilla),ticksToMicroseconds(vPeak),ticksToMicroseconds(ours),ticksToMicroseconds(wPeak),updateTotal/frames,updatePeak,poolTotal/frames,poolPeak,
                     partTotal[0]/frames,partPeak[0],partTotal[1]/frames,partPeak[1],partTotal[2]/frames,partPeak[2],partTotal[3]/frames,partPeak[3],partTotal[4]/frames,partPeak[4],partTotal[5]/frames,partPeak[5],partTotal[6]/frames,partPeak[6],partTotal[7]/frames,partPeak[7],partTotal[8]/frames,partPeak[8],partTotal[9]/frames,partPeak[9],partTotal[10]/frames,partPeak[10]);
-            }
-            if(!quiet) {
-                const auto skin=decals::takeSkinTimes();
                 spdlog::info("BLOOD skinning: meshes={} vertices={} readBack={:.1f}us skin={:.1f}us decode={:.1f}us (5 s, every thread)",
                     skin.meshes,skin.vertices,ticksToMicroseconds(skin.readBack),ticksToMicroseconds(skin.skin),ticksToMicroseconds(skin.decode));
             }

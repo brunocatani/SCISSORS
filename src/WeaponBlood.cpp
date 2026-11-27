@@ -1,4 +1,5 @@
 #include "WeaponBlood.h"
+#include "Profile.h"
 #include "SurfacePaint.h"
 #include <ROCK/TransformMath.h>
 #include <RE/Bethesda/Events.h>
@@ -84,12 +85,14 @@ namespace scissors::weapon_blood {
             const auto now=GetTickCount64();
             if(now-lastReport<5000)return;
             lastReport=now;
-            if(!counts.wounds&&!counts.rekeyed&&!counts.pickedUp&&!counts.pickupRefused&&!counts.knuckles&&!counts.touched&&!counts.held&&!counts.guard&&
-                !counts.handMarks&&!counts.handsDry&&!queueFull)return;
-            spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} "
-                "hands: knuckles={} touches={} holds={} guard={} marks={} dry={} queueFull={}",
-                counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,
-                counts.knuckles,counts.touched,counts.held,counts.guard,counts.handMarks,counts.handsDry,queueFull);
+            // Lost blood is told to everyone; the counts are the developer profiler's (DebugProfile).
+            if(queueFull)spdlog::warn("Weapon blood: {} events were dropped by a full queue in the last 5 s",queueFull);
+            if(profile::enabled.load(std::memory_order_relaxed)&&(counts.wounds||counts.rekeyed||counts.pickedUp||counts.pickupRefused||counts.knuckles||counts.touched||
+                counts.held||counts.guard||counts.handMarks||counts.handsDry||queueFull))
+                spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} "
+                    "hands: knuckles={} touches={} holds={} guard={} marks={} dry={} queueFull={}",
+                    counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,
+                    counts.knuckles,counts.touched,counts.held,counts.guard,counts.handMarks,counts.handsDry,queueFull);
             counts={};queueFull=0;
         }
 

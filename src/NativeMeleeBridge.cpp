@@ -1,5 +1,6 @@
 #include "NativeMeleeBridge.h"
 #include "HookSites.h"
+#include "Profile.h"
 #include "BladePolicy.h"
 #include "PhysicalMeleePolicy.h"
 #include <F4SE/F4SE.h>
@@ -356,6 +357,8 @@ namespace scissors::native_melee {
     }
     void report() {
         const auto rejected=blocked.exchange(0,std::memory_order_relaxed),errors=failed.exchange(0,std::memory_order_relaxed);
-        if(rejected||errors)spdlog::info("PHYSICAL_MELEE native attempts suppressed={} boundaryErrors={}",rejected,errors);
+        // A fault is told to everyone; the count of suppressed swings is the developer profiler's (DebugProfile).
+        if(errors)spdlog::warn("Physical melee: {} native hit calls failed",errors);
+        if(rejected&&profile::enabled.load(std::memory_order_relaxed))spdlog::info("PHYSICAL_MELEE native attempts suppressed={} boundaryErrors={}",rejected,errors);
     }
 }

@@ -1,4 +1,5 @@
 #include "BloodPools.h"
+#include "Profile.h"
 #include "WorldPaint.h"
 #include "Decals.h"
 #include "WoundBones.h"
@@ -532,11 +533,13 @@ namespace scissors::blood_pools {
             lastReport=now;
             std::size_t active=0;
             for(const auto& p:pools)if(p)++active;
-            if(!active&&!steps&&!builds&&!refused)return;
-            const auto each=[](double total,std::uint64_t count){return count?total/static_cast<double>(count):0.0;};
-            spdlog::info("BLOOD pools={} steps={} ({:.1f}us each) handed to the world pass={} ({:.1f}us each) "
-                "frames={} ({:.1f}us each, worst {:.1f}) offScreen={} deferred={} refused={}",active,steps,each(simulationMicroseconds,steps),builds,
-                each(buildMicroseconds,builds),frames,each(frameMicroseconds,frames),worstFrameMicroseconds,hidden,deferred,refused);
+            // The developer profiler's (DebugProfile).
+            if(profile::enabled.load(std::memory_order_relaxed)&&(active||steps||builds||refused)) {
+                const auto each=[](double total,std::uint64_t count){return count?total/static_cast<double>(count):0.0;};
+                spdlog::info("BLOOD pools={} steps={} ({:.1f}us each) handed to the world pass={} ({:.1f}us each) "
+                    "frames={} ({:.1f}us each, worst {:.1f}) offScreen={} deferred={} refused={}",active,steps,each(simulationMicroseconds,steps),builds,
+                    each(buildMicroseconds,builds),frames,each(frameMicroseconds,frames),worstFrameMicroseconds,hidden,deferred,refused);
+            }
             steps=builds=refused=frames=hidden=deferred=0;simulationMicroseconds=buildMicroseconds=frameMicroseconds=worstFrameMicroseconds=0;
         }
         double microsecondsSince(const LARGE_INTEGER& start) {

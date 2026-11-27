@@ -2,6 +2,7 @@
 #include "BodyCuts.h"
 #include "Decals.h"
 #include "HookSites.h"
+#include "Profile.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/NetImmerse/NiAVObject.h>
 #include <REL/Relocation.h>
@@ -204,7 +205,7 @@ namespace scissors::body_cuts {
             }
             buriedCount=kept;
             static std::uint64_t reported{};
-            if(cutsMade!=reported&&updates%300==0){reported=cutsMade;spdlog::info("BODY_CUTS cuts={} trianglesRemoved={}",cutsMade,trianglesRemoved);}
+            if(cutsMade!=reported&&updates%300==0&&profile::enabled.load(std::memory_order_relaxed)){reported=cutsMade;spdlog::info("BODY_CUTS cuts={} trianglesRemoved={}",cutsMade,trianglesRemoved);}
         }catch(...){}
     }
     void clearSession() noexcept {
