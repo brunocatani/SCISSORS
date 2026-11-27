@@ -47,18 +47,41 @@ namespace scissors::world_paint {
         constexpr const char* kArtPath="Data\\Textures\\SCISSORS\\Blood\\world_stains.dds";
 
         // ---- Shaders ----
-        // One quad per eye over that eye's half of the double-wide target (the
-        // whole target when mono). The vertex shader inverts the eye's
-        // view-projection (the camera rows the engine's own shaders use, b12)
-        // and hands it to the pixel shader with the eye's origin relative to
-        // the stains' anchor.
+        // The pass draws boxes, never the whole screen: one round every cube
+        // that holds a kept stain (the grid's live cells) and one round every
+        // pool, per eye, into that eye's half of the double-wide target (the
+        // whole target when mono). A full-screen draw cost every pixel of
+        // both eyes a depth read, a position and a table probe for the rest of
+        // a playthrough once a worldspace held one stain (0.27 to 4.85 ms of
+        // GPU a frame); boxes cost the pixels blood can be on.
+        // Every pixel is still shaded once, by the same arithmetic: a pixel is
+        // a pool box's when that pool is the first whose box holds its
+        // surface point, and that box runs the whole flow (the pixel's cube
+        // through the table, then every pool); any other pixel is its cube's
+        // box's, which runs the stains alone, since no pool can show outside
+        // its box. Boxes are drawn larger than they are (a quarter unit and
+        // two thousandths of their distance), so rounding at a silhouette
+        // never loses a pixel, and overlap as they like: the owner test
+        // decides. A box shows its faces turned away from the eye (all six
+        // from inside): a ray through a box leaves it through one of those,
+        // so one box covers a pixel once, from outside or inside, whatever
+        // the winding, and the eye being close to it cuts nothing away.
+        // The vertex shader inverts the eye's view-projection (the camera
+        // rows the engine's own shaders use, b12) and hands it to the pixel
+        // shader with the eye's origin relative to the stains' anchor.
+        // item: a cube's table entry (cube x, y, z; its newest node + 1), or
+        // for a pool's box its index and a zero there.
         constexpr char kCommon[]=R"(
-cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; float4 surface; };
+cbuffer World : register(b11) { float4 anchor; float4 target; float4 clock; uint4 table; float4 surface; uint4 counts; };
+struct Pool { float4 origin; float4 shape; float4 ground; };   // origin: world, cell size; shape: age, grid, first cell; ground: its lowest and highest ground height
+static const float kPoolSlack = 0.01;   // over the rounding of a ground height between its grid points
 struct VOut {
     float4 position : SV_POSITION;
     nointerpolation float4 i0 : TEXCOORD0; nointerpolation float4 i1 : TEXCOORD1;
     nointerpolation float4 i2 : TEXCOORD2; nointerpolation float4 i3 : TEXCOORD3;
     nointerpolation float4 origin : TEXCOORD4;
+    nointerpolation uint4 item : TEXCOORD5;
+    float edge : SV_ClipDistance0;
 };
 )";
         constexpr char kVertexShader[]=R"(
@@ -79,17 +102,60 @@ float4x4 inverse4(float4x4 m) {
         a10 * b10 - a11 * b08 + a13 * b06, a01 * b08 - a00 * b10 - a03 * b06, a30 * b04 - a31 * b02 + a33 * b00, a21 * b02 - a20 * b04 - a23 * b00,
         a11 * b07 - a10 * b09 - a12 * b06, a00 * b09 - a01 * b07 + a02 * b06, a31 * b01 - a30 * b03 - a32 * b00, a20 * b03 - a21 * b01 + a22 * b00) / det;
 }
+StructuredBuffer<uint4> cells : register(t0);
+StructuredBuffer<uint> live : register(t1);     // the table slots of the cubes to draw
+StructuredBuffer<Pool> pools : register(t2);
+// 36 vertices a box (six faces of two triangles), the cubes first, then the
+// pools, each once per eye.
 VOut main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     static const float2 corner[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
     VOut o;
-    uint eye = instance;
     bool stereo = target.z > 0.0;
-    float x0 = stereo ? (eye == 0 ? -1.0 : 0.0) : -1.0, x1 = stereo ? (eye == 0 ? 0.0 : 1.0) : 1.0;
-    o.position = float4(lerp(x0, x1, corner[vertex].x), lerp(-1.0, 1.0, corner[vertex].y), 0.0, 1.0);
+    uint eyes = stereo ? 2 : 1;
+    uint eye = instance % eyes, index = instance / eyes;
+    // The box, relative to the anchor as the pixel shader's positions are.
+    float3 low, high;
+    if (index < counts.x) {
+        uint4 entry = cells[live[index]];
+        low = float3(asint(entry.xyz)) * anchor.w - anchor.xyz;
+        high = low + anchor.w;
+        o.item = entry;
+    } else {
+        uint which = index - counts.x;
+        Pool pool = pools[which];
+        float reach = (pool.shape.y - 1.0) * 0.5 * pool.origin.w;
+        float3 centre = pool.origin.xyz - anchor.xyz;
+        low = centre + float3(-reach, -reach, pool.ground.x - surface.x - kPoolSlack);
+        high = centre + float3(reach, reach, pool.ground.y + surface.x + kPoolSlack);
+        o.item = uint4(which, 0, 0, 0);
+    }
     uint m = 12 + 4 * eye;
-    float4x4 inv = inverse4(float4x4(camera[m], camera[m + 1], camera[m + 2], camera[m + 3]));
+    float4x4 viewProjection = float4x4(camera[m], camera[m + 1], camera[m + 2], camera[m + 3]);
+    float4x4 inv = inverse4(viewProjection);
+    float3 eyeAt = camera[59 + eye].xyz - anchor.xyz;
+    float pad = 0.25 + 0.002 * distance(eyeAt, (low + high) * 0.5);
+    low -= pad; high += pad;
+    uint face = vertex / 6, axis = face / 2;
+    bool farSide = (face & 1) != 0;
+    float side = farSide ? 1.0 : 0.0;
+    float2 c = corner[vertex % 6];
+    float3 t = axis == 0 ? float3(side, c.x, c.y) : (axis == 1 ? float3(c.y, side, c.x) : float3(c.x, c.y, side));
+    float3 at = lerp(low, high, t);
+    // A face is drawn when it is turned away from the eye: the eye on the box's side of its plane.
+    float eyeAlong = axis == 0 ? eyeAt.x : (axis == 1 ? eyeAt.y : eyeAt.z);
+    float lowAlong = axis == 0 ? low.x : (axis == 1 ? low.y : low.z), highAlong = axis == 0 ? high.x : (axis == 1 ? high.y : high.z);
+    bool seen = farSide ? eyeAlong < highAlong : eyeAlong > lowAlong;
+    float4 clip = mul(viewProjection, float4(at - eyeAt, 1.0));
+    float edge = 1.0;
+    if (stereo) {
+        // The eye's view into its half of the target, cut at the half's inner edge.
+        edge = eye == 0 ? clip.w - clip.x : clip.w + clip.x;
+        clip.x = (eye == 0 ? clip.x - clip.w : clip.x + clip.w) * 0.5;
+    }
+    if (!seen) { clip = float4(0.0, 0.0, 0.0, 1.0); edge = 1.0; }   // no area
+    o.position = clip; o.edge = edge;
     o.i0 = inv[0]; o.i1 = inv[1]; o.i2 = inv[2]; o.i3 = inv[3];
-    o.origin = float4(camera[59 + eye].xyz - anchor.xyz, eye);
+    o.origin = float4(eyeAt, eye);
     return o;
 }
 )";
@@ -107,7 +173,6 @@ StructuredBuffer<Stain> stains : register(t1);
 StructuredBuffer<uint4> cells : register(t2);
 StructuredBuffer<uint3> nodes : register(t3);     // stain record, next node, stain sequence
 Texture2DArray art : register(t4);
-struct Pool { float4 origin; float4 shape; };   // origin: world, cell size; shape: age, grid, first cell
 StructuredBuffer<Pool> pools : register(t5);
 StructuredBuffer<float2> poolCells : register(t6); // film depth less the iso level, ground height
 SamplerState artSampler : register(s0);
@@ -154,15 +219,32 @@ Out main(VOut v) {
     float3 p = positionAt(px, v);
     float3 pdx = ddx(p), pdy = ddy(p);
     int3 cube = int3(floor((p + anchor.xyz) / anchor.w));
-    uint slot = hashOf(cube) & table.x;
-    uint4 entry = uint4(0, 0, 0, 0);
-    bool found = false;
-    [loop] for (uint k = 0; k < table.y; ++k) {
-        entry = cells[(slot + k) & table.x];
-        if (entry.w == 0) break;
-        if (all(asint(entry.xyz) == cube)) { found = true; break; }
+    // Whose pixel: the first pool whose box holds the point, else its cube
+    // (kCommon). The box is the vertex shader's, less its padding: across,
+    // the pool's own grid test below; in height, every ground it has.
+    uint owner = 0xFFFFFFFFu;
+    [loop] for (uint b = 0; b < table.z; ++b) {
+        Pool boxed = pools[b];
+        float3 bq = p + (anchor.xyz - boxed.origin.xyz);
+        float2 bat = bq.xy / boxed.origin.w + (boxed.shape.y - 1.0) * 0.5;
+        if (any(bat < 0.0) || any(bat > boxed.shape.y - 1.0)) continue;
+        if (bq.z < boxed.ground.x - surface.x - kPoolSlack || bq.z > boxed.ground.y + surface.x + kPoolSlack) continue;
+        owner = b; break;
     }
-    if (!found && table.z == 0) discard;
+    bool pooled = v.item.w == 0;
+    if (pooled) { if (owner != v.item.x) discard; }
+    else if (owner != 0xFFFFFFFFu || any(cube != asint(v.item.xyz))) discard;
+    // A cube's box brings its own entry; a pool's box finds the pixel's cube in the table.
+    uint4 entry = v.item;
+    bool found = !pooled;
+    if (pooled) {
+        uint slot = hashOf(cube) & table.x;
+        [loop] for (uint k = 0; k < table.y; ++k) {
+            entry = cells[(slot + k) & table.x];
+            if (entry.w == 0) break;
+            if (all(asint(entry.xyz) == cube)) { found = true; break; }
+        }
+    }
     float keep = 1.0, wet = 0.0;
     float3 colour = float3(0, 0, 0);
     // A thick crust's share of the pixel, and where in its own plane (with
@@ -225,7 +307,7 @@ Out main(VOut v) {
     // Thin blood is lighter, thick darker, and it ages as stains do, its
     // thickness from the film's depth, so its edge crusts first.
     float footprint = max(length(pdx), length(pdy));
-    [loop] for (uint pi = 0; pi < table.z && keep >= 0.002; ++pi) {
+    [loop] for (uint pi = 0; pooled && pi < table.z && keep >= 0.002; ++pi) {
         Pool pool = pools[pi];
         float3 q = p + (anchor.xyz - pool.origin.xyz);
         float g = pool.shape.y, cell = pool.origin.w;
@@ -299,6 +381,11 @@ Out main(VOut v) {
             std::vector<Cell> cells;std::vector<std::uint32_t> cellNewest; // the newest sequence filed in each cell
             std::vector<std::uint32_t> nodeSequence;std::size_t nextNode{};
             std::uint32_t shown{};                                        // kept stains of this space
+            // The cells the pass draws a box for: every cell a stain was filed
+            // in (listed), less those whose newest stain is gone, taken out
+            // when the floor has moved (liveFloor: where it stood then).
+            std::vector<std::uint32_t> live;std::vector<std::uint8_t> listed;
+            std::uint32_t liveFloor{};bool liveDirty{};
         } cubes;
         bool gridDue{true};
         // What the render thread still has to copy into its buffers, in order:
@@ -309,9 +396,11 @@ Out main(VOut v) {
             std::vector<std::uint32_t> recordAt;std::vector<Record> records;
             std::vector<std::uint32_t> nodeAt;std::vector<Node> nodes;
             std::vector<std::uint32_t> cellAt;std::vector<Cell> cells;
+            // The live cells, whole, whenever the list changed (liveSent).
+            bool liveSent{};std::vector<std::uint32_t> live;
             void reset() {
-                fresh=full=false;allRecords.clear();allNodes.clear();allCells.clear();
-                recordAt.clear();records.clear();nodeAt.clear();nodes.clear();cellAt.clear();cells.clear();
+                fresh=full=liveSent=false;allRecords.clear();allNodes.clear();allCells.clear();
+                recordAt.clear();records.clear();nodeAt.clear();nodes.clear();cellAt.clear();cells.clear();live.clear();
             }
         };
         Changes outgoing;   // game thread: since the last publish
@@ -326,8 +415,8 @@ Out main(VOut v) {
         // Pools: the newest film of each slot; published with their own
         // version, every frame one changed (a pool moves at 45 Hz).
         constexpr int kMaxPoolGrid=40;
-        struct PoolRecord {float origin[4];float shape[4];};
-        static_assert(sizeof(PoolRecord)==32);
+        struct PoolRecord {float origin[4];float shape[4];float ground[4];};   // the shader's Pool
+        static_assert(sizeof(PoolRecord)==48);
         struct PoolState {bool active{};RE::NiPoint3 origin{};float cell{},age{};int grid{};std::uint32_t space{};std::vector<std::array<float,2>> cells;};
         std::array<PoolState,kMaxPools> poolStates{};
         bool poolsDirty{};
@@ -337,9 +426,12 @@ Out main(VOut v) {
         void buildPools(PoolSnapshot& out,std::uint32_t space) {
             out.records.clear();out.cells.clear();
             for(const auto& state:poolStates) {
-                if(!state.active||state.space!=space)continue;
+                if(!state.active||state.space!=space||state.cells.empty())continue;
+                // Its lowest and highest ground: the height of the box the pass draws it in.
+                float lowest=state.cells[0][1],highest=lowest;
+                for(const auto& cell:state.cells){lowest=std::min(lowest,cell[1]);highest=std::max(highest,cell[1]);}
                 PoolRecord r{{state.origin.x,state.origin.y,state.origin.z,state.cell},
-                    {state.age,static_cast<float>(state.grid),static_cast<float>(out.cells.size()),0.0f}};
+                    {state.age,static_cast<float>(state.grid),static_cast<float>(out.cells.size()),0.0f},{lowest,highest,0.0f,0.0f}};
                 out.records.push_back(r);
                 out.cells.insert(out.cells.end(),state.cells.begin(),state.cells.end());
             }
@@ -415,6 +507,7 @@ Out main(VOut v) {
                         const Node n{index,next,k.sequence};
                         cubes.nodeSequence[node]=k.sequence;
                         cell[3]=node+1;cubes.cellNewest[at]=k.sequence;
+                        if(!cubes.listed[at]){cubes.listed[at]=1;cubes.live.push_back(static_cast<std::uint32_t>(at));cubes.liveDirty=true;}
                         if(whole)outgoing.allNodes[node]=n;
                         else {
                             outgoing.nodeAt.push_back(node);outgoing.nodes.push_back(n);
@@ -429,6 +522,7 @@ Out main(VOut v) {
             cubes.space=space;cubes.anchor=player?player->GetPosition():RE::NiPoint3{};
             cubes.cells.assign(kTableSize,Cell{});cubes.cellNewest.assign(kTableSize,0);
             cubes.nodeSequence.assign(kNodes,0);cubes.nextNode=0;cubes.shown=0;
+            cubes.listed.assign(kTableSize,0);cubes.live.clear();cubes.liveDirty=true;
             outgoing.reset();outgoing.full=true;
             outgoing.allRecords.assign(kMaxStains,Record{});outgoing.allNodes.assign(kNodes,Node{0,kNoNode,0});
             const std::size_t n=kept.size(),first=n<kMaxStains?0:keptNext;
@@ -451,6 +545,8 @@ Out main(VOut v) {
             ID3D11VertexShader* vs{};ID3D11PixelShader* ps{};ID3D11Buffer* constants{};
             ID3D11Buffer* stainBuffer{};ID3D11Buffer* cellBuffer{};ID3D11Buffer* nodeBuffer{};
             ID3D11ShaderResourceView* stainView{};ID3D11ShaderResourceView* cellView{};ID3D11ShaderResourceView* nodeView{};
+            // The live cells' table slots, one box each (kCommon).
+            ID3D11Buffer* liveBuffer{};ID3D11ShaderResourceView* liveView{};std::uint32_t liveCount{};
             float anchor[3]{};std::uint32_t floor{};
             ID3D11Texture2D* art{};ID3D11ShaderResourceView* artView{};ID3D11SamplerState* sampler{};
             ID3D11Buffer* poolBuffer{};ID3D11Buffer* poolCellBuffer{};ID3D11ShaderResourceView* poolView{};ID3D11ShaderResourceView* poolCellView{};
@@ -500,12 +596,13 @@ Out main(VOut v) {
             if(!vertexCode||!pixelCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps)))return false;
-            D3D11_BUFFER_DESC constants{};constants.ByteWidth=80;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_BUFFER_DESC constants{};constants.ByteWidth=96;constants.Usage=D3D11_USAGE_DYNAMIC;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             constants.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             if(FAILED(device->CreateBuffer(&constants,nullptr,&gpu.constants)))return false;
             if(!structured(device,sizeof(Record),kMaxStains,gpu.stainBuffer,gpu.stainView,false)||
                 !structured(device,sizeof(Cell),kTableSize,gpu.cellBuffer,gpu.cellView,false)||
                 !structured(device,sizeof(Node),kNodes,gpu.nodeBuffer,gpu.nodeView,false)||
+                !structured(device,sizeof(std::uint32_t),kTableSize,gpu.liveBuffer,gpu.liveView)||
                 !structured(device,sizeof(PoolRecord),kMaxPools,gpu.poolBuffer,gpu.poolView)||
                 !structured(device,8,static_cast<UINT>(kMaxPools*kMaxPoolGrid*kMaxPoolGrid),gpu.poolCellBuffer,gpu.poolCellView))return false;
             if(!createArt(device)){spdlog::error("World paint: the stain art could not be made into a texture");return false;}
@@ -544,6 +641,12 @@ Out main(VOut v) {
                 i=j;
             }
         }
+        template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+            if(bytes)std::memcpy(mapped.pData,data,bytes);
+            c->Unmap(buffer,0);return true;
+        }
         Changes taken;   // render thread: what it took from handed, kept for its capacity
         void applyChanges(ID3D11DeviceContext* c) {
             {std::scoped_lock lock(handLock);std::swap(taken,handed);}
@@ -557,14 +660,10 @@ Out main(VOut v) {
             put(c,gpu.stainBuffer,taken.recordAt,taken.records);
             put(c,gpu.nodeBuffer,taken.nodeAt,taken.nodes);
             put(c,gpu.cellBuffer,taken.cellAt,taken.cells);
+            // A list that did not go up leaves no box drawn until the next one does.
+            if(taken.liveSent)gpu.liveCount=upload(c,gpu.liveBuffer,taken.live.data(),taken.live.size()*sizeof(std::uint32_t))?static_cast<std::uint32_t>(taken.live.size()):(++failures,0u);
             gpu.floor=taken.floor;gpu.stainCount=taken.shown;
             taken.reset();
-        }
-        template<class T> bool upload(ID3D11DeviceContext* c,ID3D11Buffer* buffer,const T* data,std::size_t bytes) {
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if(FAILED(c->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
-            if(bytes)std::memcpy(mapped.pData,data,bytes);
-            c->Unmap(buffer,0);return true;
         }
         void report() {
             const auto now=GetTickCount64();
@@ -573,8 +672,8 @@ Out main(VOut v) {
             // A failed draw is told to everyone; the counts are the developer profiler's (DebugProfile).
             if(failures)spdlog::warn("World paint: {} draws failed in the last 5 s; that blood was not drawn",failures);
             if(profile::enabled.load(std::memory_order_relaxed)&&(drawn||failures||laid))
-                spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} framesDrawn={} failures={}",
-                    laid,dropped,rebuilds,overfull,gpu.stainCount,drawn,failures);
+                spdlog::info("WORLD_PAINT laid={} dropped={} rebuilds={} overfull={} stainsShown={} cubeBoxes={} poolBoxes={} framesDrawn={} failures={}",
+                    laid,dropped,rebuilds,overfull,gpu.stainCount,gpu.liveCount,gpu.poolCount,drawn,failures);
             laid=dropped=rebuilds=overfull=drawn=failures=0;
         }
         bool compile(const char* body,const char* name,const char* target,ID3DBlob*& code) {
@@ -648,6 +747,16 @@ Out main(VOut v) {
             const bool newSpace=space!=cubes.space;
             if(renderNeedsGrid.exchange(false,std::memory_order_acq_rel)||newSpace)gridDue=true;
             if(gridDue){rebuild(space);gridDue=false;}
+            // Cells whose newest stain has gone leave the list, and a changed list is sent whole.
+            if(const auto floor=floorOf();floor!=cubes.liveFloor) {
+                cubes.liveFloor=floor;
+                const auto gone=std::remove_if(cubes.live.begin(),cubes.live.end(),[&](std::uint32_t at) {
+                    if(cubes.cellNewest[at]>=floor)return false;
+                    cubes.listed[at]=0;return true;
+                });
+                if(gone!=cubes.live.end()){cubes.live.erase(gone,cubes.live.end());cubes.liveDirty=true;}
+            }
+            if(cubes.liveDirty){outgoing.live=cubes.live;outgoing.liveSent=true;cubes.liveDirty=false;}
             outgoing.fresh=true;outgoing.floor=floorOf();outgoing.shown=cubes.shown;
             outgoing.anchor[0]=cubes.anchor.x;outgoing.anchor[1]=cubes.anchor.y;outgoing.anchor[2]=cubes.anchor.z;
             {
@@ -659,6 +768,7 @@ Out main(VOut v) {
                     append(handed.recordAt,outgoing.recordAt);append(handed.records,outgoing.records);
                     append(handed.nodeAt,outgoing.nodeAt);append(handed.nodes,outgoing.nodes);
                     append(handed.cellAt,outgoing.cellAt);append(handed.cells,outgoing.cells);
+                    if(outgoing.liveSent){std::swap(handed.live,outgoing.live);handed.liveSent=true;}
                     handed.floor=outgoing.floor;handed.shown=outgoing.shown;
                 }
             }
@@ -807,12 +917,17 @@ Out main(VOut v) {
                         !upload(c,gpu.poolCellBuffer,pools.cells.data(),pools.cells.size()*8)){++failures;return;}
                     gpu.poolsUploaded=pools.version;gpu.poolCount=static_cast<std::uint32_t>(pools.records.size());
                 }
-                const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];float surface[4];} constants{
+                // A box for every live cube and every pool, each once per eye.
+                const std::uint32_t boxes=gpu.liveCount+gpu.poolCount;
+                if(!boxes)return;
+                const struct {float anchor[4];float target[4];float clock[4];std::uint32_t table[4];float surface[4];std::uint32_t counts[4];} constants{
                     {gpu.anchor[0],gpu.anchor[1],gpu.anchor[2],kCube},
                     {static_cast<float>(frame.width),static_cast<float>(frame.height),frame.stereo?1.0f:0.0f,0.0f},
                     {publishedClock.load(std::memory_order_acquire),0.0f,0.0f,0.0f},
                     {static_cast<std::uint32_t>(kTableSize-1),kProbes,gpu.poolCount,gpu.floor},
-                    {kSameSurface,kSameSurfacePerHalf,0.0f,0.0f}};
+                    {kSameSurface,kSameSurfacePerHalf,0.0f,0.0f},
+                    {gpu.liveCount,gpu.poolCount,0u,0u}};
+                static_assert(sizeof(constants)==96);
                 if(!upload(c,gpu.constants,&constants,sizeof(constants))){++failures;return;}
                 D3D11_VIEWPORT viewport{0.0f,0.0f,static_cast<float>(frame.width),static_cast<float>(frame.height),0.0f,1.0f};
                 c->RSSetViewports(1,&viewport);
@@ -823,7 +938,14 @@ Out main(VOut v) {
                 c->VSSetConstantBuffers(11,1,&gpu.constants);c->PSSetConstantBuffers(11,1,&gpu.constants);
                 ID3D11ShaderResourceView* views[7]{frame.depth,gpu.stainView,gpu.cellView,gpu.nodeView,gpu.artView,gpu.poolView,gpu.poolCellView};
                 c->PSSetShaderResources(0,7,views);c->PSSetSamplers(0,1,&gpu.sampler);
-                c->DrawInstanced(6,frame.stereo?2u:1u,0,0);
+                // The vertex shader reads the boxes; what the engine had bound there goes back.
+                ID3D11ShaderResourceView* engineViews[3]{};
+                c->VSGetShaderResources(0,3,engineViews);
+                ID3D11ShaderResourceView* boxViews[3]{gpu.cellView,gpu.liveView,gpu.poolView};
+                c->VSSetShaderResources(0,3,boxViews);
+                c->DrawInstanced(36,boxes*(frame.stereo?2u:1u),0,0);
+                c->VSSetShaderResources(0,3,engineViews);
+                for(auto*& view:engineViews)release(view);
                 ID3D11ShaderResourceView* none[7]{};
                 c->PSSetShaderResources(0,7,none);
                 ++drawn;
