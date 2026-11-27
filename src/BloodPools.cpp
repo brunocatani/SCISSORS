@@ -665,10 +665,23 @@ namespace scissors::blood_pools {
             const float width=std::clamp(kDropWidthPerSize*d.size,kDropThinnest,kDropThickest);
             const Vec tips[6]{mul(axis,half),mul(axis,-half),mul(side,width),mul(other,width),mul(side,-width),mul(other,-width)};
             const auto first=static_cast<std::uint16_t>(dropVertices.size());
-            for(const auto& tip:tips) {
-                const Vec p=add(centre,tip);const Vec n=normalized(tip,axis);
+            // Each tip faces along itself. Tips come in opposite pairs, so
+            // three facings are worked out and the opposite tip takes its
+            // pair's turned round (the same tangent): the same vertices for
+            // half the square roots, on hundreds of drops a frame.
+            struct Facing {Vec n,bitangent,tangent;};
+            const auto facing=[&](const Vec& tip) {
+                const Vec n=normalized(tip,axis);
                 const Vec bitangent=normalized(cross(n,std::abs(n.z)<0.9f?Vec{0,0,1}:Vec{1,0,0}),{1,0,0});
-                const Vec tangent=cross(bitangent,n);
+                return Facing{n,bitangent,cross(bitangent,n)};
+            };
+            const Facing facings[3]{facing(tips[0]),facing(tips[2]),facing(tips[3])};
+            constexpr int kFacing[6]{0,0,1,2,1,2};
+            constexpr float kTurn[6]{1.0f,-1.0f,1.0f,1.0f,-1.0f,-1.0f};
+            for(int t=0;t<6;++t) {
+                const Vec p=add(centre,tips[t]);
+                const auto& faced=facings[kFacing[t]];
+                const Vec n=mul(faced.n,kTurn[t]),bitangent=mul(faced.bitangent,kTurn[t]),tangent=faced.tangent;
                 PackedVertex v{};
                 v.position[0]=toHalf(p.x);v.position[1]=toHalf(p.y);v.position[2]=toHalf(p.z);v.bitangentX=toHalf(bitangent.x);
                 v.uv[0]=toHalf(0.5f);v.uv[1]=toHalf(0.5f);
@@ -680,10 +693,10 @@ namespace scissors::blood_pools {
             }
             // Both windings, so the body shows whatever the material culls.
             constexpr std::uint16_t kFaces[8][3]{{0,2,3},{0,3,4},{0,4,5},{0,5,2},{1,3,2},{1,4,3},{1,5,4},{1,2,5}};
-            for(const auto& f:kFaces) {
-                dropIndices.insert(dropIndices.end(),{static_cast<std::uint16_t>(first+f[0]),static_cast<std::uint16_t>(first+f[1]),static_cast<std::uint16_t>(first+f[2])});
-                dropIndices.insert(dropIndices.end(),{static_cast<std::uint16_t>(first+f[0]),static_cast<std::uint16_t>(first+f[2]),static_cast<std::uint16_t>(first+f[1])});
-            }
+            std::size_t next=dropIndices.size();
+            dropIndices.resize(next+48);
+            for(const auto& f:kFaces)
+                for(const int corner:{0,1,2,0,2,1})dropIndices[next++]=static_cast<std::uint16_t>(first+f[corner]);
         }
         // Places a shape's frame at origin, upright and unscaled in the world,
         // under its parent (as a pool's place and anchor).
@@ -743,7 +756,9 @@ namespace scissors::blood_pools {
             }
             if(!ready||!blueprint||drops.empty())return;
             LARGE_INTEGER start{};QueryPerformanceCounter(&start);
-            for(const auto& drop:drops)(void)dropShapeOf(drop.victim);
+            // Once per run of one victim's drops: a victim past the four shapes is looked up again each time.
+            std::uint32_t asked=0;
+            for(const auto& drop:drops)if(drop.victim!=asked){asked=drop.victim;(void)dropShapeOf(drop.victim);}
             for(auto& d:dropShapes)if(d)buildDrops(*d,drops);
             dropMicroseconds+=microsecondsSince(start);
         }catch(...){++dropsRefused;}
