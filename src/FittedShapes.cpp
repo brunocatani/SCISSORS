@@ -489,4 +489,56 @@ namespace scissors::fitted {
         const char* result=text->c_str();
         return result?result:"?";
     }
+
+    namespace {
+        // Where an anchor's bone is placed from: its row, and its node once
+        // the engine has given it one (141C214B0 then takes the bone's world
+        // transform from the node and no longer from the row's local one).
+        struct Slot {std::byte* row{};RE::NiAVObject* node{};const std::byte* rows{};std::int32_t count{};};
+        bool slot(const Anchor& anchor,Slot& out) noexcept {
+            if(!anchor.owner)return false;
+            if(anchor.row<0){out.node=anchor.owner.get();return true;}
+            if(!flat::span(anchor.owner.get(),out.rows,out.count)||anchor.row>=out.count)return false;
+            out.row=const_cast<std::byte*>(out.rows)+static_cast<std::size_t>(anchor.row)*flat::kRow;
+            return flat::memory::read(out.row+flat::kNode,out.node);
+        }
+        bool identity(const Slot& at,std::uintptr_t& out) noexcept {
+            if(!at.row){out=reinterpret_cast<std::uintptr_t>(at.node);return true;}
+            return flat::memory::read(at.row+flat::kName,out);
+        }
+    }
+    std::int32_t bones(RE::NiAVObject* root,RE::NiPointer<RE::NiAVObject>& tree) noexcept {
+        const std::byte* rows{};std::int32_t count{};
+        auto* found=flat::under(root);
+        if(!flat::span(found,rows,count))return 0;
+        tree=RE::NiPointer<RE::NiAVObject>(found);
+        return count;
+    }
+    bool placement(const Anchor& anchor,Placement& out) noexcept {
+        Slot at{};
+        if(!slot(anchor,at)||!identity(at,out.identity))return false;
+        if(at.node) {
+            const auto* parent=at.node->parent;
+            if(!parent)return false;
+            out.local=at.node->local;out.parent=parent->world;
+            return true;
+        }
+        std::int16_t parent{};
+        if(!flat::memory::read(at.row+flat::kParent,parent)||parent>=at.count)return false;
+        // A bone at the top of the array hangs from the array's own node.
+        const void* above=parent<0?static_cast<const void*>(&anchor.owner->world):at.rows+static_cast<std::size_t>(parent)*flat::kRow+flat::kWorld;
+        return flat::memory::copyFrom(at.row,&out.local,sizeof(out.local))&&flat::memory::copyFrom(above,&out.parent,sizeof(out.parent));
+    }
+    bool place(const Anchor& anchor,const RE::NiTransform& local,std::uintptr_t expected) noexcept {
+        Slot at{};std::uintptr_t now{};
+        if(!slot(anchor,at)||!identity(at,now)||now!=expected)return false;
+        if(at.node){at.node->local=local;return true;}
+        return flat::memory::copyTo(at.row,&local,sizeof(local));
+    }
+    bool same(const Anchor& a,const Anchor& b) noexcept {
+        Slot first{},second{};
+        if(!slot(a,first)||!slot(b,second))return false;
+        if(first.row&&second.row)return first.row==second.row;
+        return first.node&&first.node==second.node;
+    }
 }

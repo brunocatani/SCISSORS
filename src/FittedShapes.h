@@ -32,6 +32,26 @@ namespace scissors::fitted {
     [[nodiscard]] bool world(const Anchor&,RE::NiTransform& out) noexcept;
     [[nodiscard]] const char* name(const Anchor&) noexcept;
 
+    // The node that holds his flat bone array and how many bones lie in it
+    // (0 without one). Anchor{tree,row} is then bone `row`. Never ask the
+    // engine for a bone by name instead: it would create a node for it.
+    [[nodiscard]] std::int32_t bones(RE::NiAVObject* root,RE::NiPointer<RE::NiAVObject>& tree) noexcept;
+    // What places a bone in the world: its transform in its parent's frame
+    // and that parent's world transform. A row is rebuilt as parent world x
+    // local on every update of the skeleton (141C214B0); a bone with a node
+    // is placed by the node's local transform instead. `identity` names the
+    // bone the anchor stood for when it was read: rows can leave the array,
+    // and the same index then holds another bone.
+    struct Placement {RE::NiTransform local{},parent{};std::uintptr_t identity{};};
+    [[nodiscard]] bool placement(const Anchor&,Placement& out) noexcept;
+    // Sets the bone's transform in its parent's frame; the skeleton's next
+    // update carries it to the world and the skin. False, and nothing
+    // written, when the anchor no longer stands for `identity`.
+    bool place(const Anchor&,const RE::NiTransform& local,std::uintptr_t identity) noexcept;
+    // Whether two anchors stand for the same bone now, one by its node and
+    // the other by its row included.
+    [[nodiscard]] bool same(const Anchor&,const Anchor&) noexcept;
+
     // A part of a limb that takes a body of its own, which follows `bone`.
     struct Extra {Anchor bone;std::size_t limb{};RPS::Runtime::Physics::ShapeHandle shape;};
     inline constexpr std::size_t kMaxExtras=24;

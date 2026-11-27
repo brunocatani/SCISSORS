@@ -28,6 +28,16 @@ namespace scissors {
         }
         return false;
     }
+    void NpcCollision::press(jiggle::Runtime& jiggle) const {
+        std::array<jiggle::Touch,jiggle::kMaxTouches> touches{};
+        const auto count=jiggle.take(touches);
+        for(std::size_t i=0;i<count;++i) {
+            const auto& touch=touches[i];
+            if(touch.world!=_world)continue;
+            for(const auto& slot:_actors)for(const auto& extra:slot.extras)
+                if(slot.form&&extra.active&&extra.body.id()==touch.body)jiggle.press(slot.form,extra.bone,touch.into,touch.speed,touch.gap);
+        }
+    }
     namespace {
         constexpr float kDiscoverySeconds=0.25f,kReachGame=240.0f,kRetainGame=320.0f,kStaleSeconds=0.1f;
         constexpr std::uint32_t kFilter=(ni::kPassiveObstacleGroup<<16)|ni::kPassiveObstacleLayer,kDisabledFilter=kFilter|0x4000;

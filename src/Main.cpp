@@ -55,6 +55,7 @@ namespace scissors {
         const rock::api::core::Api* _core{};
         Services _services;
         NpcCollision _npcs;
+        jiggle::Runtime _jiggle;
         active_ragdoll::Runtime _ragdoll;
         ragdoll_impacts::Runtime _impacts;
         held_actors::Runtime _held;
@@ -149,7 +150,7 @@ namespace scissors {
                     // Impacts after the ragdoll update: it has just validated every owned actor.
                     {const profile::Scope scope{profile::Section::RagdollUpdate};app._ragdoll.update(app._services,*frame);app._impacts.update(app._services,*frame);
                         app._held.update(app._services,*frame);}
-                    {const profile::Scope scope{profile::Section::NpcUpdate};app._npcs.update(app._services,*frame);}
+                    {const profile::Scope scope{profile::Section::NpcUpdate};app._npcs.update(app._services,*frame);app._npcs.press(app._jiggle);app._jiggle.update(*frame);}
                     const profile::Scope scope{profile::Section::FistUpdate};
                     for(auto& fist:app._fists)fist.update(app._services,*frame,app._npcs);
                 });
@@ -167,6 +168,7 @@ namespace scissors {
                     for(auto& fist:app._fists)fist.retire();
                     for(auto& blade:app._blades)blade.retire(app._services);
                     app._npcs.clear(app._services,false);
+                    app._jiggle.clear();
                     if(frame)app._ragdoll.retire(*frame);else app._ragdoll.clear(false,"cleared: ROCK retired without a frame");
                     app._impacts.clear();
                     app._held.clear();
@@ -204,7 +206,7 @@ namespace scissors {
             callbacks.handContact=[](const ni::HandContact* contact,void* value) noexcept {
                 auto& app=self(value);if(contact->hand>=app._fists.size())return;
                 const profile::Scope scope{profile::Section::HandContact};
-                app.run([&]{app._fists[contact->hand].contact(app._services,*contact);});
+                app.run([&]{app._fists[contact->hand].contact(app._services,*contact);app._jiggle.touched(app._services,*contact);});
             };
             callbacks.classifySelection=[](const ni::SelectionQuery* query,ni::SelectionReply* result,void* value) noexcept {
                 auto& app=self(value);app.run([&]{corpse_interaction::classify(app._services,*query,*result);});

@@ -1,6 +1,7 @@
 #pragma once
 #include "Services.h"
 #include "FittedShapes.h"
+#include "Jiggle.h"
 #include "NpcCollisionSource.h"
 #include "PowerArmor.h"
 #include "ShapeView.h"
@@ -148,6 +149,9 @@ namespace scissors {
         void scan(Services&,Actor&,RE::NiAVObject*,ScanTrace*);
     public:
         bool resolveSupplement(Services&,std::uint32_t,RE::ActorHandle&,ni::BodyIdentity&) const;
+        // Update callback: the hands' touches since the last update press
+        // the soft tissue of the parts whose bodies they touched.
+        void press(jiggle::Runtime&) const;
         // inUpdate: called from ROCK's Update callback, where the obstacle mask may change.
         void clear(Services&,bool inUpdate);
         void update(Services&,const ni::Frame&);
