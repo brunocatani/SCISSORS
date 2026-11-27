@@ -160,6 +160,9 @@ namespace scissors::active_ragdoll {
     // reached, per bone), how often his graph runs and how far his bone nodes
     // sit from that pose are logged every two seconds.
     void trace(bool on) noexcept;
+    // Update thread, for death_falls' trace: logs any actor's hip, knee and ankle angles
+    // beside the limits they are under, with each joint's motor and friction switches.
+    void traceLegs(Services& api,const ni::Frame& frame,RE::Actor* actor,float fallAt);
 
     class Runtime {
     public:

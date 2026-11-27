@@ -2354,6 +2354,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
 
     bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept;
     namespace {
+        bool skeletonOfDriver(std::uintptr_t driver,RagdollSkeleton& out) noexcept;
         // Evidence while tracing: the joints between an owner's bodies, from the
         // world's constraint table (hknpEaseConstraintsAction's constructor 1419083C0
         // walks it the same way). hkpRagdollConstraintData (constructor 1419B1D50):
@@ -2471,10 +2472,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             spdlog::info("Active ragdoll joints widened: owner={} joints={} pivots following the pose={} worst pivot gap at rest={:.2f}cm",owner,saved,follows,worstRestGap);
             return true;
         }
-        void reportJoints(Services& api,const ni::Frame& frame,const void* actor,std::uintptr_t driver,std::uint32_t form) {
+        // fallAt: a death fall's trace instead (see traceLegs): the leg joints only, of any
+        // actor's driver, each with its motor and friction switches and friction torque.
+        void reportJoints(Services& api,const ni::Frame& frame,const void* actor,std::uintptr_t driver,std::uint32_t form,const float* fallAt=nullptr) {
             static std::array<std::uintptr_t,Runtime::kActorCapacity*4> described{}; // Update thread
             RagdollSkeleton skeleton{};
-            if(!ragdollSkeleton(actor,skeleton)||!frame.world)return;
+            if(!(fallAt?skeletonOfDriver(driver,skeleton):ragdollSkeleton(actor,skeleton))||!frame.world)return;
             const auto face=read<std::uintptr_t>(driver+kDriverInterface);const auto ragdoll=face?read<std::uintptr_t>(face+kInterfaceRagdoll):0;
             const auto character=read<std::uintptr_t>(driver+kDriverCharacter);const auto setup=character?read<std::uintptr_t>(character+kCharacterSetup):0;
             const auto mapper=setup?read<std::uintptr_t>(setup+kSetupRagdollToAnim):0;const auto animation=setup?read<std::uintptr_t>(setup+kSetupSkeleton):0;
@@ -2496,7 +2499,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // Round robin: a filled table (drivers change on every re-acquire) once described
             // every driver on every report, each joint-limit line a few KB.
             static std::size_t nextDescribed{};
-            bool describe=true;
+            bool describe=!fallAt;
             for(auto& seen:described)if(seen==driver)describe=false;
             if(describe)described[nextDescribed++%described.size()]=driver;
             const auto base=REL::Module::get().base();
@@ -2520,12 +2523,19 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                     return pose_math::Vec{v.x,v.y,v.z};
                 }):JointAngles{};
                 const auto* nameA=nameOf(bodyA);const auto* nameB=nameOf(bodyB);
+                if(fallAt&&!std::strstr(nameA,"Leg_"))continue;
                 // Reached angles with the limits they are under now, in degrees.
                 if(hinge)text+=fmt::format(" {}/{}:{:.1f}cm/{:.0f}[{:.0f},{:.0f}]deg",nameA,nameB,gap,angles.hinge*57.29578f,read<float>(data+kHingeRange)*57.29578f,read<float>(data+kHingeRange+4)*57.29578f);
                 else if(cone)text+=fmt::format(" {}/{}:{:.1f}cm/cone {:.0f}[{:.0f}] planes {:.0f}[{:.0f},{:.0f}] twist {:.0f}[{:.0f},{:.0f}]deg",nameA,nameB,gap,
                     angles.cone*57.29578f,read<float>(data+kJointCone)*57.29578f,angles.planes*57.29578f,read<float>(data+kJointPlanes)*57.29578f,read<float>(data+kJointPlanes+4)*57.29578f,
                     angles.twist*57.29578f,read<float>(data+kJointTwist)*57.29578f,read<float>(data+kJointTwist+4)*57.29578f);
                 else text+=fmt::format(" {}/{}:{:.1f}cm",nameA,nameB,gap);
+                // The motor atom's switch (+0xC2 in both joint types) and the friction atom after
+                // it (ragdoll joint +0x120, hinge +0xE8: switch +2, maximum torque +8).
+                if(fallAt&&(cone||hinge)) {
+                    const auto friction=data+(hinge?0xE8:0x120);
+                    text+=fmt::format(" motor={} friction={}[{:.2f}]",read<std::uint8_t>(data+0xC2),read<std::uint8_t>(friction+2),read<float>(friction+8));
+                }
                 if(describe) {
                     limits+=fmt::format(" {}/{}:",nameA,nameB);
                     if(cone)limits+=fmt::format("ragdoll data={:X} ref={} twist={}[{:.0f},{:.0f}] cone={}[{:.0f}] planes={}[{:.0f},{:.0f}]",data,read<std::uint16_t>(data+8),read<std::uint8_t>(data+0x132),read<float>(data+0x138)*57.29578f,read<float>(data+0x13C)*57.29578f,
@@ -2535,8 +2545,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 }
             }
             if(describe)spdlog::info("Ragdoll joint limits: actor={:08X}{}",form,limits);
-            spdlog::info("Ragdoll joints: actor={:08X}{}",form,text);
+            if(fallAt)spdlog::info("Death fall joints: actor={:08X} t={:.2f}{}",form,*fallAt,text);
+            else spdlog::info("Ragdoll joints: actor={:08X}{}",form,text);
         }
+    }
+    void traceLegs(Services& api,const ni::Frame& frame,RE::Actor* actor,float fallAt) {
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> holder;
+        if(!installed||!actor||!actor->GetAnimationGraphManagerImpl(holder)||!holder)return;
+        const auto graphs=graphsOf(holder.get());
+        if(!graphs.unsupported&&graphs.count)reportJoints(api,frame,actor,graphs.drivers[0],actor->GetFormID(),&fallAt);
     }
 
     bool owns(const void* actor) noexcept {
@@ -2553,16 +2570,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const auto index=static_cast<std::size_t>(stage);
         return index<std::size(kNames)?kNames[index]:"unknown";
     }
-    bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept {
-        out={};
-        const auto key=reinterpret_cast<std::uintptr_t>(actor);
-        for(std::size_t i=0;key&&i<ownedActors.size();++i) {
-            if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+    namespace {
+        // The ragdoll a driver holds: its bones, their parents and their bodies. Only the
+        // verified live interface class is read.
+        bool skeletonOfDriver(std::uintptr_t driver,RagdollSkeleton& out) noexcept {
             const auto fail=[&](SkeletonStage stage){out.stage=stage;return false;};
-            if(!installed)return fail(SkeletonStage::Unverified);
-            // Update validated this owner's graphs and drivers earlier in this
-            // callback; only the verified live interface class is read.
-            const auto driver=ownedDrivers[i*Runtime::kGraphCapacity].load(std::memory_order_acquire);
             if(!driver)return fail(SkeletonStage::NoDriver);
             const auto face=read<std::uintptr_t>(driver+kDriverInterface);
             if(!face)return fail(SkeletonStage::NoInterface);
@@ -2588,7 +2600,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 out.parents[b]=parent;
                 out.bodies[b]=index<0?kNoRagdollBody:read<std::uint32_t>(ids+static_cast<std::uintptr_t>(index)*4);
             }
-            out.owner=i;out.count=static_cast<std::uint32_t>(count);out.stage=SkeletonStage::Ready;return true;
+            out.count=static_cast<std::uint32_t>(count);out.stage=SkeletonStage::Ready;return true;
+        }
+    }
+    bool ragdollSkeleton(const void* actor,RagdollSkeleton& out) noexcept {
+        out={};
+        const auto key=reinterpret_cast<std::uintptr_t>(actor);
+        for(std::size_t i=0;key&&i<ownedActors.size();++i) {
+            if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+            if(!installed){out.stage=SkeletonStage::Unverified;return false;}
+            // Update validated this owner's graphs and drivers earlier in this callback.
+            if(!skeletonOfDriver(ownedDrivers[i*Runtime::kGraphCapacity].load(std::memory_order_acquire),out))return false;
+            out.owner=i;return true;
         }
         return false;
     }

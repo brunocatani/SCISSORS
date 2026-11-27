@@ -1,4 +1,5 @@
 #include "DeathFalls.h"
+#include "ActiveRagdoll.h"
 #include "DeathVoices.h"
 #include "Decals.h"
 #include <RE/Fallout.h>
@@ -38,7 +39,7 @@ namespace scissors::death_falls {
         constexpr float kOverwhelmDamage=120.0f;
         // The trace: one line this often (the rebound it looks for lasts 0.2 s), and how long an
         // undriven actor's fall is watched.
-        constexpr float kWoundReach=0.45f,kTraceSeconds=0.03f,kWatchSeconds=2.5f;
+        constexpr float kWoundReach=0.45f,kTraceSeconds=0.03f,kWatchSeconds=2.5f,kJointTraceSeconds=1.6f;
         // The struggle: how long each kind of death fights (s) and how hard (share of full effort).
         constexpr float kLoudSecondsMin=6.0f,kLoudSecondsMax=14.0f,kQuietSecondsMin=3.0f,kQuietSecondsMax=7.0f,kLoudEffort=1.0f,kQuietEffort=0.65f;
         // Bouts of effort and the rests between them (s); rests grow as his life runs out. Below this life only twitches are left.
@@ -177,7 +178,7 @@ namespace scissors::death_falls {
         struct Line {std::uint32_t form{};const char* what{};const char* wound{};const char* hand{};float a{},b{},c{};};
         std::array<Line,8> lines{};std::size_t lineCount=0;
         struct Trace {std::uint32_t form{};float at{},pelvis{},chest{},lean{},fall{},speed{},mass{},whole{},alongShot{},limbs{};
-            float kneeR{},kneeL{},thighR{},thighL{},calfR{},calfL{},footR{},footL{};bool watched{};};
+            float kneeR{},kneeL{},thighR{},thighL{},calfR{},calfL{},footR{},footL{};bool watched{};RE::ObjectRefHandle handle{};};
         std::array<Trace,8> traces{};std::size_t traceCount=0;
         const auto say=[&](const Fall& fall,const char* what,float a,float b,float c) {
             if(lineCount<lines.size())lines[lineCount++]={fall.form,what,fall.wound<kParts?kPartNames[fall.wound]:"none",fall.grip<kParts?kPartNames[fall.grip]:"none",a,b,c};
@@ -273,7 +274,7 @@ namespace scissors::death_falls {
                 if(traceCount<traces.size())traces[traceCount++]={fall.form,fall.elapsed,s[Pelvis].at.z-fall.ground,s[Chest].at.z-fall.ground,lean,s[Pelvis].velocity.z,std::hypot(s[Pelvis].velocity.x,s[Pelvis].velocity.y),mass,
                     std::hypot(whole.x,whole.y),dot(whole,hitLine),limbs,
                     degreesApart(turnBetween(s[ThighR].turn,s[CalfR].turn),fall.kneeRest.data()),degreesApart(turnBetween(s[ThighL].turn,s[CalfL].turn),fall.kneeRest.data()+4),
-                    height(ThighR),height(ThighL),height(CalfR),height(CalfL),height(FootR),height(FootL),fall.watchOnly};
+                    height(ThighR),height(ThighL),height(CalfR),height(CalfL),height(FootR),height(FootL),fall.watchOnly,fall.handle};
             }
             // A watched fall is only measured.
             if(fall.watchOnly){if(fall.elapsed>kWatchSeconds)fall={};continue;}
@@ -435,10 +436,13 @@ namespace scissors::death_falls {
             }
         }
         }
-        for(std::size_t i=0;i<traceCount;++i)
+        for(std::size_t i=0;i<traceCount;++i) {
             spdlog::info("Death fall trace: actor={:08X} t={:.2f} pelvis={:.2f}m chest={:.2f}m lean={:.0f}deg falling={:.2f}m/s across={:.2f}m/s whole={:.2f}m/s alongShot={:.2f}m/s mass={:.0f}kg limbs={:.2f}m/s "
                 "knees={:.0f}/{:.0f}deg thighs={:.2f}/{:.2f}m calves={:.2f}/{:.2f}m feet={:.2f}/{:.2f}m driven={}",traces[i].form,traces[i].at,traces[i].pelvis,traces[i].chest,traces[i].lean*57.2958f,traces[i].fall,traces[i].speed,traces[i].whole,traces[i].alongShot,traces[i].mass,traces[i].limbs,
                 traces[i].kneeR,traces[i].kneeL,traces[i].thighR,traces[i].thighL,traces[i].calfR,traces[i].calfL,traces[i].footR,traces[i].footL,!traces[i].watched);
+            // Which leg joint is at its stop while he comes down.
+            if(traces[i].at<=kJointTraceSeconds)if(auto object=traces[i].handle.get())if(auto* actor=object->As<RE::Actor>())active_ragdoll::traceLegs(api,frame,actor,traces[i].at);
+        }
         for(std::size_t i=0;i<lineCount;++i)
             spdlog::info("Death fall {}: actor={:08X} wound={} hand={} ({:.2f} {:.2f} {:.2f})",lines[i].what,lines[i].form,lines[i].wound,lines[i].hand,lines[i].a,lines[i].b,lines[i].c);
     }
