@@ -99,10 +99,26 @@ namespace scissors::active_ragdoll {
     // NPC in combat too). His heading turns at `turn` (radians per second;
     // zero keeps his facing) instead of the AI's turn. Unless `attacks`, he
     // starts no attack (bindActions): a stagger is no time to aim, while an
-    // NPC held by a hand or a blade fights on. Null ends it. False: not
-    // owned or unavailable.
-    struct Steering {RE::NiPoint3 velocity{};float turn{};bool attacks{};};
+    // NPC held by a hand or a blade fights on. With `walks`, his animation is
+    // told he moves at `walk` (horizontal world velocity; zero: he stands)
+    // instead of at what his AI moves him: the engine keeps an actor's
+    // movement speed and direction in his process, his animation graph reads
+    // both every update (its Speed and Direction channels) and plays his own
+    // locomotion for them, starting and stopping it as the speed crosses its
+    // threshold. Without `walks` the graph keeps the AI's. Null ends it.
+    // False: not owned or unavailable.
+    struct Steering {RE::NiPoint3 velocity{};float turn{};bool attacks{};bool walks{};RE::NiPoint3 walk{};};
     bool steer(const void* actor,const Steering* steering) noexcept;
+    // Load-time result of the animation channels' preflight: `walks` works.
+    bool walking() noexcept;
+    // How the owner's animation moves him, read from the pose the drive is
+    // given: the horizontal velocity of his root over the foot he stands on
+    // (the lower ankle; a walk cycle's standing foot slides back under the
+    // root as fast as the walk travels), in his model space (+x right, +y
+    // forward), game units per second at scale 1, smoothed. Measured only
+    // while a pose plan is active. False: not owned or no pose read within
+    // the last quarter second.
+    bool stride(const void* actor,RE::NiPoint3& velocity) noexcept;
     // Pose authority: a procedural pose the drive targets in place of the
     // animation's, blended by weight. Model space of the actor's skeleton
     // (+x right, +y forward, +z up, game units at scale 1); feet are indexed
@@ -113,6 +129,8 @@ namespace scissors::active_ragdoll {
     // the legs, the spine bends forward by hunch (radians, over Spine2 and
     // Chest) and each arm (right, left) reaches for its hand target by its
     // armWeight, by two-bone IK with the elbow down; zero leaves the animation's.
+    // `legs` (0..1) is the share of the plan's legs and pelvis drop: at zero
+    // his animation's own legs stand, while lean, hunch and arms still apply.
     struct PosePlan {
         float weight{},pelvisDrop{};
         float leanX{},leanY{};
@@ -121,6 +139,7 @@ namespace scissors::active_ragdoll {
         float hunch{};
         std::array<float,2> armWeight{};
         std::array<RE::NiPoint3,2> hands{};
+        float legs{1.0f};
     };
     // Null ends it.
     bool pose(const void* actor,const PosePlan* plan) noexcept;

@@ -41,7 +41,15 @@ namespace RE { class Actor; class NiAVObject; }
 // walk's rhythm for that speed (longer and quicker steps the faster), each
 // landing ahead of the body, no two alike. Every swing foot, a catch step's
 // too, leaves toes down, comes in toes up, and the hips ride over the
-// standing foot. This is the whole of
+// standing foot. That stepping is what his legs do until his own walk does
+// it better: a held body's animation is told the pace and direction his root
+// is taken at (active_ragdoll::Steering::walks), so his graph plays his own
+// locomotion, forward, sideways or backward, and while that animation moves
+// him the way he is taken (active_ragdoll::stride) its legs carry him and
+// the stepping rests; an animation that does not walk that way (an idle that
+// holds him, a pace his walk cannot play) leaves the legs to the stepping. A
+// skeleton held by its root alone walks by its animation the same way. This
+// is the whole of
 // a hold: root authority replaces his own step, so no package, idle, bump
 // reaction, flight or fight walks him off a hand or a blade. A request to
 // his movement controller (planner direct control) did: it lost to every
@@ -120,6 +128,12 @@ namespace scissors::stumbles {
             RE::NiPoint3 tether{},tetherVelocity{};
             float face{},stanceHeading{};
             bool held{},faces{};
+            // His own walk: his animation is told to walk (latched on his
+            // pace), its legs carry him, how long the other answer has stood,
+            // the plan's share of his legs (eased), and the evidence: time
+            // told to walk, time carried, the one report of a walk not taken.
+            bool walking{},carried{},walkReported{};
+            float carrySwitch{},legShare{1.0f},walkingSeconds{},carriedSeconds{};
             bool legs{true};                            // the drive poses his legs; else he is moved by his root alone
             bool legsTried{};                           // a hold by the root alone has asked once more for his legs
         };

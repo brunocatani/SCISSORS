@@ -87,6 +87,20 @@ namespace scissors::stumbles {
         constexpr float kGaitPeriod=0.55f,kGaitMinPeriod=0.30f,kGaitMaxPeriod=0.68f,kSwingShare=0.75f;
         constexpr float kGaitTrail=0.9f,kGaitMinTrailGame=7.0f,kGaitLead=0.6f,kGaitReach=1.3f,kMaxGaitStepGame=78.0f;
         constexpr float kUrgentShare=0.4f,kMinSwingSeconds=0.16f,kMaxSwingSeconds=0.5f,kGaitWait=0.6f;
+        // His own walk. A held body's animation is told the pace his root is
+        // taken at (active_ragdoll::Steering::walks) once it passes
+        // kWalkOnGame, until it falls under kWalkOffGame; slower, it is told
+        // he stands, so he neither runs on the spot for his AI nor starts and
+        // stops a walk with every tremble of the hand. His animation's legs
+        // carry him, and the stepping above rests, while the animation moves
+        // him the way he is taken (active_ragdoll::stride): within kCarryTight
+        // of his pace to take the legs over, within kCarryLoose to keep them,
+        // either for kCarrySwitchSeconds; the plan's share of his legs eases
+        // over kLegBlendSeconds. An animation that does not walk that way (an
+        // idle that holds him, a pace his walk cannot play, a skeleton with
+        // no such clip) leaves the legs to the stepping.
+        constexpr float kWalkOnGame=25.0f,kWalkOffGame=12.0f,kCarryTight=0.25f,kCarryLoose=0.45f,kCarrySwitchSeconds=0.15f,kLegBlendSeconds=0.25f;
+        constexpr float kWalkReportSeconds=1.0f;
         // No two steps alike: each one's length, time and lift vary by these shares.
         constexpr float kVaryLength=0.12f,kVaryTime=0.1f,kVaryLift=0.25f;
         // A swinging foot leaves toes down and comes in toes up, by up to
@@ -251,8 +265,8 @@ namespace scissors::stumbles {
     void Runtime::end(Body& body,RE::Actor* actor,const char* why) noexcept {
         (void)active_ragdoll::steer(body.actor,nullptr);(void)active_ragdoll::pose(body.actor,nullptr);
         const float moved=actor?length(flat(actor->GetPosition()-body.start)):0.0f;
-        spdlog::info("Balance given back: actor={:08X} moved {:.0f}cm in {:.0f}ms, {} steps, peak {:.2f}m/s, {} pushes, foot slip {:.1f}cm ({})",body.form,
-            moved*100.0f/kUnitsPerMetre,body.elapsed*1000.0f,body.steps,body.peak/kUnitsPerMetre,body.pushes,body.slip*100.0f/kUnitsPerMetre,why);
+        spdlog::info("Balance given back: actor={:08X} moved {:.0f}cm in {:.0f}ms, {} steps, peak {:.2f}m/s, {} pushes, foot slip {:.1f}cm, told to walk {:.0f}ms, his own walk carried his legs {:.0f}ms ({})",body.form,
+            moved*100.0f/kUnitsPerMetre,body.elapsed*1000.0f,body.steps,body.peak/kUnitsPerMetre,body.pushes,body.slip*100.0f/kUnitsPerMetre,body.walkingSeconds*1000.0f,body.carriedSeconds*1000.0f,why);
         body={};
     }
 
@@ -349,6 +363,17 @@ namespace scissors::stumbles {
         else if(speed>0.0f){body.velocity*=(std::max)(0.0f,speed-kBrakeGame*delta)/speed;speed=length(body.velocity);}
         body.centre+=body.velocity*delta;
         if(!body.legs)return;
+        // His own walk carries his legs: the feet are where his animation
+        // has them, so the stepping starts from there when it takes them back.
+        if(body.legShare<=0.0f) {
+            for(std::size_t s=0;s<2;++s) {
+                auto& foot=body.feet[s];
+                if(body.ankles[s]){const auto at=worldOf(body.ankles[s]);foot.at={at.x,at.y,root.z+body.ankleHeight};}
+                foot.swinging=false;foot.pitch=0.0f;
+            }
+            body.sinceLanding=0.0f;body.settled=false;body.settleSteps=0;
+            return;
+        }
         const auto forward=forwardOf(heading),right=rightOf(heading);
         const auto along=unit(body.velocity);
         // Each foot's place around the body, in his stance.
@@ -476,8 +501,33 @@ namespace scissors::stumbles {
 
     void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float turn,bool attacks,float delta) noexcept {
         body.weight=std::clamp(body.weight+(body.ending?-delta/kWeightOutSeconds:delta/kWeightInSeconds),0.0f,1.0f);
-        const active_ragdoll::Steering steering{rootVelocity,turn,attacks};
+        active_ragdoll::Steering steering{rootVelocity,turn,attacks};
+        // His own walk at the pace his root is taken at (the constants above).
+        const auto taken=flat(rootVelocity);const float pace=length(taken);
+        body.walking=body.held&&active_ragdoll::walking()&&(pace>kWalkOnGame||(body.walking&&pace>kWalkOffGame));
+        if(body.held&&active_ragdoll::walking()){steering.walks=true;if(body.walking)steering.walk=taken;}
         if(!body.legs){(void)active_ragdoll::steer(actor,&steering);return;}
+        const float c=std::cos(heading),s=std::sin(heading);
+        // Whose legs: his animation's while it moves him the way he is taken.
+        RE::NiPoint3 animated{};bool carries=false;
+        if(body.walking&&active_ragdoll::stride(actor,animated)) {
+            animated={(animated.x*c+animated.y*s)*body.scale,(animated.y*c-animated.x*s)*body.scale,0.0f};
+            carries=length(animated-taken)<=(body.carried?kCarryLoose:kCarryTight)*pace;
+        }
+        if(body.walking)body.walkingSeconds+=delta;
+        body.carrySwitch=carries!=body.carried?body.carrySwitch+delta:0.0f;
+        if(carries!=body.carried&&(body.carrySwitch>=kCarrySwitchSeconds||!body.walking)) {
+            body.carried=carries;body.carrySwitch=0.0f;
+            if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Balance legs: actor={:08X} {}: his animation walks ({:.2f}, {:.2f}) m/s, he is taken at ({:.2f}, {:.2f}) m/s",body.form,
+                carries?"his own walk carries them":"the stepping takes them back",animated.x/kUnitsPerMetre,animated.y/kUnitsPerMetre,taken.x/kUnitsPerMetre,taken.y/kUnitsPerMetre);}
+        }
+        if(body.carried)body.carriedSeconds+=delta;
+        else if(body.walking&&!body.walkReported&&body.walkingSeconds>kWalkReportSeconds) {
+            body.walkReported=true;
+            spdlog::info("Balance legs: actor={:08X} still stepping after {:.1f}s of being told to walk: his animation walks ({:.2f}, {:.2f}) m/s, he is taken at ({:.2f}, {:.2f}) m/s",body.form,
+                body.walkingSeconds,animated.x/kUnitsPerMetre,animated.y/kUnitsPerMetre,taken.x/kUnitsPerMetre,taken.y/kUnitsPerMetre);
+        }
+        body.legShare=std::clamp(body.legShare+(body.carried?-delta:delta)/kLegBlendSeconds,0.0f,1.0f);
         const float speed=length(body.velocity);
         const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
         body.buckle*=std::exp(-delta/kBuckleSeconds);
@@ -501,7 +551,7 @@ namespace scissors::stumbles {
         body.leanX=approach(body.leanX,lean.x,delta,kLeanSeconds);body.leanY=approach(body.leanY,lean.y,delta,kLeanSeconds);
         // Model space of his skeleton at the root after this frame's move.
         const auto predicted=root+rootVelocity*delta;
-        const float c=std::cos(heading),s=std::sin(heading),inverse=1.0f/body.scale;
+        const float inverse=1.0f/body.scale;
         const auto toModel=[&](const RE::NiPoint3& p) {
             const float dx=p.x-predicted.x,dy=p.y-predicted.y;
             return RE::NiPoint3{(dx*c-dy*s)*inverse,(dx*s+dy*c)*inverse,(p.z-predicted.z)*inverse};
@@ -526,11 +576,11 @@ namespace scissors::stumbles {
             body.armWeight[arm]=approach(body.armWeight[arm],wanted,delta,wanted>body.armWeight[arm]?kArmInSeconds:kArmOutSeconds);
         }
         active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{body.feet[kRight].pitch,body.feet[kLeft].pitch},
-            body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets};
+            body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets,body.legShare};
         (void)active_ragdoll::pose(actor,&plan);
         (void)active_ragdoll::steer(actor,&steering);
         // Evidence: how far a planted foot's ragdoll drifts from where it landed.
-        if(w>0.99f)for(std::size_t i=0;i<2;++i)if(!body.feet[i].swinging&&body.ankles[i])
+        if(w>0.99f&&body.legShare>=1.0f)for(std::size_t i=0;i<2;++i)if(!body.feet[i].swinging&&body.ankles[i])
             body.slip=(std::max)(body.slip,length(flat(worldOf(body.ankles[i])-body.feet[i].at)));
     }
 

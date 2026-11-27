@@ -93,6 +93,25 @@ namespace scissors::active_ragdoll {
         // collision.
         constexpr std::uintptr_t kMoveCall=0xDCDF94;
         constexpr std::size_t kActorMoveSlot=0x568/sizeof(std::uintptr_t);
+        // What an actor's animation walks at. The early route stores its
+        // movement controller's answer in his process before it moves him
+        // (140DCD970): the speed through 140EC7CF0 (middle-high +0x430) and
+        // the direction, an angle from his facing (0 forward, pi/2 to his
+        // right: 142573C20 turns it into the unit vector (sin, cos) the move
+        // is made along), through 140EC7D90 (middle-high +0xC0). Raw
+        // disassembly of both setters and of their getters (140EC7CD0,
+        // 140E09640). His animation graph reads them through channels his
+        // CreateAnimationChannels (140E0C8xx) makes, every graph update:
+        // BSTAnimationGraphDataChannel<Actor,float,ActorDirectionChannel>
+        // (vtable 142D7DE10) and ...ActorSpeedChannel (142D7DE30), slot 1 the
+        // poll (140E3FDF0, 140E3FFD0: channel +0x28 the actor, +0x18 the
+        // value). Direction is the angle over 2 pi; Speed is the speed over
+        // his scale, and its poll queues the move start and stop (process
+        // events 0x5E, 0x5F) as the speed crosses 5 units/s. A steered actor
+        // stood still to his animation because the controller's answer, not
+        // the replaced move, was what the channels read.
+        constexpr std::uintptr_t kDirectionChannelPollSlot=0x2D7DE18,kSpeedChannelPollSlot=0x2D7DE38,kDirectionChannelPoll=0xE3FDF0,kSpeedChannelPoll=0xE3FFD0;
+        constexpr std::uintptr_t kSetMovementSpeed=0xEC7CF0,kSetMovementDirection=0xEC7D90,kChannelActor=0x28;
         // A steered actor does not attack (a stagger is no time to aim).
         // Actor actions reach the action processor 140E75200 through
         // 140F9BEF0 (98 callers, the stagger start among them: MOV RDX,RCX;
@@ -380,11 +399,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> steerVelocity{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> steerTurn{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> steerAttacks{};
+        // Per owner: his animation is told he moves at this world velocity
+        // (x, y float bits) while steered (Steering::walks, walk).
+        std::array<std::atomic<bool>,Runtime::kActorCapacity> steerWalks{};
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> steerWalk{};
+        // Per owner, from his first graph's drive: how his animation moves him
+        // (stride()). x, y float bits and the tick (ms) it was measured at.
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> strideVelocity{},strideTick{};
         // Per owner, from Update: his root's horizontal world velocity, smoothed
         // over a few updates (x, y float bits), so a stagger starts from it.
         constexpr float kRootVelocitySmoothing=0.25f;
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> rootVelocities{};
-        constexpr std::size_t kPlanFloats=21; // weight, drop, lean x/y, ankles 2x3, foot pitch 2, hunch, arm weights 2, hands 2x3
+        constexpr std::size_t kPlanFloats=22; // weight, drop, lean x/y, ankles 2x3, foot pitch 2, hunch, arm weights 2, hands 2x3, legs
         std::array<std::array<std::atomic<std::uint32_t>,kPlanFloats>,Runtime::kActorCapacity> planValues{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> planSequence{};
         std::array<std::atomic<bool>,Runtime::kActorCapacity> planActive{};
@@ -418,7 +444,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // (solver and collide), summed and at its peak.
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceNoOutput{},traceNoTrack{},traceNoMap{},tracePartial{},tracePoseBones{},traceRigBones{},traceForced{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceSpanSum{},traceSpanPeak{};
-        bool steeringReady{},attackRowsReady{};
+        bool steeringReady{},attackRowsReady{},walkingReady{};
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
         std::uint32_t tick() noexcept {return static_cast<std::uint32_t>(GetTickCount64());}
@@ -1234,7 +1260,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(planSequence[owner].load(std::memory_order_relaxed)!=sequence)continue;
                 out.weight=v[0];out.pelvisDrop=v[1];out.leanX=v[2];out.leanY=v[3];
                 out.ankles[0]={v[4],v[5],v[6]};out.ankles[1]={v[7],v[8],v[9]};out.footPitch={v[10],v[11]};
-                out.hunch=v[12];out.armWeight={v[13],v[14]};out.hands[0]={v[15],v[16],v[17]};out.hands[1]={v[18],v[19],v[20]};
+                out.hunch=v[12];out.armWeight={v[13],v[14]};out.hands[0]={v[15],v[16],v[17]};out.hands[1]={v[18],v[19],v[20]};out.legs=v[21];
                 return true;
             }
             return false;
@@ -1350,6 +1376,38 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             float s[3]{};std::memcpy(s,pose+static_cast<std::size_t>(bone)*kPoseBoneBytes+kPoseScale,sizeof(s));
             return std::fabs(s[0]-1.0f)<0.02f&&std::fabs(s[1]-1.0f)<0.02f&&std::fabs(s[2]-1.0f)<0.02f;
         }
+        // stride(): how the animation's own pose moves the owner, from his
+        // ankles in model space between two poses. The foot he stands on is
+        // the lower one (both, within kStrideHeightGame of each other), and
+        // the root travels over it as fast as it slides back. The drive runs
+        // several times an update on one pose, so a sample needs
+        // kStrideSampleMicros since the last; a longer pause than
+        // kStrideStaleMicros starts over. Drive thread of the owner's first
+        // graph only.
+        constexpr std::uint64_t kStrideSampleMicros=5000,kStrideStaleMicros=250000;
+        constexpr float kStrideHeightGame=4.0f,kStrideSmoothSeconds=0.12f;
+        struct StrideState {std::array<pose_math::Vec,2> ankles{};std::uint64_t micros{};float x{},y{};bool valid{};};
+        std::array<StrideState,Runtime::kActorCapacity> strideStates{};
+        std::uint64_t micros() noexcept {
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+        void measureStride(std::size_t owner,const std::array<pose_math::Vec,2>& ankles) noexcept {
+            auto& state=strideStates[owner];
+            const auto now=micros();const auto since=now-state.micros;
+            if(state.valid&&since<kStrideSampleMicros)return;
+            if(state.valid&&since<kStrideStaleMicros) {
+                const float seconds=static_cast<float>(since)*1.0e-6f;
+                const float right=std::clamp(0.5f+(ankles[1].z-ankles[0].z)/kStrideHeightGame,0.0f,1.0f),left=1.0f-right;
+                const float x=-((ankles[0].x-state.ankles[0].x)*right+(ankles[1].x-state.ankles[1].x)*left)/seconds;
+                const float y=-((ankles[0].y-state.ankles[0].y)*right+(ankles[1].y-state.ankles[1].y)*left)/seconds;
+                const float blend=1.0f-std::exp(-seconds/kStrideSmoothSeconds);
+                if(std::isfinite(x)&&std::isfinite(y)){state.x+=(x-state.x)*blend;state.y+=(y-state.y)*blend;}
+            }
+            else state.x=state.y=0.0f;
+            state.ankles=ankles;state.micros=now;state.valid=true;
+            strideVelocity[owner].store(std::uint64_t{floatBits(state.x)}|(std::uint64_t{floatBits(state.y)}<<32),std::memory_order_relaxed);
+            strideTick[owner].store(now,std::memory_order_release);
+        }
         // The plan's pose on the owner's first graph, blended by its weight.
         // The pelvis sinks further whenever a foot target is out of the legs'
         // reach, so a long step plants instead of hovering.
@@ -1364,6 +1422,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(!map||!readPlan(owner,plan))return;
             const float w=std::clamp(plan.weight,0.0f,1.0f);
             if(!(w>0.0f))return;
+            const float legs=w*std::clamp(plan.legs,0.0f,1.0f);
             const bool upperBody=map->upperBody&&(plan.hunch!=0.0f||plan.armWeight[0]>0.0f||plan.armWeight[1]>0.0f);
             std::array<std::int16_t,kPoseEditBones> edited{map->com,map->spine,map->thigh[0],map->thigh[1],map->calf[0],map->calf[1],map->foot[0],map->foot[1]};
             std::size_t editCount=8;
@@ -1377,17 +1436,22 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             Transform comParent{},com{};
             if(!modelAt(pose,parents,count,parentOf(parents,map->com),comParent)||!modelAt(pose,parents,count,map->com,com)){undo();return;}
             const std::array<Vec,2> ankles{Vec{plan.ankles[0].x,plan.ankles[0].y,plan.ankles[0].z},Vec{plan.ankles[1].x,plan.ankles[1].y,plan.ankles[1].z}};
-            // Reach: how far the hips must come down for both targets.
+            // Reach: how far the hips must come down for both targets. The
+            // animation's own legs (no share of the plan's) need none.
             float reachDrop=0.0f;
+            std::array<Vec,2> animated{};
             for(std::size_t s=0;s<2;++s) {
                 Transform hip{},knee{},ankle{};
                 if(!modelAt(pose,parents,count,map->thigh[s],hip)||!modelAt(pose,parents,count,map->calf[s],knee)||!modelAt(pose,parents,count,map->foot[s],ankle)){undo();return;}
-                const Vec target=lerp(ankle.t,ankles[s],w);
+                animated[s]=ankle.t;
+                if(!(legs>0.0f))continue;
+                const Vec target=lerp(ankle.t,ankles[s],legs);
                 const float legLength=(length(knee.t-hip.t)+length(ankle.t-knee.t))*kMaxExtension*0.98f;
                 const float across=std::hypot(target.x-hip.t.x,target.y-hip.t.y);
                 if(across<legLength)reachDrop=(std::max)(reachDrop,(hip.t.z-target.z)-std::sqrt(legLength*legLength-across*across));
             }
-            const float drop=(std::max)(plan.pelvisDrop*w,reachDrop);
+            measureStride(owner,animated);
+            const float drop=(std::max)(plan.pelvisDrop*legs,reachDrop);
             writeTranslation(pose,map->com,rotate(conjugate(comParent.q),(com.t-Vec{0.0f,0.0f,drop})-comParent.t));
             // The torso leans about the spine's root.
             const Vec lean{plan.leanX,plan.leanY,0.0f};
@@ -1397,14 +1461,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const Quat tilt=axisAngle(normalized(cross({0.0f,0.0f,1.0f},lean),{1.0f,0.0f,0.0f}),length(lean)*w);
                 writeRotation(pose,map->spine,localRotation(spineParent.q,multiply(tilt,spine.q)));
             }
-            for(std::size_t s=0;s<2;++s) {
+            for(std::size_t s=0;legs>0.0f&&s<2;++s) {
                 Transform pelvis{},hip{},knee{},ankle{};
                 if(!modelAt(pose,parents,count,parentOf(parents,map->thigh[s]),pelvis)||!modelAt(pose,parents,count,map->thigh[s],hip)||
                     !modelAt(pose,parents,count,map->calf[s],knee)||!modelAt(pose,parents,count,map->foot[s],ankle)){undo();return;}
                 // Knees forward, a little outward (right is +x).
                 const Vec pole=normalized(Vec{s==0?0.2f:-0.2f,1.0f,0.0f},{0.0f,1.0f,0.0f});
-                const auto leg=solveLeg(hip,knee,ankle,lerp(ankle.t,ankles[s],w),pole,w);
-                const Quat foot=slerp(ankle.q,multiply(axisAngle({1.0f,0.0f,0.0f},plan.footPitch[s]),map->restFoot[s]),w);
+                const auto leg=solveLeg(hip,knee,ankle,lerp(ankle.t,ankles[s],legs),pole,legs);
+                const Quat foot=slerp(ankle.q,multiply(axisAngle({1.0f,0.0f,0.0f},plan.footPitch[s]),map->restFoot[s]),legs);
                 const Quat thighLocal=localRotation(pelvis.q,leg.thigh),calfLocal=localRotation(leg.thigh,leg.calf),footLocal=localRotation(leg.calf,foot);
                 if(!finite(thighLocal)||!finite(calfLocal)||!finite(footLocal)){undo();return;}
                 writeRotation(pose,map->thigh[s],thighLocal);writeRotation(pose,map->calf[s],calfLocal);writeRotation(pose,map->foot[s],footLocal);
@@ -1467,6 +1531,42 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto* vtable=*reinterpret_cast<const std::uintptr_t* const*>(actor);
             reinterpret_cast<Move>(vtable[kActorMoveSlot])(actor,delta,displacement,rotation);
         }
+        // Every actor's Direction and Speed channel poll (the thread updating
+        // his graph): before the channel reads them, a steered owner who
+        // `walks` gets the speed and direction of his steering's walk in his
+        // process, through the engine's own setters, over what his movement
+        // controller stored there this update. Everyone else only costs the
+        // pointer compares. Both polls write both, whichever runs first.
+        using ChannelPoll=void(*)(void*,char);
+        using SetMovement=void(*)(void*,float);
+        ChannelPoll directionPoll{},speedPoll{};
+        SetMovement setMovementSpeed{},setMovementDirection{};
+        std::atomic<std::uint64_t> walkWrites{};
+        void tellWalk(void* channel) noexcept {
+            const auto key=channel?read<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(channel)+kChannelActor):0;
+            for(std::size_t i=0;key&&i<ownedActors.size();++i) {
+                if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
+                if(!steered[i].load(std::memory_order_acquire)||!steerWalks[i].load(std::memory_order_relaxed))break;
+                auto* actor=reinterpret_cast<RE::Actor*>(key);
+                auto* process=actor->currentProcess;
+                if(!process)break;
+                const auto packed=steerWalk[i].load(std::memory_order_relaxed);
+                const float x=bitsFloat(static_cast<std::uint32_t>(packed)),y=bitsFloat(static_cast<std::uint32_t>(packed>>32));
+                const float speed=std::sqrt(x*x+y*y);
+                setMovementSpeed(process,speed);
+                if(speed>0.0f) {
+                    // His own frame (+y forward), as steeredMove: the angle from his facing, clockwise, 0..2 pi.
+                    const float heading=actor->data.angle.z,c=std::cos(heading),s=std::sin(heading);
+                    float direction=std::atan2(x*c-y*s,x*s+y*c);
+                    if(direction<0.0f)direction+=6.2831853f;
+                    setMovementDirection(process,direction);
+                }
+                walkWrites.fetch_add(1,std::memory_order_relaxed);
+                break;
+            }
+        }
+        void walkedDirectionPoll(void* channel,char update) noexcept {tellWalk(channel);directionPoll(channel,update);}
+        void walkedSpeedPoll(void* channel,char update) noexcept {tellWalk(channel);speedPoll(channel,update);}
         // Every actor action, any thread: a steered owner's attack starts are
         // refused (compares pointers only, then reads the action data the
         // engine passed); everything else goes to the engine's processor.
@@ -1862,6 +1962,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // (loosening, the watched bone, root and pose authority).
         void clearInputs(std::size_t owner) noexcept {
             steered[owner].store(false,std::memory_order_release);planActive[owner].store(false,std::memory_order_release);
+            steerWalks[owner].store(false,std::memory_order_relaxed);strideTick[owner].store(0,std::memory_order_relaxed);
             poseSkeleton[owner].store(0,std::memory_order_relaxed);
             looseCount[owner].store(0,std::memory_order_release);follow[owner].store(0.0f,std::memory_order_relaxed);
             for(std::uint32_t b=0;b<kMaxRagdollBones;++b)loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
@@ -2724,10 +2825,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(owner>=Runtime::kActorCapacity||!steeringReady)return false;
         if(!steering){steered[owner].store(false,std::memory_order_release);return true;}
         if(!std::isfinite(steering->velocity.x)||!std::isfinite(steering->velocity.y)||!std::isfinite(steering->turn))return false;
+        const bool walks=steering->walks&&walkingReady&&std::isfinite(steering->walk.x)&&std::isfinite(steering->walk.y);
         steerVelocity[owner].store(std::uint64_t{floatBits(steering->velocity.x)}|(std::uint64_t{floatBits(steering->velocity.y)}<<32),std::memory_order_relaxed);
         steerTurn[owner].store(floatBits(steering->turn),std::memory_order_relaxed);
         steerAttacks[owner].store(steering->attacks,std::memory_order_relaxed);
+        if(walks)steerWalk[owner].store(std::uint64_t{floatBits(steering->walk.x)}|(std::uint64_t{floatBits(steering->walk.y)}<<32),std::memory_order_relaxed);
+        steerWalks[owner].store(walks,std::memory_order_relaxed);
         steered[owner].store(true,std::memory_order_release);
+        return true;
+    }
+    bool walking() noexcept {return walkingReady;}
+    bool stride(const void* actor,RE::NiPoint3& velocity) noexcept {
+        const auto owner=ownerIndex(actor);
+        if(owner>=Runtime::kActorCapacity)return false;
+        const auto at=strideTick[owner].load(std::memory_order_acquire);
+        if(!at||micros()-at>kStrideStaleMicros)return false;
+        const auto packed=strideVelocity[owner].load(std::memory_order_relaxed);
+        velocity={bitsFloat(static_cast<std::uint32_t>(packed)),bitsFloat(static_cast<std::uint32_t>(packed>>32)),0.0f};
         return true;
     }
     bool pose(const void* actor,const PosePlan* plan) noexcept {
@@ -2736,7 +2850,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(!plan){planActive[owner].store(false,std::memory_order_release);return true;}
         const std::array<float,kPlanFloats> v{plan->weight,plan->pelvisDrop,plan->leanX,plan->leanY,plan->ankles[0].x,plan->ankles[0].y,plan->ankles[0].z,
             plan->ankles[1].x,plan->ankles[1].y,plan->ankles[1].z,plan->footPitch[0],plan->footPitch[1],
-            plan->hunch,plan->armWeight[0],plan->armWeight[1],plan->hands[0].x,plan->hands[0].y,plan->hands[0].z,plan->hands[1].x,plan->hands[1].y,plan->hands[1].z};
+            plan->hunch,plan->armWeight[0],plan->armWeight[1],plan->hands[0].x,plan->hands[0].y,plan->hands[0].z,plan->hands[1].x,plan->hands[1].y,plan->hands[1].z,plan->legs};
         for(const float value:v)if(!std::isfinite(value))return false;
         // Sequence lock: odd while writing; the drive retries or skips a torn read.
         const auto sequence=planSequence[owner].load(std::memory_order_relaxed);
@@ -2810,6 +2924,27 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // move call (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
         steeringReady=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
         if(!steeringReady)spdlog::warn("Active ragdoll move-call preflight failed; shot stumbles unavailable");
+        // Optional: a steered actor's own walk, through his Direction and
+        // Speed channels' polls (PUSH RBX; SUB RSP,0x30; ... MOV R9,[RBX+0x28];
+        // LEA RDX,[RCX+0x10]; ADD RCX,0x20; ...; CALL) and the process setters
+        // (MOV RAX,[RCX+8]; TEST RAX,RAX; JZ; MOVSS [RAX+0x430 / 0xC0],XMM1; RET).
+        constexpr char kPollBytes[]="\x40\x53\x48\x83\xec\x30\x48\x8b\xd9\x44\x0f\xb6\xc2\x48\x8d\x44\x24\x40\x4c\x8b\x4b\x28\x48\x8d\x51\x10\x48\x83\xc1\x20\x48\x89\x44\x24\x20\xe8";
+        constexpr std::size_t kPollSize=sizeof(kPollBytes)-1;
+        const auto directionCallee=hook_sites::slotCallee(base+kDirectionChannelPollSlot,base+kDirectionChannelPoll,"Active ragdoll"),
+            speedCallee=hook_sites::slotCallee(base+kSpeedChannelPollSlot,base+kSpeedChannelPoll,"Active ragdoll");
+        walkingReady=steeringReady&&directionCallee&&speedCallee&&
+            std::memcmp(reinterpret_cast<void*>(base+kDirectionChannelPoll),kPollBytes,kPollSize)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+kSpeedChannelPoll),kPollBytes,kPollSize)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+kSetMovementSpeed),"\x48\x8b\x41\x08\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\x30\x04\x00\x00",17)==0&&
+            std::memcmp(reinterpret_cast<void*>(base+kSetMovementDirection),"\x48\x8b\x41\x08\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\xc0\x00\x00\x00",17)==0;
+        if(walkingReady) {
+            directionPoll=reinterpret_cast<ChannelPoll>(directionCallee);speedPoll=reinterpret_cast<ChannelPoll>(speedCallee);
+            setMovementSpeed=reinterpret_cast<SetMovement>(base+kSetMovementSpeed);setMovementDirection=reinterpret_cast<SetMovement>(base+kSetMovementDirection);
+            const auto direction=reinterpret_cast<std::uintptr_t>(&walkedDirectionPoll),speed=reinterpret_cast<std::uintptr_t>(&walkedSpeedPoll);
+            REL::safe_write(base+kDirectionChannelPollSlot,&direction,sizeof(direction));
+            REL::safe_write(base+kSpeedChannelPollSlot,&speed,sizeof(speed));
+        }
+        else if(steeringReady)spdlog::warn("Active ragdoll movement-channel preflight failed; a held NPC's own walk animation is unavailable");
         // Optional: without them NPCs keep the engine's bone LOD and its bone
         // length constraint, and the drive follows less of their animation.
         const auto updateCallee=hook_sites::slotCallee(base+kActorVtable+kActorUpdateDataSlot,base+kActorUpdateData,"Active ragdoll");
@@ -3304,9 +3439,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             if(footRuns&&tracing.load(std::memory_order_relaxed))spdlog::info("Active ragdoll foot IK: runs={} moved={}",footRuns,footMoved);
             const auto moves=steeredMoves.exchange(0,std::memory_order_relaxed),posed=poseSteps.exchange(0,std::memory_order_relaxed),
                 rejected=poseRejected.exchange(0,std::memory_order_relaxed),attacks=refusedAttacks.exchange(0,std::memory_order_relaxed),
-                passed=passedAttacks.exchange(0,std::memory_order_relaxed);
-            if(moves||posed||rejected||attacks||passed)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={} attacksPassed={}",
-                moves,posed,rejected,attacks,passed);
+                passed=passedAttacks.exchange(0,std::memory_order_relaxed),walked=walkWrites.exchange(0,std::memory_order_relaxed);
+            if(moves||posed||rejected||attacks||passed||walked)spdlog::info("Active ragdoll reactions: steeredMoves={} posedSteps={} poseRejected={} attacksRefused={} attacksPassed={} walkTold={}",
+                moves,posed,rejected,attacks,passed,walked);
             _logInterval=1.0f;
         }
         if(tracing.load(std::memory_order_relaxed)&&(_jointReport-=delta)<=0) {
