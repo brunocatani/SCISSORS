@@ -2,6 +2,7 @@
 #include "BodyCuts.h"
 #include "HookSites.h"
 #include "Configuration.h"
+#include "Profile.h"
 #include "SkinSearch.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -457,6 +458,7 @@ namespace scissors::decals {
                 const auto& known=cache.entries[i];
                 if(known.mesh==mesh&&known.rendererData==rendererData&&known.vertices==vertices)return known.usable?&known:nullptr;
             }
+            const profile::Scope scope{profile::Section::SkinPose};
             if(cache.used==cache.entries.size())cache.entries.emplace_back();
             auto& entry=cache.entries[cache.used++];
             entry.mesh=mesh;entry.rendererData=rendererData;entry.vertices=vertices;entry.usable=false;entry.triangles=0;entry.boxed=false;
@@ -1097,6 +1099,7 @@ namespace scissors::decals {
         crossing={};
         RE::NiPoint3 along{};
         if(!faces||!skin||!unit(direction,along)||!(length>0.0f))return false;
+        const profile::Scope scope{profile::Section::SkinSearch};
         try {crossTree(skin,start,along,length,reach,crossing,0);}catch(...) {crossing={};}
         if(crossing.found)crossing.nearby=false;
         return crossing.found||crossing.nearby;
@@ -1206,6 +1209,7 @@ namespace scissors::decals {
     }
     std::size_t bindPoints(RE::NiAVObject* skin,const RE::NiPoint3& point,float reach,Surfaces surfaces,BindPoint* out,std::size_t capacity) noexcept {
         if(!faces||!skin||!out||!capacity||!(reach>0.0f))return 0;
+        const profile::Scope scope{profile::Section::SkinSearch};
         BindOut result{out,capacity,0,surfaces};
         try {bindTree(skin,point,reach,result,0);}catch(...) {return 0;}
         return result.count;
@@ -1283,6 +1287,7 @@ namespace scissors::decals {
     std::size_t crossHair(RE::NiAVObject* skin,const RE::NiPoint3& start,const RE::NiPoint3& direction,float length,HairCrossing* out,std::size_t capacity) noexcept {
         RE::NiPoint3 along{};
         if(!faces||!skin||!out||!capacity||!unit(direction,along)||!(length>0.0f))return 0;
+        const profile::Scope scope{profile::Section::SkinSearch};
         HairOut result{out,capacity,0};
         try {crossHairTree(skin,start,along,length,result,0);}catch(...) {return 0;}
         return result.count;

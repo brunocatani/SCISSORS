@@ -127,12 +127,12 @@ namespace scissors {
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
             spawned_npcs::update();
-            blood::update(_services,frame);
+            {const profile::Scope blood{profile::Section::Blood};blood::update(_services,frame);}
             _services.draw.begin();
             for(auto& melee:_melee)melee.dispatch(_services,frame);
             for(auto& fist:_fists)fist.dispatch(_services,frame);
             native_melee::report();
-            bleed_outs::update(_services,frame);
+            {const profile::Scope bleeding{profile::Section::BleedOuts};bleed_outs::update(_services,frame);}
             _npcs.draw(_services);
             _services.draw.flush();
             if(!_registered)registerExtension();

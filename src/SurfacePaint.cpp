@@ -5,6 +5,7 @@
 #include "WorldPaint.h"
 #include "HookSites.h"
 #include "PhysicalMeleePolicy.h"
+#include "Profile.h"
 #include <RE/Bethesda/Actor.h>
 #include <RE/Bethesda/TESBoundObjects.h>
 #include <RE/Bethesda/TESObjectREFRs.h>
@@ -1157,11 +1158,18 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // hair and held: the indices into shapes of the hair and of the held
         // weapon's shapes, which the G-buffer end pass skips: each is painted
         // right after the engine draws it.
+        // hairShapes and heldShapes: the same shapes' pointers, in the same
+        // order; afterFilter: one bit (filterBit) for each of them, so the
+        // after-draw hook passes any other geometry on one word.
         struct Snapshot {
             std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};
             std::array<std::uint32_t,kMaxShapes> hair{};std::uint32_t hairCount{};
             std::array<std::uint32_t,kMaxShapes> held{};std::uint32_t heldCount{};
+            std::array<const void*,kMaxShapes> hairShapes{},heldShapes{};std::uint64_t afterFilter{};
         };
+        std::uint64_t filterBit(const void* geometry) {
+            return 1ull<<(((reinterpret_cast<std::uintptr_t>(geometry)>>4)*0x9E3779B97F4A7C15ull)>>58);
+        }
         std::array<Snapshot,2> snapshots{};
         std::atomic<std::uint32_t> published{0};
 
@@ -1758,6 +1766,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             else spdlog::warn("Surface paint: the flesh textures' views did not check out; cavities keep flat colours");
         }
         void paint() {
+            const profile::Scope scope{profile::Section::PaintPass};
             ++calls;
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
@@ -1813,7 +1822,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                         w.width=desc.Width;w.height=desc.Height;resource->Release();
                     }
                     c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
-                    world_paint::render(w);
+                    {const profile::Scope worldScope{profile::Section::WorldPaint};world_paint::render(w);}
                     c->RSSetViewports(saved.viewportCount,saved.viewports);
                 }
                 if(timing)c->End(timer.at[1]);
@@ -1977,6 +1986,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // Its other draws (shadow and depth passes without a colour target)
         // are passed over.
         void drawHair(const DrawShape& d,const Snapshot& frame) {
+            const profile::Scope scope{profile::Section::PaintAfterDraw};
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
             const bool stereoView=stereo();
@@ -2032,6 +2042,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // is handed to sceneBehind. Other draws of the shape (shadow and
         // depth passes) are passed over.
         void drawHeld(const DrawShape& d,const Snapshot& frame) {
+            const profile::Scope scope{profile::Section::PaintAfterDraw};
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
             const bool stereoView=stereo();
@@ -2091,16 +2102,15 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
         // The geometry the engine has just drawn: a published hair or held
         // weapon shape's blood goes over it.
+        // This runs after every geometry the engine draws while any hair or
+        // held shape is painted, so a geometry that is neither is passed on
+        // one word (Snapshot::afterFilter) and the others are found in the
+        // snapshot's own pointer lists, never through its draw records.
         void afterGeometryDraw(const void* geometry) {
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
-            for(std::uint32_t i=0;i<frame.hairCount;++i) {
-                const auto& d=frame.shapes[frame.hair[i]];
-                if(d.shape==geometry){drawHair(d,frame);return;}
-            }
-            for(std::uint32_t i=0;i<frame.heldCount;++i) {
-                const auto& d=frame.shapes[frame.held[i]];
-                if(d.shape==geometry){drawHeld(d,frame);return;}
-            }
+            if(!(frame.afterFilter&filterBit(geometry)))return;
+            for(std::uint32_t i=0;i<frame.hairCount;++i)if(frame.hairShapes[i]==geometry){drawHair(frame.shapes[frame.hair[i]],frame);return;}
+            for(std::uint32_t i=0;i<frame.heldCount;++i)if(frame.heldShapes[i]==geometry){drawHeld(frame.shapes[frame.held[i]],frame);return;}
         }
         void afterPassDraw(void* renderPass) {
             if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed))return;
@@ -3060,7 +3070,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
-            next.count=0;next.hairCount=0;next.heldCount=0;next.clock=paintClockNow();
+            next.count=0;next.hairCount=0;next.heldCount=0;next.afterFilter=0;next.clock=paintClockNow();
             for(const auto& p:painted) {
                 if(!p.shape||(!p.count&&!p.holeCount))continue;
                 const auto source=decals::indexSource(p.shape.get());
@@ -3070,8 +3080,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 if(hair&&(!hairHooked||!textureTransform(p.shape.get(),uv)))continue;
                 // Both are painted after their own draw, through the same hooks.
                 if(held&&!hairHooked)continue;
-                if(hair)next.hair[next.hairCount++]=next.count;
-                if(held)next.held[next.heldCount++]=next.count;
+                if(hair){next.hairShapes[next.hairCount]=p.shape.get();next.hair[next.hairCount++]=next.count;}
+                if(held){next.heldShapes[next.heldCount]=p.shape.get();next.held[next.heldCount++]=next.count;}
+                if(hair||held)next.afterFilter|=filterBit(p.shape.get());
                 auto& d=next.shapes[next.count++];
                 d.hair=p.hair;d.surface=p.surface;d.plating=p.plating;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);

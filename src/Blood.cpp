@@ -7,6 +7,7 @@
 #include "DeathVoices.h"
 #include "Decals.h"
 #include "NativeMeleeBridge.h"
+#include "Profile.h"
 #include "BodyRuns.h"
 #include "Calibres.h"
 #include "SurfacePaint.h"
@@ -2808,8 +2809,7 @@ namespace scissors::blood {
                 flying+=streamDrops(now,airborne.data()+flying,airborne.size()-flying);
                 blood_pools::drawDrops(std::span<const blood_pools::AirborneDrop>(airborne.data(),flying));
             }
-            placeStains(now);
-            stepWallRuns(now);
+            {const profile::Scope staining{profile::Section::BloodStains};placeStains(now);stepWallRuns(now);}
             LARGE_INTEGER pools{};QueryPerformanceCounter(&pools);
             blood_pools::update(services,frame,budget,enabled.load(std::memory_order_acquire));
             QueryPerformanceCounter(&end);

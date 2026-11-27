@@ -2,6 +2,7 @@
 #include "Blood.h"
 #include "Decals.h"
 #include "HookSites.h"
+#include "Profile.h"
 #include "RagdollImpacts.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -31,9 +32,9 @@ namespace scissors::actor_hits {
             // every mesh for itself (about 2 ms and 1.2 ms a head hit).
             const decals::SkinSession posedOnce;
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
-            handler(target,damage,data);
+            {const profile::Scope vanilla{profile::Section::HitVanilla};handler(target,damage,data);}
             QueryPerformanceCounter(&end);
-            if(damage>=kWoundlessDamage)blood::onHit(target,data,end.QuadPart-start.QuadPart);
+            if(damage>=kWoundlessDamage){const profile::Scope wound{profile::Section::HitWound};blood::onHit(target,data,end.QuadPart-start.QuadPart);}
             if(target&&data)ragdoll_impacts::onHit(target,damage,*data);
         }
     }
