@@ -1742,8 +1742,9 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // follows: pivot moves with the pose (see followPose); child and parent are ragdoll bones.
         // id and bodies: the world's constraint entry the block was read from, see jointAlive.
         // opens: no room table names the bone, so its limits open to the pose (openForPose).
-        // leg: a hip, knee or ankle (kHip, kKnee, kAnkle), see corpseJoints.
-        struct SavedJoint {std::atomic<std::uintptr_t> data{};std::uint32_t id{},bodyA{},bodyB{};bool hinge{},follows{},opens{};std::uint8_t leg{};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
+        // leg: his knee or ankle, see restoreJoints.
+        enum class Leg : std::uint8_t {None,Knee,Ankle};
+        struct SavedJoint {std::atomic<std::uintptr_t> data{};std::uint32_t id{},bodyA{},bodyB{};bool hinge{},follows{},opens{};Leg leg{Leg::None};std::int16_t child{-1},parent{-1};std::array<float,5> limits{};pose_math::Vec pivot{};};
         std::array<SavedJoint,Runtime::kActorCapacity*kMaxRagdollBones> savedJoints{};
         constexpr std::uintptr_t kWorldConstraintEntries=0x128,kWorldConstraintCapacity=0x130,kConstraintEntryBytes=0x38;
         constexpr std::uintptr_t kRagdollJointVtable=0x2E18298,kHingeJointVtable=0x2E16DF8;
@@ -1769,46 +1770,18 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // Most a pivot may wander from where the engine put it, in Havok units (metres).
         constexpr float kMaxPivotMove=0.15f;
         void writeFloat(std::uintptr_t at,float value) noexcept {std::memcpy(reinterpret_cast<void*>(at),&value,sizeof(value));}
-        // A corpse's legs. The engine's limits for a corpse stop the knee at -110 degrees and the
-        // ankle at 35, and an owner dies standing over planted feet: he drops straight down, his
-        // weight lands on those stops, the solver lets them through by 15 to 22 degrees and then
-        // corrects the overshoot, which lifts him 10 to 33 cm off his knees (a body the engine
-        // alone killed sits back onto the floor and overshoots 2 to 6). Each limit atom carries
-        // the stiffness of that correction (hinge +0x104, ragdoll joint twist +0x140, cone +0x160,
-        // planes +0x180; the constructors 1419ACA3A and 1419B1D50 set 1.0 and 0.8).
-        // Under trial, by restoreJoints' variant bits: 1 keeps the room the knee and ankle had
-        // while he lived on the side they fold to, 2 lowers the stiffness of the leg limits.
-        // What the engine had is remembered here until he is owned again.
-        constexpr std::uintptr_t kHingeLimitTau=0x104,kJointTwistTau=0x140,kJointConeTau=0x160,kJointPlanesTau=0x180;
-        constexpr float kCorpseLimitTau=0.1f;
-        enum : std::uint8_t {kNoLeg,kHip,kKnee,kAnkle};
-        struct CorpseJoint {std::atomic<std::uintptr_t> data{};bool hinge{};std::array<float,2> range{};std::array<float,3> tau{};};
-        std::array<CorpseJoint,192> corpseJoints{};
-        constexpr std::uintptr_t kCorpseJointBusy=1;
-        bool rememberCorpseJoint(std::uintptr_t data,bool hinge,float low,float high) noexcept {
-            for(auto& entry:corpseJoints) {
-                std::uintptr_t empty=0;
-                if(!entry.data.compare_exchange_strong(empty,kCorpseJointBusy,std::memory_order_acq_rel))continue;
-                entry.hinge=hinge;entry.range={low,high};
-                entry.tau=hinge?std::array<float,3>{read<float>(data+kHingeLimitTau),0.0f,0.0f}:
-                    std::array<float,3>{read<float>(data+kJointTwistTau),read<float>(data+kJointConeTau),read<float>(data+kJointPlanesTau)};
-                entry.data.store(data,std::memory_order_release);
-                return true;
-            }
-            return false;
-        }
-        // He is owned again (the block was just read from his live ragdoll): the engine's values go back.
-        void forgetCorpseJoint(std::uintptr_t data) noexcept {
-            for(auto& entry:corpseJoints) {
-                if(entry.data.load(std::memory_order_acquire)!=data)continue;
-                if(entry.hinge){writeFloat(data+kHingeRange,entry.range[0]);writeFloat(data+kHingeRange+4,entry.range[1]);writeFloat(data+kHingeLimitTau,entry.tau[0]);}
-                else {writeFloat(data+kJointTwistTau,entry.tau[0]);writeFloat(data+kJointConeTau,entry.tau[1]);writeFloat(data+kJointPlanesTau,entry.tau[2]);}
-                entry.data.store(0,std::memory_order_release);
-            }
-        }
         // How many saved joints a restore met, and how many of them the world no longer held.
         struct JointRestore {std::uint32_t saved{},gone{};};
-        JointRestore restoreJoints(std::size_t owner,std::uint32_t corpse=0) noexcept {
+        // Every limit goes back to the engine's but two: a knee and an ankle keep, on the side
+        // they fold to, the room they had while owned (-150 and 60 degrees). The engine's
+        // limits stop the knee at -110 and the ankle at 35, and an owner dies standing over
+        // planted feet: he drops straight down, his weight lands on those stops, the solver
+        // lets them through by 15 to 22 degrees and then corrects the overshoot, which lifts
+        // him 10 to 33 cm back off his knees (a body the engine alone killed sits back onto
+        // the floor, overshoots 2 to 6 and stays down). With the room kept the stop is where
+        // a leg folds shut, and he goes down in one motion. Softening the stops instead (the
+        // limit atom's stiffness, hinge +0x104) let knees fold to -160 and ankles to 100.
+        JointRestore restoreJoints(std::size_t owner) noexcept {
             const auto world=jointWorld.load(std::memory_order_acquire);const auto base=REL::Module::get().base();
             JointRestore result{};
             for(std::uint32_t joint=0;joint<kMaxRagdollBones;++joint) {
@@ -1818,18 +1791,15 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 ++result.saved;
                 if(!jointAlive(saved,data,world,base)){goneJoints[owner].fetch_add(1,std::memory_order_relaxed);++result.gone;continue;}
                 if(saved.follows)std::memcpy(reinterpret_cast<void*>(data+kJointPivotParent),&saved.pivot,sizeof(saved.pivot));
-                const bool leg=corpse&&saved.leg!=kNoLeg&&rememberCorpseJoint(data,saved.hinge,saved.limits[0],saved.limits[1]);
                 if(saved.hinge) {
                     float low=saved.limits[0],high=saved.limits[1];
-                    if(leg&&(corpse&1)&&saved.leg==kKnee)low=(std::min)(low,read<float>(data+kHingeRange));
-                    if(leg&&(corpse&1)&&saved.leg==kAnkle)high=(std::max)(high,read<float>(data+kHingeRange+4));
+                    if(saved.leg==Leg::Knee)low=(std::min)(low,read<float>(data+kHingeRange));
+                    else if(saved.leg==Leg::Ankle)high=(std::max)(high,read<float>(data+kHingeRange+4));
                     writeFloat(data+kHingeRange,low);writeFloat(data+kHingeRange+4,high);
-                    if(leg&&(corpse&2))writeFloat(data+kHingeLimitTau,kCorpseLimitTau);
                     continue;
                 }
                 writeFloat(data+kJointCone,saved.limits[0]);writeFloat(data+kJointPlanes,saved.limits[1]);writeFloat(data+kJointPlanes+4,saved.limits[2]);
                 writeFloat(data+kJointTwist,saved.limits[3]);writeFloat(data+kJointTwist+4,saved.limits[4]);
-                if(leg&&(corpse&2)){writeFloat(data+kJointTwistTau,kCorpseLimitTau);writeFloat(data+kJointConeTau,kCorpseLimitTau);writeFloat(data+kJointPlanesTau,kCorpseLimitTau);}
             }
             return result;
         }
@@ -2222,9 +2192,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         std::uint32_t callSite(const void* returnAddress) {
             return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(returnAddress)-5-REL::Module::get().base());
         }
-        constexpr std::uint32_t kKillAdd=0xE04B56;
-        std::atomic<std::uint32_t> corpseTrials{};
-        std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> corpseTrial{};
         // Retire the owner and remove SCISSORS' ragdoll while the graph still
         // has its world (the native call has not changed anything yet).
         void handBack(void* manager,std::uint32_t site) {
@@ -2234,11 +2201,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 // Every joint already gone from the world: the engine took the ragdoll out
                 // first (a load tears the world down before it clears the graphs' world), and
                 // removing it again would hand the world bodies and constraints it no longer has.
-                // The kill function's add: his legs go back as a corpse's (see corpseJoints), one
-                // variant after another while they are under trial.
-                const auto trial=site==kKillAdd?1+corpseTrials.fetch_add(1,std::memory_order_relaxed)%3:0;
-                corpseTrial[owner].store(trial,std::memory_order_relaxed);
-                const auto joints=restoreJoints(owner,trial);
+                const auto joints=restoreJoints(owner);
                 bool removed=false;
                 if(joints.saved&&joints.gone==joints.saved)skippedRemovals[owner].store(true,std::memory_order_relaxed);
                 else (void)removeRagdoll(manager,&removed);
@@ -2496,8 +2459,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 if(!bone)continue;
                 const auto vtable=read<std::uintptr_t>(data)-base;
                 auto& slot=savedJoints[owner*kMaxRagdollBones+saved];
-                forgetCorpseJoint(data);
-                slot.leg=(bone[0]!='L'&&bone[0]!='R')||std::strncmp(bone+1,"Leg_",4)!=0?kNoLeg:!std::strcmp(bone+5,"Thigh")?kHip:!std::strcmp(bone+5,"Calf")?kKnee:!std::strcmp(bone+5,"Foot")?kAnkle:kNoLeg;
+                slot.leg=!std::strcmp(bone,"LLeg_Calf")||!std::strcmp(bone,"RLeg_Calf")?Leg::Knee:!std::strcmp(bone,"LLeg_Foot")||!std::strcmp(bone,"RLeg_Foot")?Leg::Ankle:Leg::None;
                 // Every joint is saved and its pivot follows the pose, whatever the skeleton:
                 // a creature's root scale differs too (a mongrel's 0.83), and with fixed pivots
                 // the scaled aim was out of reach and his legs and head hung 15-20 cm off it.
@@ -2590,7 +2552,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 // it (ragdoll joint +0x120, hinge +0xE8: switch +2, maximum torque +8).
                 if(fallAt&&(cone||hinge)) {
                     const auto friction=data+(hinge?0xE8:0x120);
-                    text+=fmt::format(" motor={} friction={}[{:.2f}] stiffness={:.2f}",read<std::uint8_t>(data+0xC2),read<std::uint8_t>(friction+2),read<float>(friction+8),read<float>(data+(hinge?kHingeLimitTau:kJointConeTau)));
+                    text+=fmt::format(" motor={} friction={}[{:.2f}]",read<std::uint8_t>(data+0xC2),read<std::uint8_t>(friction+2),read<float>(friction+8));
                 }
                 if(describe) {
                     limits+=fmt::format(" {}/{}:",nameA,nameB);
@@ -3036,8 +2998,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         else spdlog::info("Active ragdoll released: actor={:08X} reason={} nativeRemove={} removed={}",owned.form,reason,removeNative,removed);
         if(const auto gone=goneJoints[index].exchange(0,std::memory_order_relaxed))
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: refused {} writes to joint blocks the engine had freed or replaced",owned.form,reason,gone);
-        if(const auto trial=corpseTrial[index].exchange(0,std::memory_order_relaxed))
-            spdlog::info("Active ragdoll: actor={:08X} reason={}: corpse legs trial {} ({})",owned.form,reason,trial,trial==1?"knee and ankle room kept":trial==2?"soft leg limits":"room kept and soft limits");
         if(const auto gone=goneBodies[index].exchange(0,std::memory_order_relaxed))
             spdlog::warn("Active ragdoll: actor={:08X} reason={}: left the weight of {} bodies alone, their ids no longer his",owned.form,reason,gone);
         if(skippedRemovals[index].exchange(false,std::memory_order_relaxed))
