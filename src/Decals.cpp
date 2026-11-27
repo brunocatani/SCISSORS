@@ -1185,7 +1185,7 @@ namespace scissors::decals {
             return true;
         }catch(...) {return false;}
     }
-    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity) noexcept {
+    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity,const RE::NiTransform** worlds) noexcept {
         namespace memory=RPS::Runtime::Memory;
         static const bool layout=[] {
             constexpr std::array<std::uint8_t,6> expected{0x48,0x8B,0xC1,0x8B,0x49,0x10};
@@ -1200,6 +1200,10 @@ namespace scissors::decals {
         if(!geometry||!memory::read(reinterpret_cast<const std::byte*>(geometry)+kSkin,skin)||!skin||
             !memory::read(static_cast<const std::byte*>(skin)+0x10,bones)||!memory::read(static_cast<const std::byte*>(skin)+0x20,count)||
             !bones||!count||count>capacity||!memory::copyFrom(bones,out,count*sizeof(out[0])))return 0;
+        if(worlds) {
+            const RE::NiTransform** source{};
+            if(!memory::read(static_cast<const std::byte*>(skin)+0x28,source)||!source||!memory::copyFrom(source,worlds,count*sizeof(worlds[0])))return 0;
+        }
         return count;
     }
     bool skinInfluences(RE::NiAVObject* shape,std::vector<Influence>& out) noexcept {

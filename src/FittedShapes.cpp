@@ -2,6 +2,11 @@
 #include "Decals.h"
 #include <RE/NetImmerse/NiAVObject.h>
 #include <RE/NetImmerse/NiNode.h>
+#include <REL/Relocation.h>
+#include <RPS/Runtime/Memory.h>
+#include <spdlog/spdlog.h>
+#include <cstring>
+#include <string_view>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -107,9 +112,94 @@ namespace scissors::fitted {
                 }
             }
         }
+        // The engine keeps an actor's bones in one flat array on the node at
+        // the top of his skeleton (BSFlattenedBoneTree), a row a bone, and
+        // gives a bone a node only when something asks for one (141C20D30
+        // makes it from the row). A skinned shape reaches a bone without a
+        // node through the row's world transform alone (decals::skinBones),
+        // which is most of a body mesh: its `_skin` bones.
+        //
+        // Layout, from the raw code of 141C20C80 (count), 141C21070 and
+        // 141C20D30 (rows, node, parent, the transforms copied into a new
+        // node) and 141C209B0 (parent and child indices): count +0x180, rows
+        // +0x188, a row 0xA0 bytes: local +0x00, world +0x40, parent row
+        // +0x80, node +0x88, name +0x90.
+        namespace flat {
+            constexpr std::uintptr_t kRtti=0x5C61858;
+            constexpr std::size_t kCount=0x180,kRows=0x188,kRow=0xA0,kWorld=0x40,kParent=0x80,kNode=0x88,kName=0x90;
+            constexpr std::int32_t kMost=2048;
+            namespace memory=RPS::Runtime::Memory;
+            // The Ni RTTI 141C21390 compares a node's GetRTTI with, checked by its name.
+            const void* rtti() {
+                static const void* const found=[]()->const void* {
+                    const auto* candidate=reinterpret_cast<const void*>(REL::Module::get().base()+kRtti);
+                    const char* name{};std::array<char,20> text{};
+                    constexpr std::string_view expected{"BSFlattenedBoneTree"};
+                    if(!memory::read(candidate,name)||!name||!memory::copyFrom(name,text.data(),text.size())||std::string_view{text.data(),text.size()-1}!=expected||text.back()!='\0') {
+                        spdlog::error("Flat bone array RTTI mismatch; bones without a node stay unsorted");
+                        return nullptr;
+                    }
+                    return candidate;
+                }();
+                return found;
+            }
+            bool is(RE::NiAVObject* node){return node&&rtti()&&node->GetRTTI()==rtti();}
+            // His flat bone array: his 3D root or one of its children (141C20930 looks one level down).
+            RE::NiAVObject* under(RE::NiAVObject* root) {
+                if(is(root))return root;
+                if(auto* branch=root?root->IsNode():nullptr) {
+                    const auto& children=branch->GetRuntimeData().children;
+                    for(std::size_t i=0;i<children.size();++i)if(auto* child=children[static_cast<std::uint16_t>(i)].get();is(child))return child;
+                }
+                return nullptr;
+            }
+            bool span(const RE::NiAVObject* tree,const std::byte*& rows,std::int32_t& count) {
+                return tree&&memory::read(reinterpret_cast<const std::byte*>(tree)+kCount,count)&&memory::read(reinterpret_cast<const std::byte*>(tree)+kRows,rows)&&
+                    rows&&count>0&&count<=kMost;
+            }
+            // A copy of the rows as they stand now.
+            struct Rows {
+                RE::NiAVObject* tree{};
+                const std::byte* live{};
+                std::vector<std::byte> bytes;
+                std::int32_t count{};
+                template<class T> T at(std::int32_t row,std::size_t offset) const {T value;std::memcpy(&value,bytes.data()+static_cast<std::size_t>(row)*kRow+offset,sizeof(T));return value;}
+                RE::NiAVObject* node(std::int32_t row) const {return at<RE::NiAVObject*>(row,kNode);}
+                std::int32_t parent(std::int32_t row) const {const auto p=at<std::int16_t>(row,kParent);return p>=0&&p<count?p:-1;}
+                RE::NiTransform world(std::int32_t row) const {return at<RE::NiTransform>(row,kWorld);}
+                std::int32_t rowOf(const RE::NiAVObject* bone) const {
+                    if(bone)for(std::int32_t row=0;row<count;++row)if(node(row)==bone)return row;
+                    return -1;
+                }
+                // The row a skin bone's world transform lies in.
+                std::int32_t rowAt(const RE::NiTransform* world) const {
+                    const auto* p=reinterpret_cast<const std::byte*>(world);
+                    if(!live||p<live+kWorld)return -1;
+                    const auto offset=static_cast<std::size_t>(p-live);
+                    return offset%kRow==kWorld&&offset/kRow<static_cast<std::size_t>(count)?static_cast<std::int32_t>(offset/kRow):-1;
+                }
+            };
+            Rows read(RE::NiAVObject* root) {
+                Rows rows{};
+                const std::byte* live{};std::int32_t count{};
+                auto* tree=under(root);
+                if(!span(tree,live,count))return rows;
+                try{rows.bytes.resize(static_cast<std::size_t>(count)*kRow);}catch(...){return rows;}
+                if(!memory::copyFrom(live,rows.bytes.data(),rows.bytes.size())){rows.bytes.clear();return rows;}
+                rows.tree=tree;rows.live=live;rows.count=count;
+                return rows;
+            }
+        }
+        // A bone: its node, its row of the flat array, or both.
+        struct Joint {
+            RE::NiAVObject* node{};
+            std::int32_t row{-1};
+            explicit operator bool() const {return node||row>=0;}
+            bool operator==(const Joint& other) const {return row==other.row&&(row>=0||node==other.node);}
+        };
         // One bone some shape is skinned to, below (or at) a limb.
         struct Bone {
-            RE::NiAVObject* node{};
+            Joint at;
             std::int16_t limb{-1};
             std::int16_t parent{-1}; // the nearest bone above it below the same limb
             std::int16_t part{-1};   // the part that takes its skin; -1: its limb
@@ -154,30 +244,65 @@ namespace scissors::fitted {
         if(!root||limbs.empty()||limbs.size()>out.size()||limbs.size()>static_cast<std::size_t>((std::numeric_limits<std::int16_t>::max)()))return;
         std::vector<RE::NiTransform> frames(limbs.size());
         for(std::size_t l=0;l<limbs.size();++l)if(limbs[l])frames[l]=limbs[l]->world;
+        const auto rows=flat::read(root);
+        report.rows=static_cast<std::uint32_t>(rows.count);
+        // A skin slot's bone: its node, or the row its world transform is (a
+        // row's own, or the world of the node the row has by now).
+        const auto jointOf=[&](RE::NiAVObject* node,const RE::NiTransform* world) {
+            Joint joint{node,rows.rowOf(node)};
+            if(node||!world)return joint;
+            joint.row=rows.rowAt(world);
+            for(std::int32_t row=0;joint.row<0&&row<rows.count;++row)if(const auto* has=rows.node(row);has&&&has->world==world)joint.row=row;
+            if(joint.row>=0)joint.node=rows.node(joint.row);
+            return joint;
+        };
+        // The bone above: by the flat array where the bone has a row, by the scene graph where it has none.
+        const auto up=[&](const Joint& joint) {
+            if(joint.row>=0){const auto parent=rows.parent(joint.row);return parent>=0?Joint{rows.node(parent),parent}:Joint{};}
+            auto* parent=joint.node?joint.node->parent:nullptr;
+            return Joint{parent,rows.rowOf(parent)};
+        };
+        const auto frameOf=[&](const Joint& joint){return joint.node?joint.node->world:rows.world(joint.row);};
+        const auto limbAt=[&](const Joint& joint)->std::int16_t {
+            if(joint.node)for(std::size_t l=0;l<limbs.size();++l)if(limbs[l]==joint.node)return static_cast<std::int16_t>(l);
+            return -1;
+        };
         std::vector<Bone> bones;bones.reserve(256);
-        const auto boneOf=[&](RE::NiAVObject* node)->std::int16_t {
-            for(std::size_t i=0;i<bones.size();++i)if(bones[i].node==node)return static_cast<std::int16_t>(i);
+        const auto known=[&](const Joint& joint)->std::int16_t {
+            for(std::size_t i=0;i<bones.size();++i)if(bones[i].at==joint)return static_cast<std::int16_t>(i);
+            return -1;
+        };
+        const auto boneOf=[&](const Joint& joint)->std::int16_t {
+            if(!joint)return -1;
+            if(const auto has=known(joint);has>=0)return has;
             if(bones.size()>=static_cast<std::size_t>((std::numeric_limits<std::int16_t>::max)()))return -1;
-            Bone bone{};bone.node=node;
-            const RE::NiAVObject* at=node;
-            for(int hop=0;at&&hop<kAncestors&&bone.limb<0;++hop,at=at->parent)
-                for(std::size_t l=0;l<limbs.size();++l)if(limbs[l]==at){bone.limb=static_cast<std::int16_t>(l);bone.hops=static_cast<std::uint8_t>(hop);break;}
+            Bone bone{};bone.at=joint;
+            Joint at=joint;
+            for(int hop=0;at&&hop<kAncestors;++hop,at=up(at))
+                if(const auto limb=limbAt(at);limb>=0){bone.limb=limb;bone.hops=static_cast<std::uint8_t>(hop);break;}
             bones.push_back(bone);
             return static_cast<std::int16_t>(bones.size()-1);
         };
         // Every vertex of his skin with the bones that move it; twice when he has parts.
         const decals::SkinSession posedOnce;
         std::array<RE::NiAVObject*,kMaxBones> skin{};
+        std::array<const RE::NiTransform*,kMaxBones> worlds{};
         std::array<std::int16_t,kMaxBones> slots{};
         std::vector<decals::Influence> influences;
         const auto eachVertex=[&](bool count,auto&& visit) {
             eachSkinned(root,[&](RE::NiAVObject* shape) {
                 if(decals::hair(shape))return;
-                const auto boneCount=decals::skinBones(shape,skin.data(),skin.size());
+                const auto boneCount=decals::skinBones(shape,skin.data(),skin.size(),worlds.data());
                 decals::PosedShape posed{};
                 if(!boneCount||!decals::posedShape(shape,posed)||!decals::skinInfluences(shape,influences)||influences.size()!=posed.world.size())return;
                 if(count)++report.shapes;
-                for(std::size_t b=0;b<boneCount;++b)slots[b]=skin[b]?boneOf(skin[b]):std::int16_t{-1};
+                for(std::size_t b=0;b<boneCount;++b) {
+                    slots[b]=boneOf(jointOf(skin[b],worlds[b]));
+                    if(!count)continue;
+                    if(slots[b]<0)++report.unbound;
+                    else if(bones[slots[b]].limb<0)++report.limbless;
+                    else if(!skin[b])++report.nodeless;
+                }
                 for(std::size_t v=0;v<influences.size();++v) {
                     Vertex vertex{};vertex.world=&posed.world[v];
                     float stored=0.0f;
@@ -196,7 +321,7 @@ namespace scissors::fitted {
                         if(at==vertex.limbCount){vertex.limbs[at]=limb;vertex.shares[at]=0.0f;++vertex.limbCount;}
                         vertex.shares[at]+=vertex.weights[k];
                     }
-                    if(!vertex.limbCount){if(count)++report.unowned;continue;}
+                    if(!vertex.limbCount){if(count){++report.unowned;if(!readable)++report.unread;}continue;}
                     std::size_t most=0;
                     for(std::size_t i=1;i<vertex.limbCount;++i)if(vertex.shares[i]>vertex.shares[most])most=i;
                     vertex.limb=vertex.limbs[most];
@@ -217,25 +342,19 @@ namespace scissors::fitted {
         // The skeleton between the bones: each bone's nearest bone above it,
         // the bones a limb hangs below, and each limb's lines to the limbs
         // below it (in its frame).
-        const auto known=[&](const RE::NiAVObject* node)->std::int16_t {
-            for(std::size_t i=0;i<bones.size();++i)if(bones[i].node==node)return static_cast<std::int16_t>(i);
-            return -1;
-        };
         for(auto& bone:bones) {
             if(bone.limb<0||!bone.hops)continue;
-            const RE::NiAVObject* at=bone.node->parent;
-            for(int hop=1;at&&hop<bone.hops&&bone.parent<0;++hop,at=at->parent)bone.parent=known(at);
+            Joint at=up(bone.at);
+            for(int hop=1;at&&hop<bone.hops&&bone.parent<0;++hop,at=up(at))bone.parent=known(at);
         }
         std::vector<std::vector<RE::NiPoint3>> lines(limbs.size());
         std::vector<std::int16_t> above(limbs.size(),-1);
         for(std::size_t m=0;m<limbs.size();++m) {
             if(!limbs[m])continue;
-            const RE::NiAVObject* at=limbs[m]->parent;
-            for(int hop=0;at&&hop<kAncestors;++hop,at=at->parent) {
-                const auto found=std::find(limbs.begin(),limbs.end(),at);
-                if(found!=limbs.end()) {
-                    const auto l=static_cast<std::size_t>(found-limbs.begin());
-                    above[m]=static_cast<std::int16_t>(l);lines[l].push_back(localIn(frames[l],limbs[m]->world.translate));break;
+            Joint at=up(Joint{limbs[m],rows.rowOf(limbs[m])});
+            for(int hop=0;at&&hop<kAncestors;++hop,at=up(at)) {
+                if(const auto l=limbAt(at);l>=0) {
+                    above[m]=l;lines[static_cast<std::size_t>(l)].push_back(localIn(frames[static_cast<std::size_t>(l)],limbs[m]->world.translate));break;
                 }
                 if(const auto bone=known(at);bone>=0)bones[bone].leads=true;
             }
@@ -255,7 +374,7 @@ namespace scissors::fitted {
         for(std::size_t i=0;i<bones.size();++i)if(bones[i].limb>=0&&bones[i].hops&&!bones[i].leads)order.push_back(static_cast<std::int16_t>(i));
         std::stable_sort(order.begin(),order.end(),[&](std::int16_t a,std::int16_t b){return bones[a].hops<bones[b].hops;});
         const auto partFor=[&](std::int16_t bone,bool chain) {
-            Part part{};part.bone=bone;part.chain=chain;part.frame=bones[bone].node->world;
+            Part part{};part.bone=bone;part.chain=chain;part.frame=frameOf(bones[bone].at);
             parts.push_back(part);
             return static_cast<std::int16_t>(parts.size()-1);
         };
@@ -346,7 +465,28 @@ namespace scissors::fitted {
             auto shape=hull(part.cloud);
             if(!shape)continue;
             auto& extra=extras[report.extras++];
-            extra.bone=bones[part.bone].node;extra.limb=static_cast<std::size_t>(bones[part.bone].limb);extra.shape=std::move(shape);
+            const auto& at=bones[part.bone].at;
+            if(at.node)extra.bone.owner.reset(at.node);else{extra.bone.owner.reset(rows.tree);extra.bone.row=at.row;}
+            extra.limb=static_cast<std::size_t>(bones[part.bone].limb);extra.shape=std::move(shape);
         }
+    }
+
+    bool world(const Anchor& anchor,RE::NiTransform& out) noexcept {
+        if(!anchor.owner)return false;
+        if(anchor.row<0){out=anchor.owner->world;return true;}
+        const std::byte* rows{};std::int32_t count{};
+        return flat::span(anchor.owner.get(),rows,count)&&anchor.row<count&&
+            flat::memory::copyFrom(rows+static_cast<std::size_t>(anchor.row)*flat::kRow+flat::kWorld,&out,sizeof(out));
+    }
+    const char* name(const Anchor& anchor) noexcept {
+        if(!anchor.owner)return "?";
+        const RE::BSFixedString* text=&anchor.owner->name;
+        if(anchor.row>=0) {
+            const std::byte* rows{};std::int32_t count{};
+            if(!flat::span(anchor.owner.get(),rows,count)||anchor.row>=count)return "?";
+            text=reinterpret_cast<const RE::BSFixedString*>(rows+static_cast<std::size_t>(anchor.row)*flat::kRow+flat::kName);
+        }
+        const char* result=text->c_str();
+        return result?result:"?";
     }
 }

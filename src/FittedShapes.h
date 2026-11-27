@@ -1,10 +1,11 @@
 #pragma once
 #include "Services.h"
+#include <RE/NetImmerse/NiAVObject.h>
+#include <RE/NetImmerse/NiSmartPointer.h>
+#include <RE/NetImmerse/NiTransform.h>
 #include <RPS/Runtime/Shape.h>
 #include <cstdint>
 #include <span>
-
-namespace RE { class NiAVObject; }
 
 // NPC limb shapes cut from the body the NPC actually has. A race's ragdoll
 // shapes are one fixed set of capsules and boxes: they know nothing of the
@@ -22,14 +23,28 @@ namespace scissors::fitted {
     // have to be fitted again.
     [[nodiscard]] std::uint64_t worn(RE::NiAVObject* root);
 
+    // Where a bone is read: its node, or, for a bone the engine keeps
+    // without a node, its row of the flat bone array on the node at the top
+    // of his skeleton (`owner` is then that node). Holding it keeps the
+    // owner alive.
+    struct Anchor {RE::NiPointer<RE::NiAVObject> owner;std::int32_t row{-1};};
+    // The bone's world transform now; false when it cannot be read.
+    [[nodiscard]] bool world(const Anchor&,RE::NiTransform& out) noexcept;
+    [[nodiscard]] const char* name(const Anchor&) noexcept;
+
     // A part of a limb that takes a body of its own, which follows `bone`.
-    struct Extra {RE::NiAVObject* bone{};std::size_t limb{};RPS::Runtime::Physics::ShapeHandle shape;};
+    struct Extra {Anchor bone;std::size_t limb{};RPS::Runtime::Physics::ShapeHandle shape;};
     inline constexpr std::size_t kMaxExtras=24;
 
     struct Report {
         std::uint32_t shapes{};    // skinned shapes read
         std::uint32_t vertices{};  // vertices that follow a limb
         std::uint32_t unowned{};   // vertices no limb's bone moves
+        std::uint32_t unread{};    // of those, vertices whose weights were not skinning data
+        std::uint32_t rows{};      // bones in his flat bone array; 0 when it was not found
+        std::uint32_t nodeless{};  // skin slots sorted through a row, their bone having no node
+        std::uint32_t limbless{};  // skin slots whose bone hangs below no limb
+        std::uint32_t unbound{};   // skin slots with neither a node nor a row
         std::uint32_t hulls{};     // limbs fitted
         std::uint32_t kept{};      // limbs left with their native shape
         std::uint32_t chains{};    // long chains found (tails), a body per bone
@@ -43,8 +58,10 @@ namespace scissors::fitted {
     //
     // Each vertex goes to the limb its bones follow: a bone with no body of
     // its own (fingers, twist bones, offset nodes, the face) counts for the
-    // nearest limb above it in the scene graph, whatever the skeleton is,
-    // with no bone names. A vertex shapes the limb that moves it most, and
+    // nearest limb above it in the skeleton, whatever the skeleton is, with
+    // no bone names. The skeleton is read from the engine's flat bone array
+    // where a bone has a row in it, because most of a body mesh's bones
+    // have no node to walk up from, and from the scene graph otherwise. A vertex shapes the limb that moves it most, and
     // any other that moves it by kShare or more, so neighbouring hulls meet
     // across a joint. Hair is left out: a hand passes through it.
     //

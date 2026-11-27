@@ -127,7 +127,15 @@ namespace scissors::decals {
     // layout the native iterator at 1402888E0 reads, checked at first use).
     // Returns how many were written; 0 for an unskinned shape or one with
     // more bones than `capacity`. Any thread that may read the scene.
-    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity) noexcept;
+    //
+    // A slot is null for a bone that has no node: the engine keeps an
+    // actor's bones in one flat array (BSFlattenedBoneTree) and makes a node
+    // only for those something asked for, so most of a body's `_skin` bones
+    // have none. `worlds`, when given, takes each slot's world transform as
+    // skinning reads it (the array at +0x28): the node's (node +0x70), or
+    // the bone's row of the flat array (row +0x40), which is how such a bone
+    // is found. The binder at 1401CD1C0 writes both arrays slot by slot.
+    std::size_t skinBones(const RE::NiAVObject* shape,RE::NiAVObject** out,std::size_t capacity,const RE::NiTransform** worlds=nullptr) noexcept;
     // The bones that move each vertex of a skinned shape: four bone slots
     // (skinBones) and their weights, from the stored vertex records
     // (BLENDWEIGHT four halves, BLENDINDICES four bytes after them). False

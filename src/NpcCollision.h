@@ -67,10 +67,10 @@ namespace scissors {
             std::array<Limb,npc::kBodyCapacity> limbs{};
             // A part of a limb with a body of its own (fitted::Extra): a tail
             // bone, a breast. No native body stands behind it: SCISSORS'
-            // keyframed body follows the bone node, read once an update, and
-            // a strike on it is a strike on its limb.
+            // keyframed body follows the bone, read once an update, and a
+            // strike on it is a strike on its limb.
             struct Extra {
-                RE::NiPointer<RE::NiAVObject> bone;
+                fitted::Anchor bone;
                 RPS::Runtime::Physics::ShapeHandle shape;
                 havok::OwnedBody body;
                 havok::physics::Transform target{}; // where its bone stood at the last update

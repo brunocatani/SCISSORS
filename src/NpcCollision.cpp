@@ -76,14 +76,14 @@ namespace scissors {
             auto& extra=actor.extras[i];
             retire(api,extra);
             if(!extras[i].shape)continue;
-            extra.bone.reset(extras[i].bone);extra.shape=std::move(extras[i].shape);extra.limb=extras[i].limb;
-            const char* name=extra.bone->name.c_str();
-            parts+=fmt::format(" {}", name?name:"?");
+            extra.bone=std::move(extras[i].bone);extra.shape=std::move(extras[i].shape);extra.limb=extras[i].limb;
+            parts+=fmt::format(" {}",fitted::name(extra.bone));
         }
         actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;
         QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
-        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; own bodies ({}):{}",
-            actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,report.chains,report.bulges,actor.moved,offset,turn,
+        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} (unread {}) flatBones={} slots nodeless={} limbless={} unbound={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; own bodies ({}):{}",
+            actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,report.unread,report.rows,report.nodeless,report.limbless,report.unbound,
+            report.chains,report.bulges,actor.moved,offset,turn,
             1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart),report.extras,parts);
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
@@ -386,8 +386,8 @@ namespace scissors {
                 if(!extra.shape)continue;
                 if(!api.settings.collision){extra.body.retire(api.havok);extra.placed=extra.active=false;continue;}
                 // Where its bone stands now; the substep drive takes the body there.
-                const auto& world=extra.bone->world;
-                extra.placed=physics_math::isFiniteTransform(world);
+                RE::NiTransform world{};
+                extra.placed=fitted::world(extra.bone,world)&&physics_math::isFiniteTransform(world);
                 if(!extra.placed)continue;
                 extra.target=havok::toHavok(world,api.havok.gameToHavok());
                 if(extra.body.valid()||!creates)continue;
@@ -397,7 +397,7 @@ namespace scissors {
                 --creates;
                 extra.active=false;
                 if(!extra.body.create(api.havok,extra.shape.get(),kDisabledFilter,live.material,extra.target,"SCISSORS_Part")) {
-                    spdlog::warn("NPC part body creation failed: actor={:08X} bone={}; it stays without one",slot.form,extra.bone->name.c_str()?extra.bone->name.c_str():"?");
+                    spdlog::warn("NPC part body creation failed: actor={:08X} bone={}; it stays without one",slot.form,fitted::name(extra.bone));
                     retire(api,extra);
                 }
             }
@@ -452,7 +452,7 @@ namespace scissors {
             _view.add(api.havok,part,colors[color],api.draw);
             if(!api.settings.labels)continue;
             WorldDraw::Text text{};
-            std::snprintf(text.text,sizeof(text.text),"%08X %.22s %s #%u",actor.form,extra.bone->name.c_str()?extra.bone->name.c_str():"?",extra.active?"P+":"P-",part.identity.body);
+            std::snprintf(text.text,sizeof(text.text),"%08X %.22s %s #%u",actor.form,fitted::name(extra.bone),extra.active?"P+":"P-",part.identity.body);
             text.anchor[0]=part.world.translate.x;text.anchor[1]=part.world.translate.y;text.anchor[2]=part.world.translate.z;
             std::copy(colors[color].begin(),colors[color].end(),text.color);
             api.draw.texts.push_back(text);
