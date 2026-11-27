@@ -129,20 +129,6 @@ int main(int argc,char** argv) {
         write(consumer,files);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
     }
     {
-        // A player upgrading from the INI versions keeps what they changed; the INIs go.
-        const auto upgrade=directory/"upgrade";fs::create_directories(upgrade);
-        write(upgrade/"SCISSORS.ini","; SCISSORS NPC interactions.\r\n[PhysicsInteraction]\r\nnpcDynamicCollisions = false\r\n"
-            "bBladePenetrationEnabled = false\r\nbHeldNpcCostsActionPoints = true\r\nbBloodEffects = true\r\n");
-        write(upgrade/"SCISSORS_Developer.ini","bDebugShowColliders = true\r\nfRagdollHunch = 2.000\r\nbActiveRagdoll = false\r\n");
-        scissors::Configuration owner;assert(owner.initialize(upgrade,false));
-        assert(!fs::exists(upgrade/"SCISSORS.ini")&&!fs::exists(upgrade/"SCISSORS_Developer.ini"));
-        // Collision and the visualizer were changed; penetration, action points and the
-        // active ragdoll hold an earlier default, so the current defaults apply.
-        assert(snapshot(owner).values==((kDefaultsOn&~config::bit(config::Setting::Collision))|config::bit(config::Setting::Visualizer)));
-        assert(owner.tuning(config::Number::Hunch)==2.0f);
-        assert(contains(upgrade/"SCISSORS_Developer.toml","DebugShowColliders = true\n"));
-    }
-    {
         scissors::Configuration owner;assert(owner.initialize(directory,true));
         // Real directory notifications, including replacement/removal. No frame
         // polling or explicit reload is used to make these observations pass.

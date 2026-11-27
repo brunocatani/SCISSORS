@@ -62,7 +62,6 @@ ModsConfigFO4/Config/SCISSORS/spec.json
 - **The original SCISSORS mod** is a different, retired mod that this one replaces under the same name and DLL; remove it before installing.
 - **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API SCISSORS was built for) leaves the NPC features off: `SCISSORS.log` says ROCK and SCISSORS do not match, and the game keeps running. Install matching versions.
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `NpcDynamicCollisions` or `BladePenetrationEnabled`, and SCISSORS never reads ROCK's settings. Set them in `SCISSORS.toml`.
-- **Upgrading from a SCISSORS that used INI files:** the first start reads `SCISSORS.ini` and `SCISSORS_Developer.ini`, carries every option you changed into the TOML files, and deletes the INIs once the TOML files are written and read back. Nothing to do by hand.
 - **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With the SCISSORS Brutal Death Patch (its own download beside SCISSORS: `SCISSORS_BrutalDeath.esp`, an ESL; install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
 - **Modded blades:** the blade features cover the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab, recognized by form and blade shape. A replaced blade mesh may not be recognized. Other weapons strike with their whole body under physical melee and never penetrate.
 
@@ -173,7 +172,7 @@ cmake --build build-fast --config Release --target build_tests
 ctest --test-dir build-fast -C Release --output-on-failure
 ```
 
-They cover the settings files, live preview, the INI migration and the example files, the Mods Config page against the settings catalog, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
+They cover the settings files, live preview and the example files, the Mods Config page against the settings catalog, melee and blade penetration policy, NPC collision sources, native transforms and leg IK.
 
 ### Release package
 
@@ -208,7 +207,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | `src/CorpseInteraction.cpp`, `src/CorpseEquipment.cpp`, `src/ActorEffects.cpp` | Corpse selection and equipment, grenade effects |
 | `src/DeathVoices.cpp`, [data/patches/BrutalDeath](data/patches/BrutalDeath/), [tools/build_brutal_death_patch.py](tools/build_brutal_death_patch.py) | Death lines chosen by the killing blow, and the Brutal Death patch with its builder |
 | `src/SpawnedNpcs.cpp`, [tools/build_spawners.py](tools/build_spawners.py), [tools/spawners](tools/spawners/) | NPC spawners: their settings, records builder and marker script source |
-| `src/ConfigurationCatalog.h`, `src/Configuration.cpp` | The settings catalog, the settings files (RPS Framework's `RPS::Settings`), their table layout and old INI keys, and the live preview layer |
+| `src/ConfigurationCatalog.h`, `src/Configuration.cpp` | The settings catalog, the settings files (RPS Framework's `RPS::Settings`), their table layout, and the live preview layer |
 | `src/ModsConfigClient.cpp`, `src/ModsConfigFO4Api.h` | SCISSORS' client of Mods Config FO4 VR (live preview, Save, menu events); `ModsConfigFO4Api.h` is Mods Config's header, copied as is |
 | [tests](tests/) | Tests |
 | [cmake](cmake/) | Release packaging |

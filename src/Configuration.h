@@ -18,8 +18,7 @@ namespace scissors {
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // SCISSORS.toml and SCISSORS_Developer.toml through RPS Framework's settings
-    // store, which migrates the INI files of earlier versions once at startup.
-    // SCISSORS writes the files only at startup; afterwards Mods Config FO4 VR
+    // store. SCISSORS writes the files only at startup; afterwards Mods Config FO4 VR
     // and the player edit them in place, and the directory worker reads every
     // edit back. Mods Config's live preview lays values over the files' until
     // its Discard, the menu closing, or the read that follows its Save.

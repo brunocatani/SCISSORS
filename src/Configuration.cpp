@@ -23,24 +23,19 @@ namespace scissors {
             explicit Handle(HANDLE handle) : value(handle) {}
         };
 
-        // Where each catalog entry lives in the TOML files, in file order, and
-        // the INI key earlier versions wrote (none for an option added after
-        // them). previousDefault is the default an INI written before the
-        // owner's chosen defaults holds.
+        // Where each catalog entry lives in the TOML files, in file order.
         struct Placement {
             bool number;
             std::uint32_t id;
             const char* table;
             const char* category;
-            const char* oldKey;
-            const char* previousDefault=nullptr;
         };
         using S=config::Setting;using N=config::Number;
-        constexpr auto setting(S id,const char* table,const char* category,const char* oldKey,const char* previous=nullptr) {
-            return Placement{false,static_cast<std::uint32_t>(id),table,category,oldKey,previous};
+        constexpr auto setting(S id,const char* table,const char* category) {
+            return Placement{false,static_cast<std::uint32_t>(id),table,category};
         }
-        constexpr auto number(N id,const char* table,const char* category,const char* oldKey) {
-            return Placement{true,static_cast<std::uint32_t>(id),table,category,oldKey};
+        constexpr auto number(N id,const char* table,const char* category) {
+            return Placement{true,static_cast<std::uint32_t>(id),table,category};
         }
         constexpr const char* kNpc="01. NPC Interactions";
         constexpr const char* kVisualization="01. Visualization";
@@ -51,41 +46,41 @@ namespace scissors {
         constexpr const char* kBullets="06. Bullets";
         constexpr const char* kTesting="07. Testing";
         constexpr std::array kPlacements{
-            setting(S::Collision,"NpcInteractions",kNpc,"npcDynamicCollisions"),
-            setting(S::Penetration,"NpcInteractions",kNpc,"bBladePenetrationEnabled","false"),
-            setting(S::Blood,"NpcInteractions",kNpc,"bBloodEffects"),
-            setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc,"bHeldNpcCostsActionPoints","true"),
-            number(N::SpawnedNpcReaction,"NpcInteractions",kNpc,nullptr),
-            number(N::SpawnerPistolNpc,"NpcInteractions",kNpc,nullptr),
-            setting(S::Visualizer,"Visualization",kVisualization,"bDebugShowColliders"),
-            setting(S::NativeShapes,"Visualization",kVisualization,"bDebugDrawNpcNativeColliders"),
-            setting(S::Supplements,"Visualization",kVisualization,"bDebugDrawNpcSupplementColliders"),
-            setting(S::Labels,"Visualization",kVisualization,"bDebugDrawNpcColliderLabels"),
-            setting(S::PhysicalMelee,"PhysicalMelee",kMelee,"bPhysicalMelee","false"),
-            number(N::BladeStabMode,"PhysicalMelee",kMelee,"fBladeStabMode"),
-            setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll,"bActiveRagdoll","false"),
-            setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotImpacts"),
-            setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll,"bActiveRagdollShotStumbles"),
-            setting(S::DeathFalls,"ActiveRagdoll",kRagdoll,"bActiveRagdollDeathFalls"),
-            setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll,"bHeldNpcFacesPlayer"),
-            number(N::MuscleForce,"ActiveRagdoll",kRagdoll,"fRagdollMuscleForce"),
-            number(N::ReactionStrength,"RagdollReactions",kReactions,"fRagdollReactionStrength"),
-            number(N::StumbleForce,"RagdollReactions",kReactions,"fRagdollStumbleForce"),
-            number(N::Flinch,"RagdollReactions",kReactions,"fRagdollFlinch"),
-            number(N::Hunch,"RagdollReactions",kReactions,"fRagdollHunch"),
-            number(N::ClutchChance,"RagdollReactions",kReactions,"fRagdollClutchChance"),
-            number(N::DeathSupport,"RagdollReactions",kReactions,"fRagdollDeathSupport"),
-            number(N::DeathClutchChance,"RagdollReactions",kReactions,"fRagdollDeathClutchChance"),
-            number(N::DeathSpasmChance,"RagdollReactions",kReactions,"fRagdollDeathSpasmChance"),
-            number(N::DeathThrow,"RagdollReactions",kReactions,"fRagdollDeathThrow"),
-            number(N::FaceWoundLift,"Wounds",kWounds,"fFaceWoundLift"),
-            number(N::FaceWoundSeam,"Wounds",kWounds,"fFaceWoundSeam"),
-            setting(S::CraterMeshCuts,"Wounds",kWounds,"bCraterMeshCuts"),
-            setting(S::CaliberForce,"Bullets",kBullets,"bCaliberBulletForce"),
-            setting(S::TestbenchTelemetry,"Testing",kTesting,"bDebugTestbenchTelemetry"),
-            setting(S::InvincibleNpcs,"Testing",kTesting,"bDebugInvincibleNpcs"),
-            setting(S::PassiveNpcs,"Testing",kTesting,"bDebugPassiveNpcs"),
-            setting(S::Profile,"Testing",kTesting,"bDebugProfile"),
+            setting(S::Collision,"NpcInteractions",kNpc),
+            setting(S::Penetration,"NpcInteractions",kNpc),
+            setting(S::Blood,"NpcInteractions",kNpc),
+            setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc),
+            number(N::SpawnedNpcReaction,"NpcInteractions",kNpc),
+            number(N::SpawnerPistolNpc,"NpcInteractions",kNpc),
+            setting(S::Visualizer,"Visualization",kVisualization),
+            setting(S::NativeShapes,"Visualization",kVisualization),
+            setting(S::Supplements,"Visualization",kVisualization),
+            setting(S::Labels,"Visualization",kVisualization),
+            setting(S::PhysicalMelee,"PhysicalMelee",kMelee),
+            number(N::BladeStabMode,"PhysicalMelee",kMelee),
+            setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll),
+            setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll),
+            setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll),
+            setting(S::DeathFalls,"ActiveRagdoll",kRagdoll),
+            setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll),
+            number(N::MuscleForce,"ActiveRagdoll",kRagdoll),
+            number(N::ReactionStrength,"RagdollReactions",kReactions),
+            number(N::StumbleForce,"RagdollReactions",kReactions),
+            number(N::Flinch,"RagdollReactions",kReactions),
+            number(N::Hunch,"RagdollReactions",kReactions),
+            number(N::ClutchChance,"RagdollReactions",kReactions),
+            number(N::DeathSupport,"RagdollReactions",kReactions),
+            number(N::DeathClutchChance,"RagdollReactions",kReactions),
+            number(N::DeathSpasmChance,"RagdollReactions",kReactions),
+            number(N::DeathThrow,"RagdollReactions",kReactions),
+            number(N::FaceWoundLift,"Wounds",kWounds),
+            number(N::FaceWoundSeam,"Wounds",kWounds),
+            setting(S::CraterMeshCuts,"Wounds",kWounds),
+            setting(S::CaliberForce,"Bullets",kBullets),
+            setting(S::TestbenchTelemetry,"Testing",kTesting),
+            setting(S::InvincibleNpcs,"Testing",kTesting),
+            setting(S::PassiveNpcs,"Testing",kTesting),
+            setting(S::Profile,"Testing",kTesting),
         };
         static_assert(kPlacements.size()==config::kSettings.size()+config::kNumbers.size(),"every catalog entry has a place in the files");
 
@@ -115,30 +110,6 @@ namespace scissors {
             std::array<char,32> text{};
             const auto written=std::to_chars(text.data(),text.data()+text.size(),value);
             return std::string(text.data(),static_cast<std::size_t>(written.ptr-text.data()));
-        }
-        // The old INI keys, each with the default it had; built once, for the store's lifetime.
-        std::span<const settings::LegacyKey> legacyKeys() {
-            static const auto keys=[] {
-                std::vector<settings::LegacyKey> result;
-                static std::vector<std::string> defaults; // Owns the number defaults' text.
-                defaults.reserve(config::kNumbers.size());
-                for(const auto& placement:kPlacements) {
-                    if(!placement.oldKey)continue;
-                    settings::LegacyKey key{};
-                    key.oldKey=placement.oldKey;key.table=placement.table;
-                    if(placement.number) {
-                        const auto& metadata=metadataOf(static_cast<N>(placement.id));
-                        key.key=metadata.key;key.oldDefault=defaults.emplace_back(numberText(metadata.defaultValue));
-                    }else {
-                        const auto& metadata=metadataOf(static_cast<S>(placement.id));
-                        key.key=metadata.key;key.oldDefault=metadata.defaultValue?"true":"false";
-                        if(placement.previousDefault)key.otherOldDefault=placement.previousDefault;
-                    }
-                    result.push_back(key);
-                }
-                return result;
-            }();
-            return keys;
         }
         float clamped(const config::NumberMetadata& metadata,std::string_view value) {
             float parsed=metadata.defaultValue;
@@ -269,7 +240,7 @@ namespace scissors {
                         "## SCISSORS_Developer.toml - developer options for NPC interactions\n"
                         "## It holds only developer options that differ from their defaults; Mods Config FO4 VR's Developer page edits it.\n"
                         "## Changes apply while the game runs. Your own notes start with a single # above an option.\n"},
-                    definitions(),settings::LegacyIni{{directory/"SCISSORS.ini",directory/"SCISSORS_Developer.ini"},legacyKeys()});
+                    definitions());
                 // Problems are logged; options a file cannot give keep their defaults.
                 (void)loadLocked(true);
             }

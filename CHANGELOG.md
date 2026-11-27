@@ -46,8 +46,7 @@ before installing.
   fights back, runs away or stays passive once attacked.
 - Settings are in `SCISSORS.toml` and `SCISSORS_Developer.toml` in
   `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS\` and apply while the game
-  runs. The first start carries the options changed in earlier INI files over
-  and deletes them.
+  runs.
 - A settings page in Mods Config FO4 VR covering every option of
   `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` under it. Each change shows in the game as you make it,
   before you save; Discard or closing the menu puts the files' values back.
