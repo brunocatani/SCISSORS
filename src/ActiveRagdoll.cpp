@@ -278,7 +278,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         struct DriveSite {std::atomic<std::uint32_t> rva{};std::atomic<std::uint32_t> inside{},outside{},unknown{},lockOwned{};};
         std::array<DriveSite,kDriveSites> driveSites{};
         void recordDriveSite(std::uintptr_t returnAddress) noexcept;
-        bool installed{},skeletonReady{};
+        bool installed{};
 
         using DriveToPose=void(*)(void*,float,void*,void*);
         using PostPhysics=void(*)(void*,void*,float,void*);
@@ -442,7 +442,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // (solver and collide), summed and at its peak.
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> traceNoOutput{},traceNoTrack{},traceNoMap{},tracePartial{},tracePoseBones{},traceRigBones{},traceForced{};
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity> traceSpanSum{},traceSpanPeak{};
-        bool steeringReady{},attackRowsReady{},walkingReady{};
         // The attack action forms, bound once game data is ready (0: none).
         std::array<std::atomic<std::uintptr_t>,std::size(kAttackRows)> attackActions{};
         std::uint32_t tick() noexcept {return static_cast<std::uint32_t>(GetTickCount64());}
@@ -1298,7 +1297,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         constexpr std::size_t kTlsInStep=0x1529,kFootEditBones=6;
         using FootIkCall=void(*)(void*,void*,void*,void*,void*);
         using WorldLockCall=void(*)(void*);
-        bool footIkReady{};
         std::atomic<std::uint64_t> footIkRuns{},footIkMoved{};
         struct FootEdit {
             std::uintptr_t driver{};TrackMaster* master{};
@@ -1328,7 +1326,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             return footIkRig(graph);
         }
         void applyFootIk(std::size_t slot,std::uintptr_t driver,void* context,void* output,TrackMaster* master) noexcept {
-            if(!footIkReady||slot%Runtime::kGraphCapacity||!master)return;
+            if(slot%Runtime::kGraphCapacity||!master)return;
             const auto graph=ownedGraphs[slot].load(std::memory_order_acquire);
             if(!footIkWanted(graph))return;
             std::int32_t bones=0;auto* pose=poseTrack(master,bones);
@@ -2672,7 +2670,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         for(std::size_t i=0;key&&i<ownedActors.size();++i) {
             if(ownedActors[i].load(std::memory_order_acquire)!=key)continue;
             const auto fail=[&](SkeletonStage stage){out.stage=stage;return false;};
-            if(!skeletonReady)return fail(SkeletonStage::Unverified);
+            if(!installed)return fail(SkeletonStage::Unverified);
             // Update validated this owner's graphs and drivers earlier in this
             // callback; only the verified live interface class is read.
             const auto driver=ownedDrivers[i*Runtime::kGraphCapacity].load(std::memory_order_acquire);
@@ -2812,10 +2810,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
     }
     bool steer(const void* actor,const Steering* steering) noexcept {
         const auto owner=ownerIndex(actor);
-        if(owner>=Runtime::kActorCapacity||!steeringReady)return false;
+        if(owner>=Runtime::kActorCapacity)return false;
         if(!steering){steered[owner].store(false,std::memory_order_release);return true;}
         if(!std::isfinite(steering->velocity.x)||!std::isfinite(steering->velocity.y)||!std::isfinite(steering->turn))return false;
-        const bool walks=steering->walks&&walkingReady&&std::isfinite(steering->walk.x)&&std::isfinite(steering->walk.y);
+        const bool walks=steering->walks&&std::isfinite(steering->walk.x)&&std::isfinite(steering->walk.y);
         steerVelocity[owner].store(std::uint64_t{floatBits(steering->velocity.x)}|(std::uint64_t{floatBits(steering->velocity.y)}<<32),std::memory_order_relaxed);
         steerTurn[owner].store(floatBits(steering->turn),std::memory_order_relaxed);
         steerAttacks[owner].store(steering->attacks,std::memory_order_relaxed);
@@ -2824,7 +2822,6 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         steered[owner].store(true,std::memory_order_release);
         return true;
     }
-    bool walking() noexcept {return walkingReady;}
     bool stride(const void* actor,RE::NiPoint3& velocity) noexcept {
         const auto owner=ownerIndex(actor);
         if(owner>=Runtime::kActorCapacity)return false;
@@ -2861,10 +2858,10 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const auto packed=rootVelocities[owner].load(std::memory_order_relaxed);
         return {bitsFloat(static_cast<std::uint32_t>(packed)),bitsFloat(static_cast<std::uint32_t>(packed>>32)),0.0f};
     }
-    bool steering() noexcept {return steeringReady;}
+    bool available() noexcept {return installed;}
     void trace(bool on) noexcept {tracing.store(on,std::memory_order_relaxed);}
     void bindActions() noexcept {
-        if(!attackRowsReady)return;
+        if(!installed)return;
         using DefaultObjects=std::uintptr_t(*)();
         const auto base=REL::Module::get().base();
         const auto manager=reinterpret_cast<DefaultObjects>(base+kDefaultObjects)();
@@ -2896,69 +2893,46 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         for(const auto call:kNativeResetCalls)nativeSites&=callTargets(base,call,kResetDrivers);
         const bool manager=nativeSites&&callTargets(base,kAddRagdoll+kFunctorCall,kAddFunctor)&&callTargets(base,kRemoveRagdoll+kFunctorCall,kRemoveFunctor)&&
             callTargets(base,kSetWorld+kFunctorCall,kSetWorldFunctor)&&callTargets(base,kResetDrivers+kFunctorCall,kResetDriversFunctor);
-        if(!site||!movement||!route||!manager) {
-            spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}); ActiveRagdoll unavailable",
-                site,movement,route,manager);return false;
-        }
-        // Optional: impacts loosen bones only through the verified skeleton getter.
-        skeletonReady=static_cast<bool>(RPS::Runtime::HookChain::resolveSlot(base+kRagdollInterfaceVtable+kSkeletonGetterSlot,base+kSkeletonGetter))&&
+        // Every part is checked before anything is written, and one failed
+        // check leaves active ragdoll off whole: a partly working one (no
+        // loosening, no foot placement, no steering) is another feature
+        // nobody has seen.
+        // Impacts loosen bones through the skeleton getter.
+        const bool skeleton=static_cast<bool>(RPS::Runtime::HookChain::resolveSlot(base+kRagdollInterfaceVtable+kSkeletonGetterSlot,base+kSkeletonGetter))&&
             std::memcmp(reinterpret_cast<void*>(base+kSkeletonGetter),"\x48\x8b\x41\x18\x48\x8b\x40\x40\xc3",9)==0;
-        if(!skeletonReady)spdlog::warn("Active ragdoll skeleton getter preflight failed; shots push limbs without loosening them");
-        // Optional: foot placement on the drive's pose, through the game's two call
+        // Foot placement on the drive's pose, through the game's two call
         // sites of its foot IK and its world read lock (ADD RCX,0x6D8; JMP).
-        footIkReady=callTargets(base,kFootIkCallA,kFootIk)&&callTargets(base,kFootIkCallB,kFootIk)&&
+        const bool footIk=callTargets(base,kFootIkCallA,kFootIk)&&callTargets(base,kFootIkCallB,kFootIk)&&
             std::memcmp(reinterpret_cast<void*>(base+kWorldReadLock),"\x48\x81\xc1\xd8\x06\x00\x00\xe9",8)==0&&
             std::memcmp(reinterpret_cast<void*>(base+kWorldReadUnlock),"\x48\x81\xc1\xd8\x06\x00\x00\xe9",8)==0;
-        if(!footIkReady)spdlog::warn("Active ragdoll foot IK preflight failed; feet follow the animation's flat ground");
-        // Optional: shot stumbles steer the root only through the verified
-        // move call (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
-        steeringReady=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
-        if(!steeringReady)spdlog::warn("Active ragdoll move-call preflight failed; shot stumbles unavailable");
-        // Optional: a steered actor's own walk, through his Direction and
-        // Speed channels' polls (PUSH RBX; SUB RSP,0x30; ... MOV R9,[RBX+0x28];
+        // Shot stumbles and holds steer the root through the move call
+        // (MOVAPS XMM1,XMM6; MOVSS [RBP-0x48],XMM0; CALL [RAX+0x568]).
+        const bool moveCall=std::memcmp(reinterpret_cast<void*>(base+kMoveCall-8),"\x0f\x28\xce\xf3\x0f\x11\x45\xb8\xff\x90\x68\x05\x00\x00",14)==0;
+        // A steered actor's own walk, through his Direction and Speed
+        // channels' polls (PUSH RBX; SUB RSP,0x30; ... MOV R9,[RBX+0x28];
         // LEA RDX,[RCX+0x10]; ADD RCX,0x20; ...; CALL) and the process setters
         // (MOV RAX,[RCX+8]; TEST RAX,RAX; JZ; MOVSS [RAX+0x430 / 0xC0],XMM1; RET).
         constexpr char kPollBytes[]="\x40\x53\x48\x83\xec\x30\x48\x8b\xd9\x44\x0f\xb6\xc2\x48\x8d\x44\x24\x40\x4c\x8b\x4b\x28\x48\x8d\x51\x10\x48\x83\xc1\x20\x48\x89\x44\x24\x20\xe8";
         constexpr std::size_t kPollSize=sizeof(kPollBytes)-1;
         const auto directionCallee=hook_sites::slotCallee(base+kDirectionChannelPollSlot,base+kDirectionChannelPoll,"Active ragdoll"),
             speedCallee=hook_sites::slotCallee(base+kSpeedChannelPollSlot,base+kSpeedChannelPoll,"Active ragdoll");
-        walkingReady=steeringReady&&directionCallee&&speedCallee&&
+        const bool channels=directionCallee&&speedCallee&&
             std::memcmp(reinterpret_cast<void*>(base+kDirectionChannelPoll),kPollBytes,kPollSize)==0&&
             std::memcmp(reinterpret_cast<void*>(base+kSpeedChannelPoll),kPollBytes,kPollSize)==0&&
             std::memcmp(reinterpret_cast<void*>(base+kSetMovementSpeed),"\x48\x8b\x41\x08\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\x30\x04\x00\x00",17)==0&&
             std::memcmp(reinterpret_cast<void*>(base+kSetMovementDirection),"\x48\x8b\x41\x08\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\xc0\x00\x00\x00",17)==0;
-        if(walkingReady) {
-            directionPoll=reinterpret_cast<ChannelPoll>(directionCallee);speedPoll=reinterpret_cast<ChannelPoll>(speedCallee);
-            setMovementSpeed=reinterpret_cast<SetMovement>(base+kSetMovementSpeed);setMovementDirection=reinterpret_cast<SetMovement>(base+kSetMovementDirection);
-            const auto direction=reinterpret_cast<std::uintptr_t>(&walkedDirectionPoll),speed=reinterpret_cast<std::uintptr_t>(&walkedSpeedPoll);
-            REL::safe_write(base+kDirectionChannelPollSlot,&direction,sizeof(direction));
-            REL::safe_write(base+kSpeedChannelPollSlot,&speed,sizeof(speed));
-        }
-        else if(steeringReady)spdlog::warn("Active ragdoll movement-channel preflight failed; a held NPC's own walk animation is unavailable");
-        // Optional: without them NPCs keep the engine's bone LOD and its bone
-        // length constraint, and the drive follows less of their animation.
+        // The owner's animation update asks for every bone, and the mapper's
+        // calls drop the engine's bone length constraint.
         const auto updateCallee=hook_sites::slotCallee(base+kActorVtable+kActorUpdateDataSlot,base+kActorUpdateData,"Active ragdoll");
         constexpr std::array<std::uint8_t,8> kUpdateDataPrologue{0x40,0x57,0x48,0x83,0xec,0x40,0x8b,0x05};
         const bool updateData=updateCallee&&hook_sites::callable(base+kActorUpdateData,kUpdateDataPrologue)&&
             std::memcmp(reinterpret_cast<void*>(base+0xE155A2),"\x8b\x8b\x3c\x04\x00\x00",6)==0&&
             std::memcmp(reinterpret_cast<void*>(base+0xE155C3),"\x66\x44\x89\x7f\x18",5)==0&&
             std::memcmp(reinterpret_cast<void*>(base+0xE15628),"\xb8\xff\xff\x00\x00\x66\x89\x47\x18",9)==0;
-        if(updateData) {
-            actorUpdateData=reinterpret_cast<ActorUpdateData>(updateCallee);
-            const auto hook=reinterpret_cast<std::uintptr_t>(&ownedUpdateData);
-            REL::safe_write(base+kActorVtable+kActorUpdateDataSlot,&hook,sizeof(hook));
-        }
-        else spdlog::warn("Active ragdoll animation update preflight failed; the bone LOD can empty an owned NPC's pose");
         bool mapSites=true;
         for(const auto call:kMapPoseCalls)mapSites=mapSites&&callTargets(base,call,kMapPose)&&std::memcmp(reinterpret_cast<void*>(base+call-8),"\xc7\x44\x24\x20\x02\x00\x00\x00",8)==0;
-        if(mapSites) {
-            mapPose=reinterpret_cast<MapPose>(base+kMapPose);fillSites(mapPoseSites,base,kMapPoseCalls,kMapPose);
-            for(const auto call:kMapPoseCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(call==kMapPoseCalls[0]?&mapPoseDriveHook:&mapPoseHook));
-        }
-        else spdlog::warn("Active ragdoll mapper preflight failed; owned NPCs keep the engine's bone length constraint");
-        // Optional: steered actors attack on unless both routes into the
-        // action processor, the default-object accessor and every attack
-        // row's name check out.
+        // A steered actor's attacks are refused through both routes into the
+        // action processor, the default-object accessor and every attack row's name.
         const bool thunk=std::memcmp(reinterpret_cast<void*>(base+kPerformActionJump-10),"\x48\x8b\xd1\x48\x8b\x0d",6)==0&&read<std::uint8_t>(base+kPerformActionJump)==0xE9&&
             base+kPerformActionJump+5+read<std::int32_t>(base+kPerformActionJump+1)==base+kActionProcessor&&
             std::memcmp(reinterpret_cast<void*>(base+kRedispatchCall-6),"\x48\x8b\xd0\x48\x8b\xcf",6)==0&&read<std::uint8_t>(base+kRedispatchCall)==0xE8&&
@@ -2969,8 +2943,25 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto* name=reinterpret_cast<const char*>(read<std::uintptr_t>(base+kDefaultObjectTable+attack.row*kDefaultObjectRowBytes));
             rows&=name&&std::strcmp(name,attack.name)==0;
         }
-        attackRowsReady=steeringReady&&thunk&&accessor&&rows;
-        if(steeringReady&&!attackRowsReady)spdlog::warn("Active ragdoll attack-hold preflight failed (action thunk={} default objects={} attack rows={}); staggered NPCs may attack",thunk,accessor,rows);
+        if(!site||!movement||!route||!manager||!skeleton||!footIk||!moveCall||!channels||!updateData||!mapSites||!thunk||!accessor||!rows) {
+            spdlog::error("Active ragdoll binary preflight failed (driveToPose, postPhysics and node-from-body sites={}, movement query={}, movement route={}, graph manager={}, "
+                "skeleton getter={}, foot IK={}, move call={}, movement channels={}, animation update={}, mapper sites={}, action thunk={}, default objects={}, attack rows={}); ActiveRagdoll unavailable",
+                site,movement,route,manager,skeleton,footIk,moveCall,channels,updateData,mapSites,thunk,accessor,rows);return false;
+        }
+        directionPoll=reinterpret_cast<ChannelPoll>(directionCallee);speedPoll=reinterpret_cast<ChannelPoll>(speedCallee);
+        setMovementSpeed=reinterpret_cast<SetMovement>(base+kSetMovementSpeed);setMovementDirection=reinterpret_cast<SetMovement>(base+kSetMovementDirection);
+        {
+            const auto direction=reinterpret_cast<std::uintptr_t>(&walkedDirectionPoll),speed=reinterpret_cast<std::uintptr_t>(&walkedSpeedPoll);
+            REL::safe_write(base+kDirectionChannelPollSlot,&direction,sizeof(direction));
+            REL::safe_write(base+kSpeedChannelPollSlot,&speed,sizeof(speed));
+        }
+        actorUpdateData=reinterpret_cast<ActorUpdateData>(updateCallee);
+        {
+            const auto hook=reinterpret_cast<std::uintptr_t>(&ownedUpdateData);
+            REL::safe_write(base+kActorVtable+kActorUpdateDataSlot,&hook,sizeof(hook));
+        }
+        mapPose=reinterpret_cast<MapPose>(base+kMapPose);fillSites(mapPoseSites,base,kMapPoseCalls,kMapPose);
+        for(const auto call:kMapPoseCalls)(void)F4SE::GetTrampoline().write_call<5>(base+call,reinterpret_cast<std::uintptr_t>(call==kMapPoseCalls[0]?&mapPoseDriveHook:&mapPoseHook));
         addRagdoll=reinterpret_cast<GraphManagerCall>(base+kAddRagdoll);removeRagdoll=reinterpret_cast<GraphManagerCall>(base+kRemoveRagdoll);
         setWorld=reinterpret_cast<GraphManagerCall>(base+kSetWorld);
         ragdollInWorld=reinterpret_cast<RagdollInWorld>(F4SE::GetTrampoline().write_call<5>(base+kMovementRagdollQuery,reinterpret_cast<std::uintptr_t>(&movementRagdollQuery)));
@@ -2988,13 +2979,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         postPhysics=reinterpret_cast<PostPhysics>(F4SE::GetTrampoline().write_call<5>(base+kPostPhysicsCall,reinterpret_cast<std::uintptr_t>(&mapBack)));
         nodeFromBody=reinterpret_cast<NodeFromBody>(F4SE::GetTrampoline().write_call<5>(base+kNodeFromBodyCall,reinterpret_cast<std::uintptr_t>(&turnedNodeFromBody)));
         // An indirect call: the replacement calls the actor's own vfunc itself.
-        if(steeringReady)(void)F4SE::GetTrampoline().write_call<6>(base+kMoveCall,reinterpret_cast<std::uintptr_t>(&steeredMove));
-        if(attackRowsReady) {
-            processAction=reinterpret_cast<ProcessAction>(base+kActionProcessor);
-            (void)F4SE::GetTrampoline().write_branch<5>(base+kPerformActionJump,reinterpret_cast<std::uintptr_t>(&performAction));
-            (void)F4SE::GetTrampoline().write_call<5>(base+kRedispatchCall,reinterpret_cast<std::uintptr_t>(&performAction));
-        }
-        installed=true;spdlog::info("Active ragdoll ready: driveToPose, postPhysics and node-from-body sites, movement ragdoll query, movement route and graph-manager ragdoll calls with their native add, set-world and driver-reset sites verified");return true;
+        (void)F4SE::GetTrampoline().write_call<6>(base+kMoveCall,reinterpret_cast<std::uintptr_t>(&steeredMove));
+        processAction=reinterpret_cast<ProcessAction>(base+kActionProcessor);
+        (void)F4SE::GetTrampoline().write_branch<5>(base+kPerformActionJump,reinterpret_cast<std::uintptr_t>(&performAction));
+        (void)F4SE::GetTrampoline().write_call<5>(base+kRedispatchCall,reinterpret_cast<std::uintptr_t>(&performAction));
+        installed=true;spdlog::info("Active ragdoll ready: every drive, movement, graph-manager, skeleton, foot IK, steering, animation and action site verified");return true;
     }
 
     // Update, while the owner's graphs are validated: his limb bodies from his

@@ -109,8 +109,6 @@ namespace scissors::active_ragdoll {
     // False: not owned or unavailable.
     struct Steering {RE::NiPoint3 velocity{};float turn{};bool attacks{};bool walks{};RE::NiPoint3 walk{};};
     bool steer(const void* actor,const Steering* steering) noexcept;
-    // Load-time result of the animation channels' preflight: `walks` works.
-    bool walking() noexcept;
     // How the owner's animation moves him, read from the pose the drive is
     // given: the horizontal velocity of his root over the foot he stands on
     // (the lower ankle; a walk cycle's standing foot slides back under the
@@ -149,8 +147,9 @@ namespace scissors::active_ragdoll {
     // The owner's root's horizontal world velocity, smoothed over a few
     // updates, in game units per second (zero when not owned).
     RE::NiPoint3 rootVelocity(const void* actor) noexcept;
-    // Load-time result of the move-call preflight.
-    bool steering() noexcept;
+    // Load-time result of the whole preflight: every site active ragdoll
+    // uses checked out, or it is off.
+    bool available() noexcept;
     // Game data ready: binds the attack actions a steered actor may not
     // start (his left, right and dual attacks, power and sync attacks,
     // melee, every fire action and throws; releases still end an attack

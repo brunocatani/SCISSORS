@@ -308,7 +308,6 @@ namespace scissors::stumbles {
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
             if(added<kMinPushGame||active_ragdoll::seated(actor))return;
-            if(!active_ragdoll::steering())return;
             for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
             if(!body)return;
             if(!begin(*body,actor,true,"shot")) {
@@ -504,8 +503,8 @@ namespace scissors::stumbles {
         active_ragdoll::Steering steering{rootVelocity,turn,attacks};
         // His own walk at the pace his root is taken at (the constants above).
         const auto taken=flat(rootVelocity);const float pace=length(taken);
-        body.walking=body.held&&active_ragdoll::walking()&&(pace>kWalkOnGame||(body.walking&&pace>kWalkOffGame));
-        if(body.held&&active_ragdoll::walking()){steering.walks=true;if(body.walking)steering.walk=taken;}
+        body.walking=body.held&&(pace>kWalkOnGame||(body.walking&&pace>kWalkOffGame));
+        if(body.held){steering.walks=true;if(body.walking)steering.walk=taken;}
         if(!body.legs){(void)active_ragdoll::steer(actor,&steering);return;}
         const float c=std::cos(heading),s=std::sin(heading);
         // Whose legs: his animation's while it moves him the way he is taken.
@@ -586,7 +585,7 @@ namespace scissors::stumbles {
 
     bool Runtime::hold(RE::Actor* actor,Holder holder,const RE::NiPoint3& root,const RE::NiPoint3& velocity,const float* face) noexcept {
         // A seated actor stays in his furniture (PLANCK).
-        if(!actor||holder>=Holder::Count||!active_ragdoll::owns(actor)||!active_ragdoll::steering()||active_ragdoll::seated(actor))return false;
+        if(!actor||holder>=Holder::Count||!active_ragdoll::owns(actor)||active_ragdoll::seated(actor))return false;
         if(!std::isfinite(root.x)||!std::isfinite(root.y)||!std::isfinite(velocity.x)||!std::isfinite(velocity.y)||(face&&!std::isfinite(*face)))return false;
         auto* body=find(actor,actor->GetFormID());
         if(!body) {
