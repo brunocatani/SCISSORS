@@ -48,6 +48,12 @@ namespace scissors::jiggle {
         float asked{},applied{};
         std::uint32_t rewritten{};
         std::array<char,40> rewrittenBone{};    // the first of them
+        // Whether his skeleton is updated once for every update here: bone
+        // updates in all, and those that found the bone's unswung place
+        // exactly where the update before left it. A skeleton updated at
+        // another pace shows as a large share of them while he walks, and
+        // would make each bone's measured pace jump between zero and double.
+        std::uint32_t updates{},still{};
     };
 
     class Body {

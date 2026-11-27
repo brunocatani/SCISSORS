@@ -160,6 +160,8 @@ namespace scissors::jiggle {
                 report.asked=(std::max)(report.asked,std::sqrt(dot(bone.offset,bone.offset)));
             }
             const auto moved=sum(place,bone.place,-1.0f);
+            ++report.updates;
+            if(bone.started&&moved.x==0&&moved.y==0&&moved.z==0)++report.still;
             if(!bone.started||delta>kLongestFrame||dot(moved,moved)>kFarthestMove*kFarthestMove) {
                 bone.started=true;bone.paced=false;bone.pace={};bone.offset={};bone.speed={};
             } else {
@@ -298,11 +300,12 @@ namespace scissors::jiggle {
         _seen.farthest=(std::max)(_seen.farthest,now.farthest);
         _seen.asked=(std::max)(_seen.asked,now.asked);_seen.applied=(std::max)(_seen.applied,now.applied);
         if(!_seen.rewritten)_seen.rewrittenBone=now.rewrittenBone;
-        _seen.rewritten+=now.rewritten;
+        _seen.rewritten+=now.rewritten;_seen.updates+=now.updates;_seen.still+=now.still;
         if((_report-=delta)>0)return;
         _report=kReportSeconds;
-        if(profile::enabled.load(std::memory_order_relaxed)&&(_seen.bones||_seen.lost))spdlog::info("SOFT_TISSUE bones={} farthest={:.2f} asked={:.2f} applied={:.2f} rewritten={} ({}) pressed={} lost={}",
-            _seen.bones,_seen.farthest,_seen.asked,_seen.applied,_seen.rewritten,_seen.rewritten?_seen.rewrittenBone.data():"none",_seen.pushed,_seen.lost);
+        if(profile::enabled.load(std::memory_order_relaxed)&&(_seen.bones||_seen.lost))spdlog::info("SOFT_TISSUE bones={} farthest={:.2f} asked={:.2f} applied={:.2f} rewritten={} ({}) still={}/{} pressed={} lost={}",
+            _seen.bones,_seen.farthest,_seen.asked,_seen.applied,_seen.rewritten,_seen.rewritten?_seen.rewrittenBone.data():"none",_seen.still,_seen.updates,
+            _seen.pushed,_seen.lost);
         _seen={};
     }
 }
