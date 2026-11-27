@@ -1,0 +1,116 @@
+FormKey: 000C03:SCISSORS.esp
+MajorRecordFlagsRaw: 8388608
+EditorID: SCISSORS_SpawnerPistol_Marker
+Fallout4MajorRecordFlags:
+- 0x800000
+VirtualMachineAdapter:
+  Scripts:
+  - Name: SCISSORS:SpawnMarker
+    Properties:
+    - MutagenObjectType: ScriptStringListProperty
+      Name: TablePlugins
+      Data:
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - Fallout4.esm
+      - DLCRobot.esm
+      - DLCRobot.esm
+      - DLCCoast.esm
+      - DLCCoast.esm
+      - DLCCoast.esm
+      - DLCCoast.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+      - DLCNukaWorld.esm
+    - MutagenObjectType: ScriptIntListProperty
+      Name: TableFormIDs
+      Data:
+      - 2349254
+      - 1389479
+      - 2349259
+      - 539350
+      - 195464
+      - 2349266
+      - 1442143
+      - 480058
+      - 2349252
+      - 1227133
+      - 608435
+      - 480055
+      - 480056
+      - 736638
+      - 1695193
+      - 1027021
+      - 1148127
+      - 134024
+      - 593495
+      - 213705
+      - 1493572
+      - 209418
+      - 506637
+      - 1075975
+      - 955027
+      - 979954
+      - 1017367
+      - 9341
+      - 9965
+      - 38288
+      - 41684
+      - 162106
+      - 308047
+      - 144434
+      - 56281
+      - 56283
+      - 56284
+      - 128505
+      - 129784
+      - 207114
+      - 207263
+    - MutagenObjectType: ScriptObjectProperty
+      Name: TableRow
+      Object: 000C01:SCISSORS.esp
+    - MutagenObjectType: ScriptObjectProperty
+      Name: Reaction
+      Object: 000C00:SCISSORS.esp
+    - MutagenObjectType: ScriptObjectProperty
+      Name: SpawnedFaction
+      Object: 000C02:SCISSORS.esp
+ObjectBounds:
+  First: -68, -75, 0
+  Second: 68, 75, 21
+Model:
+  File: Markers\Marker_FactionI.nif
+  Data: 0x0400000000000000000000000000000000000000
+MarkerColor: '#00CC4C33'
+Flags: []
+MajorFlags:
+- IsMarker

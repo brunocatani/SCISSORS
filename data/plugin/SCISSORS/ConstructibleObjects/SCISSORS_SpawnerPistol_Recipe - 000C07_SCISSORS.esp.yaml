@@ -1,0 +1,6 @@
+FormKey: 000C07:SCISSORS.esp
+EditorID: SCISSORS_SpawnerPistol_Recipe
+Description:
+  TargetLanguage: English
+  Value: Each shot spawns the NPC set in SCISSORS' SpawnerPistolNpc where it lands.
+CreatedObject: 000C06:SCISSORS.esp

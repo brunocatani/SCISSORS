@@ -1,0 +1,9 @@
+FormKey: 000CCC:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Galactron_Explosion
+PlacedObject: 000CCB:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

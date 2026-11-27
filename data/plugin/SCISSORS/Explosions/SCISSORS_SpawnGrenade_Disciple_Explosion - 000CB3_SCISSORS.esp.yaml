@@ -1,0 +1,9 @@
+FormKey: 000CB3:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Disciple_Explosion
+PlacedObject: 000CB2:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

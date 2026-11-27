@@ -1,0 +1,12 @@
+FormKey: 000CC0:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Pack_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Pack Raider who never starts a fight.'
+CreatedObject: 000CBF:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

@@ -16,9 +16,13 @@ BloodEffects = true
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false
 
-## With the SCISSORS Spawn Grenades addon: what an NPC from a spawn grenade does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked.
+## What an NPC from a spawn grenade or the NPC Spawner pistol does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked.
 ## Range: 0 to 2.
 SpawnedNpcReaction = 2.0
+
+## Which NPC the NPC Spawner pistol (a 10mm muzzle mod) spawns where its shot lands. 0 Raider, 1 Raider Power Armor, 2 Gunner, 3 Triggerman, 4 Children of Atom, 5 BoS Soldier, 6 BoS Power Armor, 7 Synth, 8 Super Mutant, 9 Super Mutant Behemoth, 10 Mutant Hound, 11 Feral Ghoul, 12 Deathclaw, 13 Yao Guai, 14 Mirelurk, 15 Mirelurk King, 16 Mirelurk Queen, 17 Radscorpion, 18 Radstag, 19 Mole Rat, 20 Radroach, 21 Bloatfly, 22 Stingwing, 23 Protectron, 24 Mr. Gutsy, 25 Assaultron, 26 Sentry Bot; with Automatron: 27 Robobrain, 28 Rust Devil Protectron; with Far Harbor: 29 Angler, 30 Fog Crawler, 31 Gulper, 32 Hermit Crab; with Nuka-World: 33 Gatorclaw, 34 Disciple, 35 Operator, 36 Pack, 37 Nukatron, 38 Novatron, 39 Galactron, 40 Mr. Frothy. Applies to the next shot.
+## Range: 0 to 40.
+SpawnerPistolNpc = 0.0
 
 ## === 02. Physical Melee ===
 [PhysicalMelee]

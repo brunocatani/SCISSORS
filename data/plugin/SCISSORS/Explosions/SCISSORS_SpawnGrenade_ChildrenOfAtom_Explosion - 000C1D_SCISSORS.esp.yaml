@@ -1,0 +1,9 @@
+FormKey: 000C1D:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_ChildrenOfAtom_Explosion
+PlacedObject: 000C1C:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

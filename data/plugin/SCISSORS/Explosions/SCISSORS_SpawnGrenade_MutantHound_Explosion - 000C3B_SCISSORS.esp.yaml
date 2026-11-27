@@ -1,0 +1,9 @@
+FormKey: 000C3B:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_MutantHound_Explosion
+PlacedObject: 000C3A:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

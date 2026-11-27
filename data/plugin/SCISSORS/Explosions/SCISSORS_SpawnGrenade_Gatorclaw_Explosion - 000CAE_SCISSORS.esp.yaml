@@ -1,0 +1,9 @@
+FormKey: 000CAE:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Gatorclaw_Explosion
+PlacedObject: 000CAD:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

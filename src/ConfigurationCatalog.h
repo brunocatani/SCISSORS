@@ -47,6 +47,7 @@ namespace scissors::configuration {
         MuscleForce = 11,
         BladeStabMode = 12,
         SpawnedNpcReaction = 13,
+        SpawnerPistolNpc = 14,
     };
     struct Metadata {
         Setting id;
@@ -138,7 +139,10 @@ namespace scissors::configuration {
         NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
             "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
         NumberMetadata{Number::SpawnedNpcReaction, Group::Consumer, "SpawnedNpcReaction", 2.0f, 0.0f, 2.0f, 1.0f,
-            "With the SCISSORS Spawn Grenades addon: what an NPC from a spawn grenade does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked."},
+            "What an NPC from a spawn grenade or the NPC Spawner pistol does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked."},
+        // The rows are tools/build_spawners.py's NPCS table, in its order.
+        NumberMetadata{Number::SpawnerPistolNpc, Group::Consumer, "SpawnerPistolNpc", 0.0f, 0.0f, 40.0f, 1.0f,
+            "Which NPC the NPC Spawner pistol (a 10mm muzzle mod) spawns where its shot lands. 0 Raider, 1 Raider Power Armor, 2 Gunner, 3 Triggerman, 4 Children of Atom, 5 BoS Soldier, 6 BoS Power Armor, 7 Synth, 8 Super Mutant, 9 Super Mutant Behemoth, 10 Mutant Hound, 11 Feral Ghoul, 12 Deathclaw, 13 Yao Guai, 14 Mirelurk, 15 Mirelurk King, 16 Mirelurk Queen, 17 Radscorpion, 18 Radstag, 19 Mole Rat, 20 Radroach, 21 Bloatfly, 22 Stingwing, 23 Protectron, 24 Mr. Gutsy, 25 Assaultron, 26 Sentry Bot; with Automatron: 27 Robobrain, 28 Rust Devil Protectron; with Far Harbor: 29 Angler, 30 Fog Crawler, 31 Gulper, 32 Hermit Crab; with Nuka-World: 33 Gatorclaw, 34 Disciple, 35 Operator, 36 Pack, 37 Nukatron, 38 Novatron, 39 Galactron, 40 Mr. Frothy. Applies to the next shot."},
     };
 
     // The published on/off settings, a bit per Setting; revision advances

@@ -1,12 +1,12 @@
 #pragma once
 
 namespace scissors::spawned_npcs {
-    // The SCISSORS Spawn Grenades addon (SCISSORS_SpawnGrenades.esp) spawns
-    // NPCs that never start a fight. What one does once attacked is the
-    // consumer number SpawnedNpcReaction (0 fight back, 1 flee, 2 passive);
-    // SCISSORS keeps it in the addon's actor value SCISSORS_SpawnedNpcReaction
-    // on the player, which the addon's spawn script reads each time its NPC
-    // enters combat. Without the addon this does nothing.
+    // SCISSORS.esp's spawn grenades and NPC Spawner pistol (tools/build_spawners.py)
+    // spawn NPCs that never start a fight; their marker script reads two consumer
+    // numbers from actor values on the player: SpawnedNpcReaction (what the NPC
+    // does once attacked: 0 fight back, 1 flee, 2 passive) in
+    // SCISSORS_SpawnedNpcReaction, and SpawnerPistolNpc (the pistol's row of the
+    // NPC table) in SCISSORS_SpawnerPistolNpc. This keeps both values current.
     void bind() noexcept;   // Data loaded.
     void update() noexcept; // Game thread, once per frame.
 }

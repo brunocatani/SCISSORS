@@ -1,0 +1,12 @@
+FormKey: 000C7F:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Protectron_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Protectron who never starts a fight.'
+CreatedObject: 000C7E:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

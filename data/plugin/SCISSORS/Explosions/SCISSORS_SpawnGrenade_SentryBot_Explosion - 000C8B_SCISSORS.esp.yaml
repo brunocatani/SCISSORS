@@ -1,0 +1,9 @@
+FormKey: 000C8B:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_SentryBot_Explosion
+PlacedObject: 000C8A:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

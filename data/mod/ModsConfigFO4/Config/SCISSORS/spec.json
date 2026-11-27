@@ -77,16 +77,25 @@
         },
         {
           "type": "section",
-          "text": "Spawn Grenades",
+          "text": "NPC Spawners",
           "content": [
             {
               "type": "slider",
               "valueType": "float",
               "text": "Spawned NPC Reaction",
-              "help": "Needs the SCISSORS Spawn Grenades addon. What an NPC from a spawn grenade does once something attacks it; it never starts a fight, takes every hit and can die. 0: fights back. 1: runs away. 2: stays passive and never fights.",
+              "help": "What an NPC from a spawn grenade or the NPC Spawner pistol does once something attacks it; it never starts a fight, takes every hit and can die. 0: fights back. 1: runs away. 2: stays passive and never fights.",
               "default": 2.0,
               "valueOptions": { "min": 0.0, "max": 2.0, "step": 1.0 },
               "storage": { "path": ["NpcInteractions", "SpawnedNpcReaction"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Spawner Pistol NPC",
+              "help": "Which NPC the NPC Spawner pistol (a 10mm muzzle mod) spawns where its shot lands. 0 Raider, 1 Raider Power Armor, 2 Gunner, 3 Triggerman, 4 Children of Atom, 5 BoS Soldier, 6 BoS Power Armor, 7 Synth, 8 Super Mutant, 9 Behemoth, 10 Mutant Hound, 11 Feral Ghoul, 12 Deathclaw, 13 Yao Guai, 14 Mirelurk, 15 Mirelurk King, 16 Mirelurk Queen, 17 Radscorpion, 18 Radstag, 19 Mole Rat, 20 Radroach, 21 Bloatfly, 22 Stingwing, 23 Protectron, 24 Mr. Gutsy, 25 Assaultron, 26 Sentry Bot, 27 Robobrain, 28 Rust Devil Protectron, 29 Angler, 30 Fog Crawler, 31 Gulper, 32 Hermit Crab, 33 Gatorclaw, 34 Disciple, 35 Operator, 36 Pack, 37 Nukatron, 38 Novatron, 39 Galactron, 40 Mr. Frothy. 27 and up need their DLC.",
+              "default": 0.0,
+              "valueOptions": { "min": 0.0, "max": 40.0, "step": 1.0 },
+              "storage": { "path": ["NpcInteractions", "SpawnerPistolNpc"] }
             }
           ]
         }

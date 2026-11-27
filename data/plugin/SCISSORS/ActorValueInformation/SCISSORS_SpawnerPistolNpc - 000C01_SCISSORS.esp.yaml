@@ -1,0 +1,7 @@
+FormKey: 000C01:SCISSORS.esp
+EditorID: SCISSORS_SpawnerPistolNpc
+Description:
+  TargetLanguage: English
+  Value: ''
+DefaultValue: 0
+Type: Variable

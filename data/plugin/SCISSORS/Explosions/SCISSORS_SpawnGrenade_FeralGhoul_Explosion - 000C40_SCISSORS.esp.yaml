@@ -1,0 +1,9 @@
+FormKey: 000C40:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_FeralGhoul_Explosion
+PlacedObject: 000C3F:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

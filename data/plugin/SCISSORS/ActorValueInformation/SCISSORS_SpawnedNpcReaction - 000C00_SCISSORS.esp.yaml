@@ -1,0 +1,7 @@
+FormKey: 000C00:SCISSORS.esp
+EditorID: SCISSORS_SpawnedNpcReaction
+Description:
+  TargetLanguage: English
+  Value: ''
+DefaultValue: 2
+Type: Variable

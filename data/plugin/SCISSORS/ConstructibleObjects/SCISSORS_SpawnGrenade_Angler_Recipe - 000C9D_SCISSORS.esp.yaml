@@ -1,0 +1,12 @@
+FormKey: 000C9D:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Angler_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Angler who never starts a fight.'
+CreatedObject: 000C9C:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

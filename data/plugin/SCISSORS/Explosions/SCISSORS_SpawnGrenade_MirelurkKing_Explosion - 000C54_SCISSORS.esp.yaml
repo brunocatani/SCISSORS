@@ -1,0 +1,9 @@
+FormKey: 000C54:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_MirelurkKing_Explosion
+PlacedObject: 000C53:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

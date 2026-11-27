@@ -1,0 +1,9 @@
+FormKey: 000C81:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_MrGutsy_Explosion
+PlacedObject: 000C80:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

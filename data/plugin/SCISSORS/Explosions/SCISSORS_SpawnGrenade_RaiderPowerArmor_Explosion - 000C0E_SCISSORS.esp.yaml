@@ -1,0 +1,9 @@
+FormKey: 000C0E:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_RaiderPowerArmor_Explosion
+PlacedObject: 000C0D:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

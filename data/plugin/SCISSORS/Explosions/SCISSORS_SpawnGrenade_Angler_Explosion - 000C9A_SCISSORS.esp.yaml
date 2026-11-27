@@ -1,0 +1,9 @@
+FormKey: 000C9A:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Angler_Explosion
+PlacedObject: 000C99:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

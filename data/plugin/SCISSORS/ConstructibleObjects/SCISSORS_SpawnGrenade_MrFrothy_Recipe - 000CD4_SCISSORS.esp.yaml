@@ -1,0 +1,12 @@
+FormKey: 000CD4:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_MrFrothy_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Mr. Frothy who never starts a fight.'
+CreatedObject: 000CD3:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

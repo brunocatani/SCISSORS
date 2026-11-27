@@ -39,6 +39,8 @@ if(POST_BUILD_COPY_PLUGIN)
     # Wound decal texture sets (built from data/plugin with Spriggit) and their textures.
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/SCISSORS.esp" "${COPY_PLUGIN_BASE_PATH}/"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Textures" "${COPY_PLUGIN_BASE_PATH}/Textures"
+    # The spawn grenades' and NPC Spawner pistol's marker script (tools/spawners).
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Scripts" "${COPY_PLUGIN_BASE_PATH}/Scripts"
     # The blood pool template mesh and its material.
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Meshes" "${COPY_PLUGIN_BASE_PATH}/Meshes"
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/Materials" "${COPY_PLUGIN_BASE_PATH}/Materials"

@@ -1,0 +1,20 @@
+MutagenObjectType: WeaponModification
+FormKey: 000C06:SCISSORS.esp
+EditorID: SCISSORS_SpawnerPistol_Muzzle
+Name:
+  TargetLanguage: English
+  Value: NPC Spawner
+Description:
+  TargetLanguage: English
+  Value: Each shot spawns the NPC set in SCISSORS' SpawnerPistolNpc where it lands. He never starts a fight.
+AttachPoint: 02249C:Fallout4.esm
+AttachParentSlots:
+- 04B6E1:Fallout4.esm
+TargetOmodKeywords:
+- 017E69:Fallout4.esm
+Properties:
+- MutagenObjectType: ObjectModFormLinkIntProperty<Weapon+Property>
+  Property: OverrideProjectile
+  Record: 000C05:SCISSORS.esp
+  Value: 1
+  FunctionType: Set

@@ -1,0 +1,9 @@
+FormKey: 000C6D:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Radroach_Explosion
+PlacedObject: 000C6C:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

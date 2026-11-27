@@ -1,0 +1,12 @@
+FormKey: 000C39:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_SuperMutantBehemoth_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Super Mutant Behemoth who never starts a fight.'
+CreatedObject: 000C38:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

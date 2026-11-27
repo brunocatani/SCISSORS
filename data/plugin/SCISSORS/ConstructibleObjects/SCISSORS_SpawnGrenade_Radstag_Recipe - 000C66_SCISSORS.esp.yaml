@@ -1,0 +1,12 @@
+FormKey: 000C66:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Radstag_Recipe
+Description:
+  TargetLanguage: English
+  Value: 'Spawns a Radstag who never starts a fight.'
+CreatedObject: 000C65:SCISSORS.esp
+WorkbenchKeyword: 102158:Fallout4.esm
+Categories:
+- 245F1A:Fallout4.esm
+CreatedObjectCounts:
+- Count: 5
+  Priority: 0

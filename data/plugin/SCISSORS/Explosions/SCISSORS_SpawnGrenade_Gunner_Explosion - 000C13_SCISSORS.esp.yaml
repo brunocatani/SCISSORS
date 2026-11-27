@@ -1,0 +1,9 @@
+FormKey: 000C13:SCISSORS.esp
+EditorID: SCISSORS_SpawnGrenade_Gunner_Explosion
+PlacedObject: 000C12:SCISSORS.esp
+VerticalOffsetMult: 0.1
+Flags:
+- 0x1
+- AlwaysUsesWorldOrientation
+- IgnoreImageSpaceSwap
+SoundLevel: Normal

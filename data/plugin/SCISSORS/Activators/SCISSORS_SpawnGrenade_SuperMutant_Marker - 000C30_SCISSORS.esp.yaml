@@ -1,0 +1,31 @@
+FormKey: 000C30:SCISSORS.esp
+MajorRecordFlagsRaw: 8388608
+EditorID: SCISSORS_SpawnGrenade_SuperMutant_Marker
+Fallout4MajorRecordFlags:
+- 0x800000
+VirtualMachineAdapter:
+  Scripts:
+  - Name: SCISSORS:SpawnMarker
+    Properties:
+    - MutagenObjectType: ScriptStringProperty
+      Name: SpawnPlugin
+      Data: Fallout4.esm
+    - MutagenObjectType: ScriptIntProperty
+      Name: SpawnFormID
+      Data: 2349252
+    - MutagenObjectType: ScriptObjectProperty
+      Name: Reaction
+      Object: 000C00:SCISSORS.esp
+    - MutagenObjectType: ScriptObjectProperty
+      Name: SpawnedFaction
+      Object: 000C02:SCISSORS.esp
+ObjectBounds:
+  First: -68, -75, 0
+  Second: 68, 75, 21
+Model:
+  File: Markers\Marker_FactionI.nif
+  Data: 0x0400000000000000000000000000000000000000
+MarkerColor: '#00CC4C33'
+Flags: []
+MajorFlags:
+- IsMarker
