@@ -19,8 +19,8 @@ before installing.
   game's own blood effects, whose spray also stains where its squirts land.
   A wound that opens an artery jets blood with the heartbeat for up to ten
   seconds, even after a killing blow, and lost limbs jet too. Blood that falls
-  on the NPC soaks into him and runs down his body before dripping off. Blood
-  lasts across saves.
+  on the NPC soaks into him and runs down his body before dripping off. With
+  `SaveBlood` on, blood lasts across saves.
 - Blade penetration: supported and measured blades stab in tip first, slide
   along their axis, and can be left lodged in an NPC.
 - Physical melee: only a moving weapon or free hand that touches

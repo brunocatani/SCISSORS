@@ -55,10 +55,20 @@
             {
               "type": "switcher",
               "valueType": "bool",
+              "id": "bloodEffects",
               "text": "Blood and Wounds",
               "help": "Every hit on an NPC leaves a wound shaped by what struck it and throws blood that flies, falls and stains what it lands on. Off: only the game's own blood.",
               "default": true,
               "storage": { "path": ["NpcInteractions", "BloodEffects"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Save Blood",
+              "help": "Blood and wounds on NPCs, weapons and the world are written into your save and come back after a load. Off: nothing is written and a load starts without them.",
+              "default": false,
+              "enabledWhen": { "setting": "bloodEffects", "equals": true },
+              "storage": { "path": ["NpcInteractions", "SaveBlood"] }
             }
           ]
         },

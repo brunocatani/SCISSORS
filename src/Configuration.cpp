@@ -48,6 +48,7 @@ namespace scissors {
         constexpr std::array kPlacements{
             setting(S::Penetration,"NpcInteractions",kNpc),
             setting(S::Blood,"NpcInteractions",kNpc),
+            setting(S::SaveBlood,"NpcInteractions",kNpc),
             setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc),
             setting(S::Visualizer,"Visualization",kVisualization),
             setting(S::NativeShapes,"Visualization",kVisualization),
@@ -205,7 +206,7 @@ namespace scissors {
         s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.profile=on(S::Profile);
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
-        s.craterMeshCuts=on(S::CraterMeshCuts);
+        s.craterMeshCuts=on(S::CraterMeshCuts);s.saveBlood=on(S::SaveBlood);
         return s;
     }
     Configuration::Configuration() {

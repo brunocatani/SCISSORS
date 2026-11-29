@@ -10,6 +10,9 @@ BladePenetrationEnabled = true
 ## Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood. Off leaves only the game's own blood. Applies live.
 BloodEffects = true
 
+## With BloodEffects: blood and wounds on NPCs, weapons and the world are written into your save and come back after a load. Off writes nothing, and a load starts without them; blood still lasts until you load or quit. Applies to the next save and load.
+SaveBlood = false
+
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false
 
