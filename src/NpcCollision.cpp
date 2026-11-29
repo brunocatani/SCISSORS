@@ -133,11 +133,17 @@ namespace scissors {
         // Evidence for the hulls' frame: a body's frame is taken to be its
         // bone node's, so how far the two stand apart now is reported.
         std::size_t limbs=0;float offset=0,turn=0;
+        // A hull stands in for the shape its limb's body carries now (the
+        // ragdoll's own, or an earlier hull), so it takes that shape's
+        // collision sound material: what touches the limb then sounds as it
+        // would on the native shape, where a hull with none is silent.
+        std::array<std::uint32_t,npc::kBodyCapacity> sounds{};
         for(std::size_t i=0;i<actor.limbs.size();++i) {
             const auto& source=actor.limbs[i].source;
             havok::BodySample live{};
             limbs+=npc::valid(source);
             if(!npc::valid(source)||!api.read(source.body,live)||live.identity!=source)continue;
+            sounds[i]=havok::soundMaterial(source.shape);
             nodes[i]=reinterpret_cast<RE::NiAVObject*>(source.ownerNode);
             offset=(std::max)(offset,physics_math::translationDeltaGameUnits(live.world,nodes[i]->world));
             turn=(std::max)(turn,physics_math::rotationDeltaDegrees(live.world,nodes[i]->world));
@@ -147,6 +153,7 @@ namespace scissors {
         fitted::build(api,root,nodes,shapes,extras,report);
         for(std::size_t i=0;i<actor.limbs.size();++i) {
             auto& limb=actor.limbs[i];
+            if(sounds[i])havok::setSoundMaterial(shapes[i].get(),sounds[i]);
             limb.fitted=std::move(shapes[i]);
             // A copy made with another shape is made again with this one.
             if(limb.body.valid()){limb.body.retire(api.havok);limb.reset();limb.shape=0;}
@@ -156,15 +163,17 @@ namespace scissors {
             auto& extra=actor.extras[i];
             retire(api,extra);
             if(!extras[i].shape)continue;
+            if(extras[i].limb<sounds.size()&&sounds[extras[i].limb])havok::setSoundMaterial(extras[i].shape.get(),sounds[extras[i].limb]);
             extra.bone=std::move(extras[i].bone);extra.shape=std::move(extras[i].shape);extra.limb=extras[i].limb;
             parts+=fmt::format(" {}",fitted::name(extra.bone));
         }
         actor.fittedBuilt=true;actor.fittedLimbs=limbs;actor.fitWait=0;actor.fittedRoot=RE::NiPointer<RE::NiAVObject>(root);
         QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
-        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} (unread {}) flatBones={} slots nodeless={} limbless={} unbound={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; own bodies ({}):{}",
+        spdlog::info("NPC shapes fitted: actor={:08X} limbs={} hulls={} native={} shapes={} vertices={} unowned={} (unread {}) flatBones={} slots nodeless={} limbless={} unbound={} chains={} bulges={} moved={:.2f} bodyFromBone={:.2f} units {:.1f} deg in {:.2f} ms; sound material {:08X}; own bodies ({}):{}",
             actor.form,limbs,report.hulls,report.kept,report.shapes,report.vertices,report.unowned,report.unread,report.rows,report.nodeless,report.limbless,report.unbound,
             report.chains,report.bulges,actor.moved,offset,turn,
-            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart),report.extras,parts);
+            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart),
+            *std::max_element(sounds.begin(),sounds.end()),report.extras,parts);
     }
     void NpcCollision::clear(Services& api,bool inUpdate) {
         profile::supplements.store(0,std::memory_order_relaxed);

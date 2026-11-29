@@ -27,6 +27,11 @@ namespace scissors::havok {
         constexpr std::array<std::uint8_t,10> kFindReferencePrologue{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10};
         // NiCollisionObject::sceneObject (CommonLib asserts the 0x18 layout).
         constexpr std::ptrdiff_t kCollisionObjectSceneObject=0x10;
+        // hknpShape user data, whose low half is the shape's collision sound
+        // material: 141E14A60 (the material the engine's impact sounds ask a
+        // shape for) returns it for a simple shape (MOV EAX,[RCX+0x18] at
+        // 141E14A88) and for a compound's leaf that carries none (141E14C61).
+        constexpr std::ptrdiff_t kShapeUserData=0x18;
 
         // hknpWorld::setBodyShape(world, body id, shape), and the engine-wide
         // flag it and body creation read before they count shape references.
@@ -157,6 +162,13 @@ namespace scissors::havok {
         return RPS::Runtime::addHavokReference(shape)?shape:nullptr;
     }
     void Runtime::releaseShape(const void* shape){if(shape)(void)RPS::Runtime::releaseHavokReference(const_cast<void*>(shape));}
+    std::uint32_t soundMaterial(std::uintptr_t shape) noexcept {
+        std::uint32_t material{};
+        return shape&&RPS::Runtime::Memory::read(reinterpret_cast<const std::byte*>(shape)+kShapeUserData,material)?material:0u;
+    }
+    void setSoundMaterial(void* shape,std::uint32_t material) noexcept {
+        if(shape)(void)RPS::Runtime::Memory::write(static_cast<std::byte*>(shape)+kShapeUserData,std::uintptr_t{material});
+    }
     bool Runtime::setBodyShape(std::uint32_t body,const void* shape,Reshaped reshaped) const {
         std::uint8_t counted{};
         if(!_bound||!g_setBodyShape||body==kInvalidBody||!shape||

@@ -136,6 +136,15 @@ namespace scissors::havok {
         bool _initialized{}, _bound{};
     };
 
+    // A shape's collision sound material: the id of the game material
+    // (BGSMaterialType) the engine's impact sounds play for whatever touches
+    // it. The human ragdoll's limb shapes are "Skin"; a shape SCISSORS builds
+    // has none, and a body with none is silent. Zero when it has none or
+    // cannot be read. The shape must be alive.
+    [[nodiscard]] std::uint32_t soundMaterial(std::uintptr_t shape) noexcept;
+    // Gives a shape SCISSORS built that material, before any body uses it.
+    void setSoundMaterial(void* shape, std::uint32_t material) noexcept;
+
     // A keyframed body SCISSORS owns. Retirement goes through the framework's
     // grace window, so no physics reader sees freed native objects.
     class OwnedBody {
