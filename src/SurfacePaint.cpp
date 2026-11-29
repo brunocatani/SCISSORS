@@ -2930,7 +2930,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }catch(...){spdlog::error("Surface paint: laying blood on an item failed");return 0;}
     }
     void rekeyItem(const ItemKey& from,const ItemKey& to) noexcept {
-        if(!from.valid()||!to.valid()||from==to)return;
+        if(!from.valid()||from==to)return;
+        if(!to.valid()) {
+            // The item's end: its paint goes, live and kept.
+            for(auto& p:painted)if(p.shape&&p.item==from){p=Painted{};changed(p);}
+            for(auto* kept:{&itemArchive,&itemStaged})std::erase_if(*kept,[&](const Stored& s){return s.item==from;});
+            return;
+        }
         // The live slots go back to the archive under the new key: the 3D
         // they were on belongs to the old identity (the held model of a
         // dropped weapon), and the new one's 3D takes them from there.

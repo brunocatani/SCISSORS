@@ -6,8 +6,9 @@
 
 // Blood on the player's weapons from the wounds they open, kept on that item
 // (surface_paint's item paint) wherever it goes: held, holstered and drawn
-// again, dropped (ROCK's drop, a blade left lodged in a body), picked up,
-// saved and loaded. Both ROCK weapon slots take it: the primary under the
+// again, dropped (ROCK's drop, a blade left lodged in a body), picked up
+// into a hand, saved and loaded. A dropped weapon picked up into the
+// inventory instead loses its blood. Both ROCK weapon slots take it: the primary under the
 // first-person skeleton's Weapon node, the second under WeaponLeft.
 //
 // Identity: the native item key PAPER, DIAMOND and ROCK's loose item state
@@ -16,14 +17,15 @@
 // or the one equipped stack of count 1; ambiguous: no identity) and given an
 // ID from the engine's allocator the first time blood lands on it. The
 // engine's unique-ID change events move it to {weapon, dropped reference, 0}
-// on a drop and between containers; a pickup moves it back when
-// ContainerChanged names the reference and the new ID, or names the
-// reference alone and the stack it became can be told: the only stack of that
-// weapon the player holds, of count 1, or else the one equipped stack of it
-// with no blood yet. A pickup whose event names no reference is the dropped
-// copy a hand had pulled, caught or held within two seconds, when that is one
-// copy and its reference has left the world; any other moves nothing, and
-// that weapon's blood stays with the reference it lay on.
+// on a drop and between containers. A pickup by the player (a unique-ID move
+// from a dropped reference, or ContainerChanged) moves it back only into a
+// hand: within a second the weapon must be equipped in a ROCK slot, as the
+// stack the event named, or else as the one equipped stack of it with no
+// blood yet; a weapon that went into the inventory loses its blood. A pickup
+// whose event names no reference is the dropped copy a hand had pulled,
+// caught or held within two seconds, when that is one copy and its reference
+// has left the world; any other moves nothing, and that weapon's blood stays
+// with the reference it lay on.
 //
 // Floor blood: world stains are painted over whatever lies in them, so a
 // weapon lying in blood shows it without owning any. When a hand takes a loose

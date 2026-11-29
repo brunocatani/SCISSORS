@@ -81,7 +81,7 @@ namespace scissors::weapon_blood {
         // where no fresh blood lay.
         // floor*: loose weapons a hand took out of world stains, the stains
         // each lay in and the marks they laid on it.
-        struct Counts {std::uint64_t wounds{},marks{},noIdentity{},notHeld{},noNode{},rekeyed{},pickedUp{},pickupRefused{},
+        struct Counts {std::uint64_t wounds{},marks{},noIdentity{},notHeld{},noNode{},rekeyed{},pickedUp{},pickupRefused{},pickupForgotten{},
             knuckles{},touched{},held{},guard{},handMarks{},handsDry{},floorWeapons{},floorStains{},floorMarks{};} counts;
         std::uint64_t lastReport{};
         void report() {
@@ -90,11 +90,11 @@ namespace scissors::weapon_blood {
             lastReport=now;
             // Lost blood is told to everyone; the counts are the developer profiler's (DebugProfile).
             if(queueFull)spdlog::warn("Weapon blood: {} events were dropped by a full queue in the last 5 s",queueFull);
-            if(profile::enabled.load(std::memory_order_relaxed)&&(counts.wounds||counts.rekeyed||counts.pickedUp||counts.pickupRefused||counts.knuckles||counts.touched||
+            if(profile::enabled.load(std::memory_order_relaxed)&&(counts.wounds||counts.rekeyed||counts.pickedUp||counts.pickupRefused||counts.pickupForgotten||counts.knuckles||counts.touched||
                 counts.held||counts.guard||counts.handMarks||counts.handsDry||counts.floorWeapons||queueFull))
-                spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} "
+                spdlog::info("WEAPON_BLOOD wounds={} marks={} noIdentity={} notHeld={} noNode={} identityMoves={} pickups={} pickupsRefused={} pickupsToInventory={} "
                     "hands: knuckles={} touches={} holds={} guard={} marks={} dry={} floor: weapons={} stains={} marks={} queueFull={}",
-                    counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,
+                    counts.wounds,counts.marks,counts.noIdentity,counts.notHeld,counts.noNode,counts.rekeyed,counts.pickedUp,counts.pickupRefused,counts.pickupForgotten,
                     counts.knuckles,counts.touched,counts.held,counts.guard,counts.handMarks,counts.handsDry,
                     counts.floorWeapons,counts.floorStains,counts.floorMarks,queueFull);
             counts={};queueFull=0;
@@ -159,23 +159,6 @@ namespace scissors::weapon_blood {
             if(exact>1||!extra)return {};
             return keyOf(player,extra.get(),item.item.object->GetFormID(),assign);
         }
-        // The only stack of weapon the player carries, when it is one item.
-        Key soleStack(RE::PlayerCharacter& player,std::uint32_t weapon) {
-            auto* list=player.inventoryList;
-            if(!identityReady||!list||list->data.size()>65535)return {};
-            RE::BSTSmartPointer<RE::ExtraDataList> extra;
-            std::uint32_t stacks{},count{};
-            {
-                const RE::BSAutoReadLock guard{list->rwLock};
-                for(const auto& entry:list->data) {
-                    if(!entry.object||entry.object->GetFormID()!=weapon)continue;
-                    std::uint32_t visited{};
-                    for(auto* stack=entry.stackData.get();stack&&visited++<65535;stack=stack->nextStack.get()){++stacks;count=stack->count;extra=stack->extra;}
-                }
-            }
-            if(stacks!=1||count!=1||!extra)return {};
-            return keyOf(player,extra.get(),weapon,true);
-        }
         struct Held {std::uint32_t form{};Key key{};std::uint64_t checked{},searched{};RE::NiPointer<RE::NiAVObject> node;};
         std::array<Held,kSlots> held{};
         RE::NiNode* heldSkeleton{};
@@ -194,19 +177,42 @@ namespace scissors::weapon_blood {
             }
             return h.node.get();
         }
-        // The stack a weapon just taken in became: the only stack of it the
-        // player carries when that is one item; otherwise the one equipped
-        // stack of it that holds no blood yet. Two such stacks: none.
-        Key arrivedStack(RE::PlayerCharacter& player,std::uint32_t weapon) {
-            if(const Key sole=soleStack(player,weapon);sole.valid())return sole;
-            RE::EquippedItem* found{};std::uint32_t candidates{};
-            for(std::uint32_t s=0;s<kSlots;++s) {
-                auto* item=equippedItem(player,s);
-                if(!item||item->item.object->GetFormID()!=weapon)continue;
-                const Key key=heldIdentity(player,*item,false);
-                if(!key.valid()||!surface_paint::itemPainted(key)){found=item;++candidates;}
+        // A dropped weapon's blood on its way into the player's inventory. It
+        // follows the weapon only into a hand: within kArriveMs of the pickup
+        // the weapon must be equipped in a ROCK slot, as the stack the event
+        // named (to), or else as the one equipped stack of it with no blood
+        // yet. A weapon that went into the inventory instead loses its blood.
+        struct Arriving {Key from{},to{};std::uint64_t until{};};
+        std::array<Arriving,8> arriving{};
+        constexpr std::uint64_t kArriveMs=1000;
+        void arrive(const Key& from,const Key& to,std::uint64_t now) {
+            for(auto& a:arriving)if(a.from==from){if(to.valid())a.to=to;return;}
+            for(auto& a:arriving)if(!a.from.valid()){a={from,to,now+kArriveMs};return;}
+            // More pickups at once than are ever in flight: this one's blood goes.
+            surface_paint::rekeyItem(from,{});++counts.pickupForgotten;
+        }
+        void settleArrivals(RE::PlayerCharacter& player,std::uint64_t now) {
+            for(auto& a:arriving) {
+                if(!a.from.valid())continue;
+                Key to{};RE::EquippedItem* open{};std::uint32_t candidates{};
+                for(std::uint32_t s=0;s<kSlots;++s) {
+                    auto* item=equippedItem(player,s);
+                    if(!item||item->item.object->GetFormID()!=a.from.weapon)continue;
+                    const Key key=heldIdentity(player,*item,false);
+                    if(a.to.valid()){if(key==a.to)to=key;}
+                    else if(!key.valid()||!surface_paint::itemPainted(key)){open=item;++candidates;}
+                }
+                if(!a.to.valid()&&candidates==1)to=heldIdentity(player,*open,true);
+                if(to.valid()) {
+                    surface_paint::rekeyItem(a.from,to);++counts.pickedUp;for(auto& h:held)h.checked=0;
+                    spdlog::info("Weapon blood: weapon {:08X} picked up from {:08X} into a hand as {:08X}/{}",a.from.weapon,a.from.owner,to.owner,to.unique);
+                    a={};
+                }else if(now>=a.until) {
+                    surface_paint::rekeyItem(a.from,{});++counts.pickupForgotten;
+                    spdlog::info("Weapon blood: weapon {:08X} from {:08X} went into the inventory, not a hand; its blood is gone",a.from.weapon,a.from.owner);
+                    a={};
+                }
             }
-            return candidates==1?heldIdentity(player,*found,true):Key{};
         }
 
         // ---- Where blood goes (weapon space) ----
@@ -412,7 +418,7 @@ namespace scissors::weapon_blood {
             }
         }
 
-        void applyIdentities(RE::PlayerCharacter& player,std::uint64_t now) {
+        void applyIdentities(std::uint64_t now) {
             std::array<IdentityEvent,256> moved{};std::size_t movedCount{};
             std::array<Pickup,64> picked{};std::size_t pickedCount{};
             {
@@ -425,6 +431,8 @@ namespace scissors::weapon_blood {
                 const auto& e=moved[i];
                 const Key from{e.weapon,e.oldOwner,e.oldId},to{e.weapon,e.newOwner,e.newId};
                 if(!from.valid()||!to.valid()||from==to||!surface_paint::itemPainted(from))continue;
+                // A dropped reference into the player's inventory is a pickup: only into a hand.
+                if(!from.unique&&from.owner!=kPlayer&&to.owner==kPlayer){arrive(from,to,now);continue;}
                 surface_paint::rekeyItem(from,to);++counts.rekeyed;
                 spdlog::info("Weapon blood: weapon {:08X} moved from {:08X}/{} to {:08X}/{}",e.weapon,e.oldOwner,e.oldId,e.newOwner,e.newId);
                 for(auto& h:held)if(h.key==from)h.checked=0;
@@ -443,12 +451,7 @@ namespace scissors::weapon_blood {
                     Key from{};std::uint32_t matches{};
                     for(std::size_t k=0;k<std::min(leftCount,left.size());++k)
                         for(const auto& t:taken)if(t.reference==left[k].owner&&now-t.at<=kTakenMs&&!looseWeapon(t.reference)){from=left[k];++matches;break;}
-                    const Key to=matches==1?arrivedStack(player,p.weapon):Key{};
-                    if(to.valid()) {
-                        surface_paint::rekeyItem(from,to);++counts.pickedUp;for(auto& h:held)h.checked=0;
-                        spdlog::info("Weapon blood: weapon {:08X} picked up from {:08X}, the reference the hand took, as {:08X}/{}",p.weapon,from.owner,to.owner,to.unique);
-                        continue;
-                    }
+                    if(matches==1){arrive(from,{},now);continue;}
                     ++counts.pickupRefused;
                     spdlog::info("Weapon blood: weapon {:08X} came into the player's inventory but the event names no reference; the blood of {} dropped cop{} stays with {:08X}{}",
                         p.weapon,leftCount,leftCount==1?"y":"ies",left[0].owner,leftCount>1?" and the others":"");
@@ -456,16 +459,15 @@ namespace scissors::weapon_blood {
                 }
                 const Key dropped{p.weapon,p.reference,0};
                 if(!surface_paint::itemPainted(dropped))continue;
-                Key to{};
-                if(p.unique)to={p.weapon,p.container,p.unique};
-                else if(p.container==kPlayer)to=arrivedStack(player,p.weapon);
+                const Key to=p.unique?Key{p.weapon,p.container,p.unique}:Key{};
+                if(p.container==kPlayer){arrive(dropped,to,now);continue;}
                 if(!to.valid()) {
                     ++counts.pickupRefused;
                     spdlog::info("Weapon blood: weapon {:08X} from {:08X} picked up but its stack cannot be told apart; its blood stays with the reference",p.weapon,p.reference);
                     continue;
                 }
-                surface_paint::rekeyItem(dropped,to);++counts.pickedUp;for(auto& h:held)h.checked=0;
-                spdlog::info("Weapon blood: weapon {:08X} picked up from {:08X} as {:08X}/{}",p.weapon,p.reference,to.owner,to.unique);
+                surface_paint::rekeyItem(dropped,to);++counts.rekeyed;
+                spdlog::info("Weapon blood: weapon {:08X} taken from {:08X} into {:08X}/{}",p.weapon,p.reference,to.owner,to.unique);
             }
         }
     }
@@ -501,7 +503,7 @@ namespace scissors::weapon_blood {
     void clearSession() noexcept {
         std::scoped_lock guard(lock);
         woundCount=identityCount=pickupCount=touchCount=0;
-        held={};heldSkeleton=nullptr;spans={};handClocks={};resting={};taken={};
+        held={};heldSkeleton=nullptr;spans={};handClocks={};resting={};taken={};arriving={};
     }
     void update(Services& services) noexcept {
         try {
@@ -509,7 +511,7 @@ namespace scissors::weapon_blood {
             if(!player){for(std::uint32_t s=0;s<kSlots;++s)surface_paint::heldItem(s,{},nullptr);return;}
             const auto now=GetTickCount64();
             touchesAndHolds(services,*player,now);
-            if(identityReady){floorBlood(services,now);applyIdentities(*player,now);}
+            if(identityReady){floorBlood(services,now);applyIdentities(now);settleArrivals(*player,now);}
             std::array<RE::EquippedItem*,kSlots> items{};std::array<RE::NiAVObject*,kSlots> nodes{};std::array<std::uint32_t,kSlots> forms{};
             for(std::uint32_t s=0;s<kSlots;++s) {
                 auto& h=held[s];
