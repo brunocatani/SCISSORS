@@ -161,9 +161,9 @@ namespace scissors::surface_paint {
     // A weapon item's paint is owned by its native item identity, the key
     // ROCK's loose item state, PAPER and DIAMOND share: its weapon form plus
     // the inventory owner and ExtraUniqueID, or the dropped reference and 0.
-    // Its shapes are rigid (no skin instance) and drawn with the shape's own
-    // world transform, read on the render thread as the engine's own draw
-    // reads it; its marks lie in each shape's own vertex frame, so they move
+    // Its shapes are rigid (no skin instance) and painted right after the
+    // engine's own draw of each, with that draw's world rows; its marks lie
+    // in each shape's own vertex frame, so they move
     // with it and go back onto the same NIF's shapes in any 3D of that item
     // (the held first-person model, the dropped reference's), matched by
     // shape name and triangle count, as body paint is.
@@ -177,10 +177,12 @@ namespace scissors::surface_paint {
         [[nodiscard]] bool valid() const noexcept {return weapon&&owner;}
     };
     inline constexpr std::size_t kPlayerSlots=16;
-    // Game thread: the item the player holds in ROCK's primary slot and its
-    // first-person 3D (the Weapon node), or an invalid key and null. Kept
-    // paint of that key goes back onto it (restore).
-    void heldItem(const ItemKey& key,RE::NiAVObject* root) noexcept;
+    // Game thread: the item the player holds in a ROCK weapon slot (0 the
+    // primary, 1 the second) and its first-person 3D (that slot's equipment
+    // node), or an invalid key and null. Kept paint of that key goes back
+    // onto it (restore).
+    inline constexpr std::uint32_t kHeldSlots=2;
+    void heldItem(std::uint32_t slot,const ItemKey& key,RE::NiAVObject* root) noexcept;
     // Game thread. Blood on every rigid shape under root (the item's 3D)
     // within radius of the segment from `from` to `to`, all in root's own
     // frame (the held weapon's: ROCK's weapon space): one mark per shape in
@@ -188,9 +190,9 @@ namespace scissors::surface_paint {
     // and the shape.
     // coat: a coat (mark kind 4), round at `from`, cut off in a clean line at
     // `to` and heavier toward `from`, as blood on a blade from its tip to
-    // where the skin stopped it; otherwise blood as a soak lies. Returns the
-    // marks laid.
-    std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat) noexcept;
+    // where the skin stopped it; otherwise blood as a soak lies. age: how old
+    // the blood already is, in seconds. Returns the marks laid.
+    std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat,float age=0.0f) noexcept;
     // Game thread: the item's identity changed (a drop, a pickup, a move
     // between containers); its paint, live and kept, follows. A zero owner is
     // the item's end: its paint goes.

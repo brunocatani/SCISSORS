@@ -4,25 +4,35 @@
 #include <RE/NetImmerse/NiPoint.h>
 #include <cstdint>
 
-// Blood on the player's weapon from the wounds it opens, kept on that item
+// Blood on the player's weapons from the wounds they open, kept on that item
 // (surface_paint's item paint) wherever it goes: held, holstered and drawn
 // again, dropped (ROCK's drop, a blade left lodged in a body), picked up,
-// saved and loaded.
+// saved and loaded. Both ROCK weapon slots take it: the primary under the
+// first-person skeleton's Weapon node, the second under WeaponLeft.
 //
 // Identity: the native item key PAPER, DIAMOND and ROCK's loose item state
 // use, {weapon form, inventory owner, ExtraUniqueID}, read from the equipped
-// stack in ROCK's primary slot (equipped stack matched by its instance data,
+// stack of the slot's equip index (equipped stack matched by its instance data,
 // or the one equipped stack of count 1; ambiguous: no identity) and given an
 // ID from the engine's allocator the first time blood lands on it. The
 // engine's unique-ID change events move it to {weapon, dropped reference, 0}
 // on a drop and between containers; a pickup moves it back when
 // ContainerChanged names the reference and the new ID, or names the
-// reference alone and the player then holds exactly one stack of that weapon,
-// of count 1 (it can be no other). A pickup whose event names no reference
-// moves nothing: that weapon's blood stays with the reference it lay on.
+// reference alone and the stack it became can be told: the only stack of that
+// weapon the player holds, of count 1, or else the one equipped stack of it
+// with no blood yet. A pickup whose event names no reference is the dropped
+// copy a hand had pulled, caught or held within two seconds, when that is one
+// copy and its reference has left the world; any other moves nothing, and
+// that weapon's blood stays with the reference it lay on.
 //
-// Where blood goes, in ROCK's weapon space (the Weapon node's frame), from
-// PhysicalMelee's contact and blade frame:
+// Floor blood: world stains are painted over whatever lies in them, so a
+// weapon lying in blood shows it without owning any. When a hand takes a loose
+// weapon (ROCK's hand interaction state: selecting or touching, then pulling,
+// catching or holding), the stains it rested in are laid on it as its own
+// blood, where each lay on it, at each stain's age. Blood pools are not taken.
+//
+// Where blood goes, in ROCK's weapon space (the slot's equipment node's
+// frame), from PhysicalMelee's contact and blade frame:
 // stab (contact, entry, deep insertion, skewer): a coat round the blade from
 //   its tip back to the depth reached (a skewer's whole length), heavier at
 //   the tip, cut off in a clean line where the skin stopped it;

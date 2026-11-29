@@ -799,6 +799,24 @@ Out main(VOut v) {
         }catch(...){++dropped;}
     }
 
+    std::size_t stainsNear(const RE::NiPoint3& centre,float radius,Near* out,std::size_t capacity) noexcept {
+        if(!out||!capacity||!(radius>0.0f)||kept.empty())return 0;
+        const std::uint32_t space=spaceOfPlayer();
+        if(!space)return 0;
+        const float now=clockNow();
+        // kept is a ring once full: the newest stain is the one before keptNext.
+        const std::size_t size=kept.size(),newest=size<kMaxStains?size-1:(keptNext+size-1)%size;
+        std::size_t written{};
+        for(std::size_t i=0;i<size&&written<capacity;++i) {
+            const Kept& k=kept[(newest+size-i)%size];
+            if(k.space!=space)continue;
+            const RE::NiPoint3 d{k.point.x-centre.x,k.point.y-centre.y,k.point.z-centre.z};
+            if(d.x*d.x+d.y*d.y+d.z*d.z>radius*radius)continue;
+            out[written++]={k.point,k.normal,k.halfWidth,k.halfLength,std::max(0.0f,now-k.made)};
+        }
+        return written;
+    }
+
     void publish() noexcept {
         try {
             if(!staged.empty()) {

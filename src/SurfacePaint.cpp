@@ -2379,8 +2379,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         }
 
         // ---- Items (game thread) ----
-        // held: the key and first-person Weapon node weapon_blood last gave.
-        ItemKey heldKey{};RE::NiPointer<RE::NiAVObject> heldRoot;
+        // held: per ROCK weapon slot, the key and first-person equipment node weapon_blood last gave.
+        std::array<ItemKey,kHeldSlots> heldKeys{};std::array<RE::NiPointer<RE::NiAVObject>,kHeldSlots> heldRoots;
+        bool isHeld(const ItemKey& key){return key.valid()&&std::find(heldKeys.begin(),heldKeys.end(),key)!=heldKeys.end();}
         bool sameItem(const Stored& s,const ItemKey& key,const std::string& name,std::uint32_t triangles) {
             return s.item==key&&s.triangles==triangles&&s.name==name;
         }
@@ -2389,7 +2390,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // nothing for an item in a container.
         RE::NiAVObject* itemRoot(const ItemKey& key) {
             if(!key.valid())return nullptr;
-            if(key==heldKey)return heldRoot.get();
+            for(std::uint32_t slot=0;slot<kHeldSlots;++slot)if(key==heldKeys[slot])return heldRoots[slot].get();
             if(key.unique||key.owner==kPlayerForm)return nullptr;
             auto* form=RE::TESForm::GetFormByID(key.owner);
             auto* reference=form?form->As<RE::TESObjectREFR>():nullptr;
@@ -2900,11 +2901,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         return out;
     }
 
-    void heldItem(const ItemKey& key,RE::NiAVObject* root) noexcept {
-        heldKey=key.valid()&&root?key:ItemKey{};
-        heldRoot.reset(heldKey.valid()?root:nullptr);
+    void heldItem(std::uint32_t slot,const ItemKey& key,RE::NiAVObject* root) noexcept {
+        if(slot>=kHeldSlots)return;
+        heldKeys[slot]=key.valid()&&root?key:ItemKey{};
+        heldRoots[slot].reset(heldKeys[slot].valid()?root:nullptr);
     }
-    std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat) noexcept {
+    std::size_t coatItem(const ItemKey& key,RE::NiAVObject* root,const RE::NiPoint3& from,const RE::NiPoint3& to,float radius,float strength,bool coat,float age) noexcept {
         if(!gbufferEnd||!key.valid()||!root||!(radius>0.0f))return 0;
         try {
             std::array<RigidHit,32> shapes{};std::size_t count{};
@@ -2918,7 +2920,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 const auto& a=hit.from;const auto& b=hit.to;
                 const std::size_t index=slot->count<kMaxMarks?slot->count++:slot->next%kMaxMarks;
                 ++slot->next;
-                slot->marks[index]={a.x,a.y,a.z,hit.reach,b.x,b.y,b.z,std::clamp(strength,0.0f,1.0f),paintClockNow(),
+                slot->marks[index]={a.x,a.y,a.z,hit.reach,b.x,b.y,b.z,std::clamp(strength,0.0f,1.0f),paintClockNow()-std::max(age,0.0f),
                     static_cast<float>(coat?MarkKind::Coat:MarkKind::Blood)};
                 if(++markClock==0)++markClock;
                 slot->generation[index]=markClock;
@@ -3060,7 +3062,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 auto& d=next.shapes[next.count++];
                 d.hair=p.hair;d.surface=p.surface;d.plating=p.plating;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
-                d.rigid=item;d.held=item&&p.item==heldKey;
+                d.rigid=item;d.held=item&&isHeld(p.item);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;d.grid=p.grid;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
                 auto& data=next.slots[d.slot];

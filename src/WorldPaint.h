@@ -40,6 +40,13 @@ namespace scissors::world_paint {
     // and length along it in game units (the art's whole canvas), layer the
     // catalogue variant.
     void stain(const RE::NiPoint3& point,const RE::NiPoint3& normal,const RE::NiPoint3& travel,float width,float length,std::uint16_t layer) noexcept;
+    // Game thread. The kept stains of the player's space whose centres lie
+    // within radius of centre, newest first, up to capacity: where each lies,
+    // the way its surface faces, its canvas half extents and its age in
+    // seconds. For blood that leaves the floor with what lay in it
+    // (weapon_blood). Returns how many were written.
+    struct Near {RE::NiPoint3 point,normal;float halfWidth{},halfLength{},age{};};
+    std::size_t stainsNear(const RE::NiPoint3& centre,float radius,Near* out,std::size_t capacity) noexcept;
     // Game thread. A blood pool's film (blood_pools' simulation): grid x grid
     // points `cell` apart centred on origin, row by row; per point the film
     // depth (game units, negative off the floor) and the ground height
