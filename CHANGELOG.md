@@ -23,13 +23,13 @@ before installing.
   lasts across saves.
 - Blade penetration: supported and measured blades stab in tip first, slide
   along their axis, and can be left lodged in an NPC.
-- Physical melee (experimental): only a moving weapon or free hand that touches
+- Physical melee: only a moving weapon or free hand that touches
   an NPC damages them, judged by its real speed at the point of contact and by
   the hand's own swing. Blades cut with the edge and stab with the point; the
   flat of a blade, a club and a gun's bash bruise, and split the skin only when
   struck hard. A fast edge-first slash across a limb or the neck severs it, and
   an NPC who loses an arm or a leg bleeds to death.
-- Active ragdoll (experimental): the limbs of NPCs and creatures near you
+- Active ragdoll: the limbs of NPCs and creatures near you
   become physical bodies pulled toward their animation, so hands, weapons and
   shots push them while they keep acting. Hits make them flinch and stumble.
   A killed NPC drops limp and may fight death on the ground, and the game's
@@ -42,15 +42,14 @@ before installing.
 - Grenades: NPC proximity triggers and direct-impact damage.
 - Death lines chosen by the killing blow, for AnotherOne Brutal Death through
   the SCISSORS Brutal Death Patch, its own download and an ESL.
-- NPC spawners: spawn grenades for 41 base-game and DLC NPCs, crafted free at a
-  Chemistry Station, and the NPC Spawner pistol, a 10mm muzzle mod (or a ready
-  NPC Spawner 10mm from the Mods Config page's Give button) whose shots
-  spawn the NPC `SpawnerPistolNpc` names where they land. The NPC never starts a
-  fight, takes every hit and can die; `SpawnedNpcReaction` picks whether he
-  fights back, runs away or stays passive once attacked.
-- Settings are in `SCISSORS.toml` and `SCISSORS_Developer.toml` in
+- Developer tools: NPC spawners. Spawn grenades for 41 base-game and DLC NPCs,
+  and the NPC Spawner pistol, a 10mm muzzle mod (or a ready NPC Spawner 10mm
+  from the Give button on the Mods Config Developer page). The NPC never starts
+  a fight, takes every hit and can die.
+- Settings are in `SCISSORS.toml` in
   `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS\` and apply while the game
-  runs.
+  runs: blood and wounds, blade penetration, shot impacts and stumbles, bullet
+  force by caliber, and whether holding an NPC costs Action Points.
 - A settings page in Mods Config FO4 VR covering every option of
   `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` under it. Each change shows in the game as you make it,
   before you save; Discard or closing the menu puts the files' values back.

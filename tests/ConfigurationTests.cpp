@@ -76,11 +76,11 @@ int main(int argc,char** argv) {
         fs::remove(developer);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
         // A player's note stays with its option; a hand edit applies on reload.
         auto edited=read(consumer);
-        const auto at=edited.find("NpcDynamicCollisions = true");assert(at!=std::string::npos);
-        edited.replace(at,std::string_view("NpcDynamicCollisions = true").size(),"# my note\nNpcDynamicCollisions = false");
+        const auto at=edited.find("BloodEffects = true");assert(at!=std::string::npos);
+        edited.replace(at,std::string_view("BloodEffects = true").size(),"# my note\nBloodEffects = false");
         write(consumer,edited);
-        assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Collision,false));
-        assert(contains(consumer,"# my note\nNpcDynamicCollisions = false\n"));
+        assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Blood,false));
+        assert(contains(consumer,"# my note\nBloodEffects = false\n"));
         // A wrong-type value keeps the last values and reports the failure.
         const auto old=snapshot(owner);
         write(developer,"[Visualization]\nDebugShowColliders = \"broken\"\n");assert(!owner.reload());
@@ -89,7 +89,7 @@ int main(int argc,char** argv) {
         assert(snapshot(owner).values==old.values);
         fs::remove(developer);assert(owner.reload());
         const auto before=snapshot(owner).revision;assert(owner.reload()&&snapshot(owner).revision==before);
-        edited.replace(edited.find("NpcDynamicCollisions = false"),std::string_view("NpcDynamicCollisions = false").size(),"NpcDynamicCollisions = true");
+        edited.replace(edited.find("BloodEffects = false"),std::string_view("BloodEffects = false").size(),"BloodEffects = true");
         write(consumer,edited);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
     }
     {
@@ -112,7 +112,7 @@ int main(int argc,char** argv) {
         assert(owner.setPreview("RagdollReactions","RagdollHunch","9"));
         assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true)&&owner.tuning(config::Number::Hunch)==3.0f);
         assert(!owner.setPreview("Visualization","NoSuchOption","true"));
-        assert(!owner.setPreview("NpcInteractions","NpcDynamicCollisions","maybe"));
+        assert(!owner.setPreview("NpcInteractions","BloodEffects","maybe"));
         assert(!owner.setPreview("Testing","BladeStabMode","1.0"));
         assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true));
         assert(read(consumer)==files&&!fs::exists(developer));
@@ -121,11 +121,11 @@ int main(int argc,char** argv) {
         owner.clearPreviews();assert(owner.tuning(config::Number::Hunch)==1.0f);
         // A Save wrote the previewed value: the read it asks for ends the preview,
         // so a later edit of the file applies again.
-        assert(owner.setPreview("NpcInteractions","NpcDynamicCollisions","false"));
+        assert(owner.setPreview("NpcInteractions","BloodEffects","false"));
         auto saved=files;
-        saved.replace(saved.find("NpcDynamicCollisions = true"),std::string_view("NpcDynamicCollisions = true").size(),"NpcDynamicCollisions = false");
+        saved.replace(saved.find("BloodEffects = true"),std::string_view("BloodEffects = true").size(),"BloodEffects = false");
         write(consumer,saved);owner.endPreviewsOnReload();
-        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Collision,false));
+        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Blood,false));
         write(consumer,files);assert(owner.reload()&&snapshot(owner).values==kDefaultsOn);
     }
     {

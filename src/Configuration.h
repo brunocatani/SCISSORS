@@ -14,7 +14,10 @@
 namespace scissors {
     namespace config = scissors::configuration;
     struct Settings {
-        bool collision{true}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, physicalMelee{}, telemetry{}, blood{}, invincibleNpcs{}, activeRagdoll{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, deathFalls{}, heldNpcFacesPlayer{}, caliberForce{}, craterMeshCuts{};
+        // loaded: the files were read. Until then every option is off and
+        // nothing that has no option (NPC collision, physical melee, the active
+        // ragdoll, death falls) runs either.
+        bool loaded{}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, telemetry{}, blood{}, invincibleNpcs{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, heldNpcFacesPlayer{}, caliberForce{}, craterMeshCuts{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // SCISSORS.toml and SCISSORS_Developer.toml through RPS Framework's settings

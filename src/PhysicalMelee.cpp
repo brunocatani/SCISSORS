@@ -434,7 +434,7 @@ namespace scissors {
         _pending[_pendingCount-1].weaponPoint=math::worldPointToLocal(_request,point);
     }
     void PhysicalMelee::update(Services& api,const ni::WeaponFrame& frame,const NpcCollision& npcs,bool inserted) {
-        const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
+        const bool ready=api.settings.loaded&&frame.frame.worldReady&&!frame.frame.menuBlocked&&frame.frame.hmdValid;
         if(!ready||frame.frame.world!=_world||frame.generation!=_generation){retire();_world=frame.frame.world;}
         if(!ready)return;
         drain(api,frame.frame.sample.frameIndex,npcs,inserted);
@@ -457,7 +457,7 @@ namespace scissors {
         }
     }
     void PhysicalMelee::update(Services& api,const ni::Frame& frame,const NpcCollision& npcs) {
-        const bool ready=api.settings.physicalMelee&&api.settings.collision&&frame.worldReady&&!frame.menuBlocked&&frame.hmdValid&&api.hands;
+        const bool ready=api.settings.loaded&&frame.worldReady&&!frame.menuBlocked&&frame.hmdValid&&api.hands;
         if(!ready||frame.world!=_world){retire();_world=frame.world;}
         if(!ready)return;
         drain(api,frame.sample.frameIndex,npcs);
@@ -515,7 +515,7 @@ namespace scissors {
     void PhysicalMelee::dispatch(Services& api,const rock::api::core::Snapshot& frame) {
         const auto currentTime=now();
         const bool gameReady=frame.providerReady&&frame.frikSkeletonReady&&!frame.menuBlocking&&!frame.configBlocking;
-        if(!gameReady||!api.settings.physicalMelee||!api.settings.collision) {
+        if(!gameReady||!api.settings.loaded) {
             _pendingCount=0;_hitMarkers={};_touches={};drawHits(api,frame,currentTime);return;
         }
         for(std::size_t i=0;i<_pendingCount;++i) {

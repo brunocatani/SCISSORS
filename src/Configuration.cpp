@@ -45,23 +45,18 @@ namespace scissors {
         constexpr const char* kWounds="05. Wounds";
         constexpr const char* kBullets="06. Bullets";
         constexpr const char* kTesting="07. Testing";
+        constexpr const char* kSpawners="08. NPC Spawners";
         constexpr std::array kPlacements{
-            setting(S::Collision,"NpcInteractions",kNpc),
             setting(S::Penetration,"NpcInteractions",kNpc),
             setting(S::Blood,"NpcInteractions",kNpc),
             setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc),
-            number(N::SpawnedNpcReaction,"NpcInteractions",kNpc),
-            number(N::SpawnerPistolNpc,"NpcInteractions",kNpc),
             setting(S::Visualizer,"Visualization",kVisualization),
             setting(S::NativeShapes,"Visualization",kVisualization),
             setting(S::Supplements,"Visualization",kVisualization),
             setting(S::Labels,"Visualization",kVisualization),
-            setting(S::PhysicalMelee,"PhysicalMelee",kMelee),
             number(N::BladeStabMode,"PhysicalMelee",kMelee),
-            setting(S::ActiveRagdoll,"ActiveRagdoll",kRagdoll),
             setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll),
             setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll),
-            setting(S::DeathFalls,"ActiveRagdoll",kRagdoll),
             setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll),
             number(N::ReactionStrength,"RagdollReactions",kReactions),
             number(N::StumbleForce,"RagdollReactions",kReactions),
@@ -79,6 +74,8 @@ namespace scissors {
             setting(S::InvincibleNpcs,"Testing",kTesting),
             setting(S::PassiveNpcs,"Testing",kTesting),
             setting(S::Profile,"Testing",kTesting),
+            number(N::SpawnedNpcReaction,"NpcInteractions",kSpawners),
+            number(N::SpawnerPistolNpc,"NpcInteractions",kSpawners),
         };
         static_assert(kPlacements.size()==config::kSettings.size()+config::kNumbers.size(),"every catalog entry has a place in the files");
 
@@ -204,11 +201,12 @@ namespace scissors {
         using S=config::Setting;
         const auto on=[bits](S id){return (bits&config::bit(id))!=0;};
         Settings s{};
-        s.collision=on(S::Collision);s.penetration=on(S::Penetration);s.master=on(S::Visualizer);s.nativeShapes=on(S::NativeShapes);
-        s.copies=on(S::Supplements);s.labels=on(S::Labels);s.physicalMelee=on(S::PhysicalMelee);s.telemetry=on(S::TestbenchTelemetry);
-        s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.activeRagdoll=on(S::ActiveRagdoll);s.profile=on(S::Profile);
+        s.loaded=true;
+        s.penetration=on(S::Penetration);s.master=on(S::Visualizer);s.nativeShapes=on(S::NativeShapes);
+        s.copies=on(S::Supplements);s.labels=on(S::Labels);s.telemetry=on(S::TestbenchTelemetry);
+        s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.profile=on(S::Profile);
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
-        s.shotStumbles=on(S::ShotStumbles);s.deathFalls=on(S::DeathFalls);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
+        s.shotStumbles=on(S::ShotStumbles);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
         s.caliberForce=on(S::CaliberForce);
         s.craterMeshCuts=on(S::CraterMeshCuts);
         return s;

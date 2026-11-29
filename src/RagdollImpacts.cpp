@@ -82,7 +82,7 @@ namespace scissors::ragdoll_impacts {
         // How long a struck limb is followed after its shot.
         constexpr float kFollowSeconds=0.6f,kCentimetresPerGameUnit=100.0f/69.99f;
 
-        std::atomic<bool> enabled{},stumbling{};
+        std::atomic<bool> enabled{},pushing{},stumbling{};
         std::mutex queueLock;
         std::array<Runtime::Shot,kQueue> queue{};std::size_t queued{};
         std::atomic<std::uint64_t> received{},overflow{},failures{},noDirection{},bladeHeld{};
@@ -178,8 +178,10 @@ namespace scissors::ragdoll_impacts {
         }
     }
 
-    void enable(bool value) noexcept {
-        if(enabled.exchange(value,std::memory_order_acq_rel)!=value)
+    void enable(bool hits,bool pushes) noexcept {
+        enabled.store(hits,std::memory_order_release);
+        const bool value=hits&&pushes;
+        if(pushing.exchange(value,std::memory_order_acq_rel)!=value)
             try{spdlog::info("Ragdoll shot impacts {}",value?"on":"off");}catch(...){}
     }
     void enableStumbles(bool value) noexcept {
@@ -264,7 +266,7 @@ namespace scissors::ragdoll_impacts {
         _stumbles.update(frame);
         std::array<active_ragdoll::Death,active_ragdoll::kMaxDeaths> deaths{};
         const auto died=active_ragdoll::takeDeaths(deaths);
-        const bool falling=enabled.load(std::memory_order_acquire)&&api.settings.deathFalls;
+        const bool falling=enabled.load(std::memory_order_acquire);
         for(std::size_t i=0;i<died&&falling;++i)_falls.died(deaths[i].handle,deaths[i].form);
         std::array<Shot,kQueue> batch{};std::size_t count{};
         {std::scoped_lock lock(queueLock);count=queued;std::copy_n(queue.begin(),count,batch.begin());queued=0;}
@@ -300,6 +302,8 @@ namespace scissors::ragdoll_impacts {
             for(std::size_t s=0;s<count;++s)_falls.hit(shots[s]->handle,shots[s]->form,shots[s]->point,shots[s]->direction,shots[s]->damage);
             _counts.notOwned+=count;return;
         }
+        // Without ActiveRagdollShotImpacts a living NPC's hits push nothing; they were queued only for the fall above.
+        if(!pushing.load(std::memory_order_acquire))return;
         auto* actor=static_cast<RE::Actor*>(const_cast<void*>(first->actor));
         auto* root=actor->GetFormID()==first->form?actor->Get3D():nullptr;
         if(!root){_counts.notOwned+=count;return;}

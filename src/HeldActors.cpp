@@ -152,7 +152,7 @@ namespace scissors::held_actors {
 
     void Runtime::update(Services& api,const ni::Frame& frame) {
         auto* player=RE::PlayerCharacter::GetSingleton();
-        if(!installed||!api.grab||!api.hands||!api.settings.activeRagdoll||!frame.worldReady||!player){clear();return;}
+        if(!installed||!api.grab||!api.hands||!api.settings.loaded||!frame.worldReady||!player){clear();return;}
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _footCooldown=(std::max)(0.0f,_footCooldown-delta);

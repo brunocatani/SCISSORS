@@ -234,7 +234,7 @@ namespace scissors {
         const bool active=engaged();
         // A slider lost outside release() leaves no stage behind.
         if(!active&&_stage>=Stage::Gap)_stage=Stage::Free;
-        if(!api.settings.penetration||!api.settings.collision||!api.havok.ready()) {
+        if(!api.settings.penetration||!api.havok.ready()) {
             if(active){abandon("disabled");return;}
             if(_blade.valid||_anchor.valid())retire(api);return;
         }

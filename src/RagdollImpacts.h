@@ -8,15 +8,15 @@
 
 namespace RE { class Actor; class HitData; }
 
-// Hits on active ragdolls (ActiveRagdoll with ActiveRagdollShotImpacts).
-// A hit, shot or blow, on a human NPC whose ragdoll SCISSORS drives pushes the
+// Hits on active ragdolls. With ActiveRagdollShotImpacts a hit, shot or
+// blow, on a human NPC whose ragdoll SCISSORS drives pushes the
 // ragdoll body it struck: an impulse at the hit, along its travel, sized by
 // the hit's damage, with a smaller shove on the bodies around it. The drive
 // loosens that bone and its neighbours and softens the rest of the body, all
 // of which then recover (active_ragdoll::loosen), so he flinches as one body
 // before the animation takes it back. With ActiveRagdollShotStumbles each hit
 // also pushes his balance (stumbles::Runtime): he steps along it. A hit that
-// kills him starts his fall (death_falls::Runtime).
+// kills him starts his fall (death_falls::Runtime), with or without the pushes.
 //
 // Thread model: onHit runs on the thread that processes the hit and only
 // copies the shot into a locked queue. Runtime::update runs in ROCK's
@@ -24,8 +24,9 @@ namespace RE { class Actor; class HitData; }
 // physics step, and applies the impulses under the world write lock; the
 // balance pushes follow after the lock is released.
 namespace scissors::ragdoll_impacts {
-    // Frame callback: whether shots are taken (published for the hit thread).
-    void enable(bool value) noexcept;
+    // Frame callback: whether hits are taken (published for the hit thread),
+    // and whether a hit on a living NPC pushes him. Death falls need only the first.
+    void enable(bool hits,bool pushes) noexcept;
     // Frame callback: whether shots push balance (stumbles).
     void enableStumbles(bool value) noexcept;
     // Hit thread (actor_hits): copies a shot on an actor whose ragdoll SCISSORS drives.

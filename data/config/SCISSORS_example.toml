@@ -4,61 +4,22 @@
 
 ## === 01. NPC Interactions ===
 [NpcInteractions]
-## Dynamic hands and equipped weapons collide with NPCs, including supplemental animated limbs. Native NPC physics remains authoritative; no NPC surface grabs or bracing.
-NpcDynamicCollisions = true
-
-## Allows supported swords and knives to enter native NPC bodies tip-first. Requires NpcDynamicCollisions. Stops 3 cm ahead of the grip; disabling releases an embedded blade.
+## Knives and swords stab into NPCs tip first and stop 3 cm ahead of your grip. Turning it off releases a blade that is in someone.
 BladePenetrationEnabled = true
 
-## Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood. Applies live.
+## Every hit on an NPC leaves a wound shaped by what struck it (a cut along the swing, a puncture, a blunt or bullet wound) and throws blood that flies, falls and stains the surfaces it lands on, on top of the game's own blood. Off leaves only the game's own blood. Applies live.
 BloodEffects = true
 
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false
 
-## What an NPC from a spawn grenade or the NPC Spawner pistol does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked.
-## Range: 0 to 2.
-SpawnedNpcReaction = 2.0
-
-## Which NPC the NPC Spawner pistol (a 10mm muzzle mod) spawns where its shot lands. 0 Raider, 1 Raider Power Armor, 2 Gunner, 3 Triggerman, 4 Children of Atom, 5 BoS Soldier, 6 BoS Power Armor, 7 Synth, 8 Super Mutant, 9 Super Mutant Behemoth, 10 Mutant Hound, 11 Feral Ghoul, 12 Deathclaw, 13 Yao Guai, 14 Mirelurk, 15 Mirelurk King, 16 Mirelurk Queen, 17 Radscorpion, 18 Radstag, 19 Mole Rat, 20 Radroach, 21 Bloatfly, 22 Stingwing, 23 Protectron, 24 Mr. Gutsy, 25 Assaultron, 26 Sentry Bot; with Automatron: 27 Robobrain, 28 Rust Devil Protectron; with Far Harbor: 29 Angler, 30 Fog Crawler, 31 Gulper, 32 Hermit Crab; with Nuka-World: 33 Gatorclaw, 34 Disciple, 35 Operator, 36 Pack, 37 Nukatron, 38 Novatron, 39 Galactron, 40 Mr. Frothy. Applies to the next shot.
-## Range: 0 to 40.
-SpawnerPistolNpc = 0.0
-
-## === 02. Physical Melee ===
-[PhysicalMelee]
-## Experimental physical melee: only a moving weapon or free hand that touches an NPC damages it. Blades cut with the blade, blunt weapons and guns strike with their whole body (guns bash), and a hand that holds no weapon punches. Replaces the game's swing hits; automatic melee stays native. Requires NpcDynamicCollisions. Applies live.
-PhysicalMelee = true
-
 ## === 03. Active Ragdoll ===
 [ActiveRagdoll]
-## Experimental active ragdoll for human NPCs near you: their limbs become physical bodies that the game's own ragdoll motors pull toward the animation, so hands, weapons and the world push them while they keep walking and acting normally. Off keeps the regular NPC collision. Applies live.
-ActiveRagdoll = true
-
-## With ActiveRagdoll: a shot or blow that hits an NPC whose ragdoll is active pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off leaves hits without a push. Applies live.
+## A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off leaves hits without a push. Applies live.
 ActiveRagdollShotImpacts = true
 
 ## With ActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the hit, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off keeps only the push of the struck limb. Applies live.
 ActiveRagdollShotStumbles = true
-
-## With ActiveRagdollShotImpacts: a killed NPC drops limp, with nothing holding him up. A hand may go to the wound, he may fight death for a few seconds once down, and the game's throw along the killing blow is cut to RagdollDeathThrow for every NPC. Off leaves the game's own dead ragdoll and throw alone. Applies live.
-ActiveRagdollDeathFalls = true
-
-## A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live.
-HeldNpcFacesPlayer = false
-
-## === 04. Ragdoll Reactions ===
-[RagdollReactions]
-## Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live.
-## Range: 0 to 10.
-RagdollReactionStrength = 1.0
-
-## The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths.
-## Range: 0 to 1.
-RagdollDeathSpasmChance = 0.75
-
-## How much of the game's throw along a killing blow a body keeps, for every NPC and every weapon; 1 is all of it. Applies live.
-## Range: 0 to 1.
-RagdollDeathThrow = 0.2
 
 ## === 06. Bullets ===
 [Bullets]

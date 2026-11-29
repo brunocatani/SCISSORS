@@ -366,8 +366,7 @@ namespace scissors {
         _corpses=next;
     }
     void NpcCollision::update(Services& api,const ni::Frame& frame) {
-        const bool visualize=api.settings.master&&(api.settings.nativeShapes||api.settings.copies);
-        if((!api.settings.collision&&!visualize)||!frame.worldReady||!frame.hmdValid||frame.menuBlocked||!api.havok.ready()){clear(api,true);return;}
+        if(!api.settings.loaded||!frame.worldReady||!frame.hmdValid||frame.menuBlocked||!api.havok.ready()){clear(api,true);return;}
         if(_world&&_world!=frame.world)clear(api,true);
         _world=frame.world;_sourceAge=0;
         // Biped (8) holds the limbs of active ragdolls (and native
@@ -377,8 +376,7 @@ namespace scissors {
         // have every limb on it). Admitting a layer takes it off ROCK's
         // keyframed hand and weapon rows, so its dynamic limbs are pushed with
         // the tools' real mass instead of being thrown.
-        const auto mask=api.settings.collision?(std::uint64_t{1}<<33)|(std::uint64_t{1}<<32)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer)|
-            (api.settings.activeRagdoll?std::uint64_t{1}<<8:0):0;
+        const auto mask=(std::uint64_t{1}<<33)|(std::uint64_t{1}<<32)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer)|(std::uint64_t{1}<<8);
         if(api.native->setDynamicObstacleLayers(api.owner,mask)!=Status::Ok){clear(api,true);return;}
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0;
         _logInterval-=delta;_discovery-=delta;
@@ -399,14 +397,13 @@ namespace scissors {
             const float distance=actor?distanceSquared(actor->GetPosition(),frame.hmdPosition):INFINITY;
             if(!actor||actor->GetFormID()!=slot.form||actor->IsDeleted()||actor->IsDisabled()||actor->IsDead(false)||
                 reinterpret_cast<std::uintptr_t>(actor->Get3D())!=slot.root||!std::isfinite(distance)||distance>kRetainGame*kRetainGame){release(api,slot);continue;}
-            if(api.settings.collision&&!slot.wearing.inArmor&&!slot.fittedBuilt) {
+            if(!slot.wearing.inArmor&&!slot.fittedBuilt) {
                 slot.fitWait+=delta;
                 if(fits&&(slot.moved<=kFitStill||slot.fitWait>=kFitWaitSeconds)){fits=false;fit(api,slot,actor->Get3D());}
             }
             float moved=0;std::size_t reshaped=0;
             for(auto& limb:slot.limbs) {
                 if(!npc::valid(limb.source))continue;
-                if(!api.settings.collision){limb.body.retire(api.havok);limb.reset();continue;}
                 havok::BodySample live{};
                 if(!api.read(limb.source.body,live)||live.identity!=limb.source) {
                     if(_logInterval<=0)spdlog::warn("NPC source lost: actor={:08X} body={}",slot.form,limb.source.body);
@@ -466,7 +463,6 @@ namespace scissors {
             if(reshaped)spdlog::info("NPC limb bodies took their fitted shapes: actor={:08X} bodies={}",slot.form,reshaped);
             for(auto& extra:slot.extras) {
                 if(!extra.shape)continue;
-                if(!api.settings.collision){extra.body.retire(api.havok);extra.placed=extra.active=false;continue;}
                 // Where its bone stands now; the substep drive takes the body there.
                 RE::NiTransform world{};
                 extra.placed=fitted::world(extra.bone,world)&&physics_math::isFiniteTransform(world);

@@ -3181,8 +3181,8 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         if(tracing.load(std::memory_order_relaxed))probeSkeletons(frame);
         const float delta=std::isfinite(frame.deltaSeconds)?(std::max)(0.0f,frame.deltaSeconds):0.0f;
         for(auto& entry:_cooldowns)if(entry.form&&(entry.seconds-=delta)<=0)entry={};
-        if(!installed||!api.settings.activeRagdoll||!frame.worldReady||!frame.bhkWorld) {
-            clear(frame.worldReady&&frame.world==_world,!installed||!api.settings.activeRagdoll?"cleared: active ragdoll off":
+        if(!installed||!api.settings.loaded||!frame.worldReady||!frame.bhkWorld) {
+            clear(frame.worldReady&&frame.world==_world,!installed?"cleared: active ragdoll not installed":!api.settings.loaded?"cleared: settings not read":
                 !frame.worldReady?"cleared: world not ready":"cleared: no physics world");
             publishStaticPass(api,false);
             return;

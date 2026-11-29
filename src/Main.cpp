@@ -119,12 +119,12 @@ namespace scissors {
             telemetry::sync(_services.settings.telemetry);
             active_ragdoll::trace(_services.settings.telemetry);
             death_falls::trace(_services.settings.telemetry);
-            native_melee::enable(_services.settings.physicalMelee&&_services.settings.collision);
+            native_melee::enable(_services.settings.loaded);
             blood::enable(_services.settings.blood);
             blood::enableCraterCuts(_services.settings.craterMeshCuts);
             bullet_force::enable(_services.settings.caliberForce);
-            death_force::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&_services.settings.deathFalls);
-            ragdoll_impacts::enable(_services.settings.activeRagdoll&&_services.settings.shotImpacts&&actor_hits::installed());
+            death_force::enable(_services.settings.loaded);
+            ragdoll_impacts::enable(_services.settings.loaded&&actor_hits::installed(),_services.settings.shotImpacts);
             // The wound test mode promises hits never push NPCs.
             ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::available());
             test_targets::enable(_services.settings.invincibleNpcs);
@@ -281,7 +281,7 @@ namespace scissors {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();bleed_outs::clear();
+                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false,false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();bleed_outs::clear();
                 thrown_hits::clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
