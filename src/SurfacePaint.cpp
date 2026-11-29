@@ -119,8 +119,8 @@ namespace scissors::surface_paint {
         // written at 1428419B4 and 1428419BE); set, both take the full range.
         // In VR the held weapon draws under the world camera (its draws find
         // the world's 0.01..1 viewport), so it is world geometry like a dropped
-        // one; it is painted right after its own draw (drawHeld), never in this
-        // pass, because its world rows are the ones that draw bound (b2).
+        // one. Both are painted right after their own draw (drawItem), never in
+        // this pass: their world rows are the ones that draw bound (b2).
 
         // ---- Shaders ----
         // The vertex shader repeats the engine's skinned lighting VS
@@ -190,55 +190,22 @@ Out main(In v) {
     return o;
 }
 )";
-        // A rigid shape (no skin instance: the player's dropped weapon) as the
-        // engine's unskinned G-buffer lighting VS draws it (2074): its world
-        // rows (cb2 rows 0-2) less the eye's origin, through b12's per-eye
-        // view-projection. This one composes the same from the shape's world
-        // transform (bones[0..2], scale in the rows, translation in .w, read
-        // on the render thread as the engine drew it) and the engine's own
-        // per-eye view-projection and origin (b12), so its outputs are the
-        // skinned VS's, matched register for register by every paint PS. The
-        // stored position is its bind (vertex frame) position; no lift.
-        constexpr char kRigidVertexShader[]=R"(
-cbuffer Camera : register(b12) { float4 camera[77]; };
-cbuffer Stereo : register(b8) { float4 stereo; };
-cbuffer Bones : register(b10) { float4 shape; float4 uv; float4 bones[768]; };
-struct In { float4 position : POSITION; float2 texcoord : TEXCOORD; uint instance : SV_InstanceID; };
-struct Out { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; float cull : SV_CullDistance; float clip : SV_ClipDistance; };
-Out main(In v) {
-    Out o;
-    uint eye = v.instance & 1;
-    float3 origin = camera[59 + eye].xyz;
-    float4 r0 = bones[0] - float4(0, 0, 0, origin.x), r1 = bones[1] - float4(0, 0, 0, origin.y), r2 = bones[2] - float4(0, 0, 0, origin.z);
-    float4 p = float4(v.position.xyz, 1.0);
-    float4 world = float4(dot(p, r0), dot(p, r1), dot(p, r2), 1.0);
-    uint m = 12 + 4 * eye;
-    float4 clip = float4(dot(camera[m], world), dot(camera[m + 1], world), dot(camera[m + 2], world), dot(camera[m + 3], world));
-    float side = eye == 0 ? -1.0 : 1.0, shift = eye == 0 ? 0.5 : -0.5;
-    o.cull = 1.0; o.clip = 1.0;
-    if (stereo.x > 0.0) { float seam = clip.x * side + clip.w; o.cull = seam; o.clip = seam; }
-    clip.x = clip.x * (2.0 - stereo.x) * 0.5 - clip.w * shift * stereo.x;
-    o.position = clip;
-    o.bind = v.position.xyz;
-    float3 c0 = cross(r1.xyz, r2.xyz), c1 = cross(r2.xyz, r0.xyz), c2 = cross(r0.xyz, r1.xyz);
-    o.view = (c0 * world.x + c1 * world.y + c2 * world.z) / dot(r0.xyz, c0);
-    o.eye = world.xyz;
-    o.depthOf = float4(dot(camera[m + 2].xyz, world.xyz), camera[m + 2].w, dot(camera[m + 3].xyz, world.xyz), camera[m + 3].w);
-    o.texcoord = v.texcoord * uv.zw + uv.xy;
-    return o;
-}
-)";
-        // The held weapon, painted right after the engine's own G-buffer draw
-        // of it, takes its world rows from the per-object buffer that draw
-        // left bound (b2), not from the shape's world transform: the held
-        // weapon's world moves after the engine has filled b2 for the frame,
-        // so a redraw from it lands off the drawn blade. Every unskinned
+        // An item's rigid shape (the player's weapon, held or dropped),
+        // painted right after the engine's own G-buffer draw of it, takes its
+        // world rows from the per-object buffer that draw left bound (b2),
+        // not from the shape's world transform: the held weapon's world moves
+        // after the engine has filled b2 for the frame, so a redraw from it
+        // lands off the drawn blade, and a redraw of a dropped weapon from
+        // its world in the G-buffer end pass painted almost nothing once it
+        // lay on the ground. Every unskinned
         // G-buffer lighting VS of the VR shader package (2074 and its
         // families, cb2 7 to 18 rows) keeps the world rows in rows 0-2
         // (scale in the 3x3, translation in .w) and composes them with b12's
         // per-eye view-projection less the eye's origin, as this one does, so
-        // its pixels and depths are the engine's.
-        constexpr char kHeldVertexShader[]=R"(
+        // its pixels and depths are the engine's. Its outputs are the skinned
+        // VS's, matched register for register by every paint PS; the stored
+        // position is its bind (vertex frame) position, with no lift.
+        constexpr char kItemVertexShader[]=R"(
 cbuffer Camera : register(b12) { float4 camera[77]; };
 cbuffer Stereo : register(b8) { float4 stereo; };
 cbuffer Object : register(b2) { float4 object[7]; };
@@ -1088,7 +1055,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             SurfaceClass surface{};    // classOf, when the shape took the slot
             bool plating{};            // power armour (Classed::Power): its openings are damage to the plate
             // An item's paint (the player's weapon) has its key and no actor;
-            // rigid: drawn with its world transform (kRigidVertexShader).
+            // rigid: an item's shape, painted after its own draw (kItemVertexShader).
             ItemKey item{};bool rigid{};
             [[nodiscard]] bool player() const;
         };
@@ -1153,24 +1120,24 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             HairKind hair{};float uv[4]{0.0f,0.0f,1.0f,1.0f};std::uint32_t threshold{};
             SurfaceClass surface{};    // the slot's, for the shader (count.z bits 2-3) and the grid's reach
             bool plating{};            // the slot's, for the shader (count.z bit 4)
-            // rigid: drawn from its world transform; firstPerson: under the
-            // player's first-person 3D, drawn by the engine's first-person
-            // accumulator, and painted right after that draw (drawHeld).
-            bool rigid{},firstPerson{};
+            // rigid: an item's shape (the player's weapon, held or dropped),
+            // painted right after the engine draws it (drawItem); held: the
+            // held weapon's, for the report's pixel count.
+            bool rigid{},held{};
         };
         // holes and open are copied when the grid version changed, marks when either did.
         struct SlotData {std::uint64_t version{},grid{};std::vector<Capsule> marks;std::vector<Hole> holes;std::vector<OpenMark> open;};
-        // hair and held: the indices into shapes of the hair and of the held
-        // weapon's shapes, which the G-buffer end pass skips: each is painted
-        // right after the engine draws it.
-        // hairShapes and heldShapes: the same shapes' pointers, in the same
+        // hair and item: the indices into shapes of the hair and of the item
+        // shapes, which the G-buffer end pass skips: each is painted right
+        // after the engine draws it.
+        // hairShapes and itemShapes: the same shapes' pointers, in the same
         // order; afterFilter: one bit (filterBit) for each of them, so the
         // after-draw hook passes any other geometry on one word.
         struct Snapshot {
             std::array<DrawShape,kMaxShapes> shapes{};std::uint32_t count{};float clock{};std::array<SlotData,kMaxShapes> slots{};
             std::array<std::uint32_t,kMaxShapes> hair{};std::uint32_t hairCount{};
-            std::array<std::uint32_t,kMaxShapes> held{};std::uint32_t heldCount{};
-            std::array<const void*,kMaxShapes> hairShapes{},heldShapes{};std::uint64_t afterFilter{};
+            std::array<std::uint32_t,kMaxShapes> item{};std::uint32_t itemCount{};
+            std::array<const void*,kMaxShapes> hairShapes{},itemShapes{};std::uint64_t afterFilter{};
         };
         std::uint64_t filterBit(const void* geometry) {
             return 1ull<<(((reinterpret_cast<std::uintptr_t>(geometry)>>4)*0x9E3779B97F4A7C15ull)>>58);
@@ -1184,10 +1151,10 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         DoCall gbufferEnd{};
         Selector selector{};
         std::uintptr_t base{};
-        ID3DBlob* vertexCode{};ID3DBlob* rigidCode{};ID3DBlob* heldCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};ID3DBlob* strandCode{};
+        ID3DBlob* vertexCode{};ID3DBlob* itemCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};ID3DBlob* strandCode{};
         struct Resources {
             bool tried{},ready{};
-            ID3D11VertexShader* vs{};ID3D11VertexShader* rigidVs{};ID3D11VertexShader* heldVs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
+            ID3D11VertexShader* vs{};ID3D11VertexShader* itemVs{};ID3D11PixelShader* ps{};ID3D11PixelShader* holePs{};ID3D11BlendState* holeBlend{};
             ID3D11PixelShader* interiorPs{};ID3D11BlendState* interiorBlend{};ID3D11DepthStencilState* interiorDepth{};ID3D11RasterizerState* interiorRaster{};
             ID3D11PixelShader* hairPs{};ID3D11BlendState* hairBlend{};ID3D11PixelShader* strandPs{};ID3D11BlendState* strandBlend{};
             ID3D11Buffer* bones{};ID3D11Buffer* stains{};
@@ -1211,8 +1178,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // Hair overlays and strands painted after their own draw, and draws of
         // one passed over (not the pass its kind is painted in).
         std::uint64_t hairDrawn{},strandsDrawn{},hairPassed{},hairFaults{};
-        // Item (weapon) shapes drawn, the held weapon's engine draws passed
-        // over (not into the G-buffer and the scene depth: its shadow and
+        // Item (weapon) shapes drawn, held or dropped, their engine draws
+        // passed over (not into the G-buffer and the scene depth: shadow and
         // depth passes), and the pixels their marks wrote (an occlusion query
         // round each item draw, read back frames later; held: the held
         // weapon's share).
@@ -1331,10 +1298,9 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         template<class T> void release(T*& p){if(p){p->Release();p=nullptr;}}
         bool create(ID3D11Device* device) {
             gpu.tried=true;
-            if(!vertexCode||!rigidCode||!heldCode||!pixelCode||!holeCode||!interiorCode||!hairCode||!strandCode)return false;
+            if(!vertexCode||!itemCode||!pixelCode||!holeCode||!interiorCode||!hairCode||!strandCode)return false;
             if(FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(),vertexCode->GetBufferSize(),nullptr,&gpu.vs))||
-                FAILED(device->CreateVertexShader(rigidCode->GetBufferPointer(),rigidCode->GetBufferSize(),nullptr,&gpu.rigidVs))||
-                FAILED(device->CreateVertexShader(heldCode->GetBufferPointer(),heldCode->GetBufferSize(),nullptr,&gpu.heldVs))||
+                FAILED(device->CreateVertexShader(itemCode->GetBufferPointer(),itemCode->GetBufferSize(),nullptr,&gpu.itemVs))||
                 FAILED(device->CreatePixelShader(pixelCode->GetBufferPointer(),pixelCode->GetBufferSize(),nullptr,&gpu.ps))||
                 FAILED(device->CreatePixelShader(holeCode->GetBufferPointer(),holeCode->GetBufferSize(),nullptr,&gpu.holePs))||
                 FAILED(device->CreatePixelShader(interiorCode->GetBufferPointer(),interiorCode->GetBufferSize(),nullptr,&gpu.interiorPs))||
@@ -1428,7 +1394,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         // The input layout for a vertex desc: position, skin weights and indices.
         // A dynamic shape's position is slot 1's half4 (its desc reuses the
         // full precision bit for "position in the dynamic stream").
-        // rigid: position and texture coordinates only, for kRigidVertexShader.
+        // rigid: position and texture coordinates only, for kItemVertexShader.
         ID3D11InputLayout* layoutFor(ID3D11Device* device,std::uint64_t desc,bool dynamic,bool rigid) {
             // A shape without stored normals reads its first bytes as one; its lift is 0.
             const UINT normal=(desc&kHasNormal)?static_cast<UINT>((desc>>16)&0xF)*4:0u;
@@ -1442,7 +1408,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                     {"POSITION",0,(desc&kFullPrecision)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
                     {"TEXCOORD",0,DXGI_FORMAT_R16G16_FLOAT,0,texcoord,D3D11_INPUT_PER_VERTEX_DATA,0}};
                 for(auto& l:gpu.layouts)if(!l.layout) {
-                    if(FAILED(device->CreateInputLayout(elements,2,rigidCode->GetBufferPointer(),rigidCode->GetBufferSize(),&l.layout)))return nullptr;
+                    if(FAILED(device->CreateInputLayout(elements,2,itemCode->GetBufferPointer(),itemCode->GetBufferSize(),&l.layout)))return nullptr;
                     l.key=key;return l.layout;
                 }
                 return nullptr;
@@ -1643,15 +1609,8 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!vb||!ib||!d.indexCount||!layout){++shapesStale;return false;}
             float* boneRows=rows.values.data()+BoneRows::kBones;
             if(d.rigid) {
-                // Its world transform, read on this thread as the engine's own
-                // draw of it reads it: scaled rotation rows with the translation
-                // in .w, the skinned palette's row layout.
-                const auto& world=d.shape->world;
-                for(int r=0;r<3;++r) {
-                    for(int column=0;column<3;++column)boneRows[r*4+column]=world.rotate.entry[r][column]*world.scale;
-                    boneRows[r*4+3]=(&world.translate.x)[r];
-                }
-                for(int i=0;i<12;++i)if(!std::isfinite(boneRows[i])){++shapesStale;return false;}
+                // Its world rows are the engine's own, left bound by its draw (kItemVertexShader).
+                std::fill_n(boneRows,12,0.0f);
                 bones=1;
             }else std::memcpy(boneRows,palette,static_cast<std::size_t>(bones)*48);
             rows.bytes=(BoneRows::kBones+static_cast<std::size_t>(bones)*12)*sizeof(float);
@@ -1856,26 +1815,13 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
                 refreshFlesh();
                 // The scene depth was written through the viewport's depth range
-                // (0.01..1 here, first person taking 0..0.01): sceneBehind undoes
-                // it. Read as 0..1, a dropped weapon's marks all failed the scene test.
+                // (0.01..1 here, first person taking 0..0.01): sceneBehind undoes it.
                 D3D11_VIEWPORT viewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};UINT viewports=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
                 c->RSGetViewports(&viewports,viewport);
                 const DepthRange range=viewports>0&&viewport[0].MaxDepth>viewport[0].MinDepth?
                     DepthRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)}:DepthRange{};
+                // Hair and items are not drawn here: each is painted right after the engine draws it.
                 for(std::uint32_t i=0;i<frame.count;++i)if(frame.shapes[i].hair==HairKind::None&&!frame.shapes[i].rigid)drawShape(c,device,frame.shapes[i],frame.slots,instances,frame.clock,range);
-                // Items after the bodies, with the rigid VS, each under an
-                // occlusion query whose pixels the report gives. The held
-                // weapon is first-person geometry, painted right after the
-                // engine draws it (drawHeld).
-                bool rigidBound=false;
-                for(std::uint32_t i=0;i<frame.count;++i) {
-                    const auto& d=frame.shapes[i];
-                    if(d.hair!=HairKind::None||!d.rigid||d.firstPerson)continue;
-                    if(!rigidBound){c->VSSetShader(gpu.rigidVs,nullptr,0);rigidBound=true;}
-                    auto* counting=beginPixels(c,false);
-                    if(drawShape(c,device,d,frame.slots,instances,frame.clock,range))++weaponShapesDrawn;
-                    endPixels(c,counting);
-                }
                 ID3D11ShaderResourceView* noDepth[1]{};
                 c->PSSetShaderResources(kSceneDepthSlot,1,noDepth);
                 if(timing){c->End(timer.at[2]);c->End(timer.disjoint);timer.issued=true;}
@@ -2007,7 +1953,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(!passes||count<=0)return {};
             return {passes,records,static_cast<std::uint32_t>(count)};
         }
-        // Whether the published frame holds hair or the held weapon, so other draws pass at once.
+        // Whether the published frame holds hair or item shapes, so other draws pass at once.
         std::atomic<bool> drawsWaiting{};bool hairHooked{};
         // One hair shape's blood, right after the engine drew it into the
         // G-buffer (albedo at 0, material at 2, specular at 3, as the paint
@@ -2057,20 +2003,20 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             release(depth);
             if(device)device->Release();
         }
-        // One held weapon shape's blood, right after the engine drew it into
-        // the G-buffer through the pass group's record replay, on this thread,
-        // with that draw's camera, stereo and per-object buffers (b12, b8,
-        // b2) and viewport still bound. In VR the held weapon is world
-        // geometry, under the world camera and its depth range (0.01..1 with
-        // [146885CD0] clear), drawn instanced for both eyes (141DA51E0).
-        // kHeldVertexShader takes its world rows from that b2, so its pixels
+        // One item shape's blood (the player's weapon, held or dropped), right
+        // after the engine drew it into the G-buffer, on this thread, with
+        // that draw's camera, stereo and per-object buffers (b12, b8, b2) and
+        // viewport still bound. In VR the held weapon is world geometry like
+        // a dropped one, under the world camera and its depth range (0.01..1
+        // with [146885CD0] clear), drawn instanced for both eyes (141DA51E0).
+        // kItemVertexShader takes its world rows from that b2, so its pixels
         // and depths are the draw's own; a draw without it is not painted
         // (heldNoObject). The marks test the depth through the scene's
         // read-only view with the scene depth beside it, so only a draw with
         // the scene's own depth bound is painted; its viewport's depth range
         // is handed to sceneBehind. Other draws of the shape (shadow and
         // depth passes) are passed over.
-        void drawHeld(const DrawShape& d,const Snapshot& frame) {
+        void drawItem(const DrawShape& d,const Snapshot& frame) {
             const profile::Scope scope{profile::Section::PaintAfterDraw};
             auto* c=at<ID3D11DeviceContext*>(reinterpret_cast<void*>(base+kContext),0);
             if(!c||!gpu.ready)return;
@@ -2088,7 +2034,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             c->VSGetConstantBuffers(12,1,camera);c->VSGetConstantBuffers(8,1,stereoFlag);
             const bool cameraBound=camera[0]&&stereoFlag[0];
             release(camera[0]);release(stereoFlag[0]);
-            // The engine's per-object buffer as its draw left it, for kHeldVertexShader.
+            // The engine's per-object buffer as its draw left it, for kItemVertexShader.
             ID3D11Buffer* object[1]{};
             c->VSGetConstantBuffers(kHeldObjectSlot,1,object);
             D3D11_BUFFER_DESC objectDesc{};
@@ -2102,7 +2048,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             if(scene&&!objectBound) {
                 // Fail closed: without the engine's rows the marks would land off the blade.
                 ++heldNoObject;
-                if(!heldNoObjectLogged){heldNoObjectLogged=true;spdlog::warn("Surface paint: a held weapon draw left no per-object buffer of {} bytes at b{} (found {}); its blood is not painted",kHeldObjectBytes,kHeldObjectSlot,objectDesc.ByteWidth);}
+                if(!heldNoObjectLogged){heldNoObjectLogged=true;spdlog::warn("Surface paint: a weapon draw left no per-object buffer of {} bytes at b{} (found {}); its blood is not painted",kHeldObjectBytes,kHeldObjectSlot,objectDesc.ByteWidth);}
             }
             ID3D11Device* device{};
             if(scene&&objectBound)c->GetDevice(&device);
@@ -2111,14 +2057,14 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 c->OMSetRenderTargets(3,targets,readOnly);
                 c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                c->VSSetShader(gpu.heldVs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
+                c->VSSetShader(gpu.itemVs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
                 c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
                 ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
                 c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
                 c->PSSetShaderResources(kSceneDepthSlot,1,&sceneDepth);
                 const auto* renderer=reinterpret_cast<const std::uint8_t*>(base+kRenderer);
                 const DepthRange heldRange{viewport[0].MinDepth,1.0f/(viewport[0].MaxDepth-viewport[0].MinDepth)};
-                auto* counting=beginPixels(c,true);
+                auto* counting=beginPixels(c,d.held);
                 if(drawShape(c,device,d,frame.slots,renderer[1]&&renderer[2]?2u:1u,frame.clock,heldRange))++weaponShapesDrawn;
                 endPixels(c,counting);
                 // The depth's view leaves before the engine's writable depth goes back.
@@ -2139,7 +2085,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             const auto& frame=snapshots[published.load(std::memory_order_acquire)];
             if(!(frame.afterFilter&filterBit(geometry)))return;
             for(std::uint32_t i=0;i<frame.hairCount;++i)if(frame.hairShapes[i]==geometry){drawHair(frame.shapes[frame.hair[i]],frame);return;}
-            for(std::uint32_t i=0;i<frame.heldCount;++i)if(frame.heldShapes[i]==geometry){drawHeld(frame.shapes[frame.held[i]],frame);return;}
+            for(std::uint32_t i=0;i<frame.itemCount;++i)if(frame.itemShapes[i]==geometry){drawItem(frame.shapes[frame.item[i]],frame);return;}
         }
         void afterPassDraw(void* renderPass) {
             if(GetCurrentThreadId()!=paintThread.load(std::memory_order_relaxed))return;
@@ -2226,8 +2172,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 hook_sites::callable(base+kSelector,kSelectorBytes);
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
             if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
-                !compile(kRigidVertexShader,sizeof(kRigidVertexShader)-1,"SCISSORS rigid paint VS","vs_5_0",rigidCode)||
-                !compile(kHeldVertexShader,sizeof(kHeldVertexShader)-1,"SCISSORS held paint VS","vs_5_0",heldCode)||
+                !compile(kItemVertexShader,sizeof(kItemVertexShader)-1,"SCISSORS item paint VS","vs_5_0",itemCode)||
                 !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
                 !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)||
                 !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode)||
@@ -3099,23 +3044,23 @@ Interior main(In i, bool front : SV_IsFrontFace) {
             }
             const auto writing=published.load(std::memory_order_relaxed)^1u;
             auto& next=snapshots[writing];
-            next.count=0;next.hairCount=0;next.heldCount=0;next.afterFilter=0;next.clock=paintClockNow();
+            next.count=0;next.hairCount=0;next.itemCount=0;next.afterFilter=0;next.clock=paintClockNow();
             for(const auto& p:painted) {
                 if(!p.shape||(!p.count&&!p.holeCount))continue;
                 const auto source=decals::indexSource(p.shape.get());
                 if(!source.holder||!source.count)continue;
                 float uv[4]{0.0f,0.0f,1.0f,1.0f};
-                const bool hair=p.hair!=HairKind::None,held=p.rigid&&p.item.valid()&&p.item==heldKey;
+                const bool hair=p.hair!=HairKind::None,item=p.rigid&&p.item.valid();
                 if(hair&&(!hairHooked||!textureTransform(p.shape.get(),uv)))continue;
                 // Both are painted after their own draw, through the same hooks.
-                if(held&&!hairHooked)continue;
+                if(item&&!hairHooked)continue;
                 if(hair){next.hairShapes[next.hairCount]=p.shape.get();next.hair[next.hairCount++]=next.count;}
-                if(held){next.heldShapes[next.heldCount]=p.shape.get();next.held[next.heldCount++]=next.count;}
-                if(hair||held)next.afterFilter|=filterBit(p.shape.get());
+                if(item){next.itemShapes[next.itemCount]=p.shape.get();next.item[next.itemCount++]=next.count;}
+                if(hair||item)next.afterFilter|=filterBit(p.shape.get());
                 auto& d=next.shapes[next.count++];
                 d.hair=p.hair;d.surface=p.surface;d.plating=p.plating;std::memcpy(d.uv,uv,sizeof(uv));d.threshold=p.hair==HairKind::Strands?alphaThreshold(p.shape.get()):0u;
                 d.shape=p.shape.get();d.indexHolder=source.holder;d.indexCount=source.count;d.cut=body_cuts::isCut(d.shape);
-                d.rigid=p.rigid;d.firstPerson=held;
+                d.rigid=item;d.held=item&&p.item==heldKey;
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;d.grid=p.grid;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
                 auto& data=next.slots[d.slot];
@@ -3130,7 +3075,7 @@ Interior main(In i, bool front : SV_IsFrontFace) {
                 }
             }
             published.store(writing,std::memory_order_release);
-            drawsWaiting.store(next.hairCount!=0||next.heldCount!=0,std::memory_order_relaxed);
+            drawsWaiting.store(next.hairCount!=0||next.itemCount!=0,std::memory_order_relaxed);
         }catch(...){}
     }
 
