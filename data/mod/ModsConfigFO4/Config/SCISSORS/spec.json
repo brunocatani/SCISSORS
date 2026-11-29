@@ -189,20 +189,6 @@
           ]
         },
         {
-          "pageDisplayName": "Physical Melee",
-          "content": [
-            {
-              "type": "slider",
-              "valueType": "float",
-              "text": "Blade Stab Mode",
-              "help": "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it; a limb the game does not simulate is held as in 0. Applies to the next stab.",
-              "default": 0.0,
-              "valueOptions": { "min": 0.0, "max": 1.0, "step": 1.0 },
-              "storage": { "path": ["PhysicalMelee", "BladeStabMode"] }
-            }
-          ]
-        },
-        {
           "pageDisplayName": "Ragdoll Reactions",
           "content": [
             {

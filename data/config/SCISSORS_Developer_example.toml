@@ -16,12 +16,6 @@ DebugDrawNpcSupplementColliders = false
 ## Adds NPC/bone/body labels and dimensions to selected shapes. Sphere radius, capsule radius/total length and AABB extents use game units.
 DebugDrawNpcColliderLabels = false
 
-## === 02. Physical Melee ===
-[PhysicalMelee]
-## How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab.
-## Range: 0 to 1.
-BladeStabMode = 0.0
-
 ## === 03. Active Ragdoll ===
 [ActiveRagdoll]
 ## A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live.

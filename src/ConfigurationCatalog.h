@@ -40,9 +40,8 @@ namespace scissors::configuration {
         DeathClutchChance = 7,
         DeathSpasmChance = 8,
         DeathThrow = 9,
-        BladeStabMode = 10,
-        SpawnedNpcReaction = 11,
-        SpawnerPistolNpc = 12,
+        SpawnedNpcReaction = 10,
+        SpawnerPistolNpc = 11,
     };
     struct Metadata {
         Setting id;
@@ -121,8 +120,6 @@ namespace scissors::configuration {
             "The chance that a dying NPC fights death once down (curling up, kicking, trying to rise or crawl) before he lies still; never after a head shot. Applies to later deaths."},
         NumberMetadata{Number::DeathThrow, Group::Developer, "RagdollDeathThrow", 0.2f, 0.0f, 1.0f, 0.05f,
             "How much of the game's throw along a killing blow a body keeps, for every NPC and every weapon; 1 is all of it. Applies live."},
-        NumberMetadata{Number::BladeStabMode, Group::Developer, "BladeStabMode", 0.0f, 0.0f, 1.0f, 1.0f,
-            "How a blade that goes into an NPC is held. 0: on its line through the body it entered, so his turns and steps carry the blade and your hand. 1 (blade authority): you hold the blade like any weapon and his wound stays on it, so a light limb is carried on the blade, a body drags behind it, and a yank he cannot follow tears it out; a limb the game does not simulate is held as in 0. Both slide in against the same resistance, lodge, and come out when drawn back. Applies to the next stab."},
         NumberMetadata{Number::SpawnedNpcReaction, Group::Developer, "SpawnedNpcReaction", 2.0f, 0.0f, 2.0f, 1.0f,
             "What an NPC from a spawn grenade or the NPC Spawner pistol does once something attacks it. It never starts a fight, takes every hit and can die in every mode. 0: fights back. 1: runs away. 2: stays passive and never fights. Applies the next time one is attacked."},
         // The rows are tools/build_spawners.py's NPCS table, in its order.

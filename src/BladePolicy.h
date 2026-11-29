@@ -182,17 +182,18 @@ namespace scissors::blade
 
     // Blade & Sorcery's pierce entry (Damager.TryHit and TryHitByPressure,
     // DaggerPierce/SwordPierce tiers, flesh modifier): the tip meets the
-    // surface with its axis within maxNormalAngle (60 degrees) of the
-    // surface normal, and either the impact (the tip's velocity against the
-    // body's) travels within the 35-degree pierce cone at
+    // surface with its axis within 70 degrees of the surface normal (B&S's
+    // maxNormalAngle is 60; thrusts 61 to 66 degrees off a posed skin's
+    // triangle were refused), and either the impact (the tip's velocity
+    // against the body's) travels within the 35-degree pierce cone at
     // kEntryMinimumSpeedMeters or more (a thrust; B&S's 1 m/s let a tip
     // carried into him at arm's pace go in), or the hand pushes the stopped
-    // tip on within that cone hard enough (pressure entry).
+    // tip on hard enough (pressure entry).
     // The surface is his skin where the blade's line crosses it: the
     // collision shape the tip met only nominates the stab (`moving`), since
     // its curve is not the skin's. The tip zone allows for the blade's tip
     // brushing a shape that stands off the skin.
-    inline constexpr float kEntryNormalCosine = 0.5f;
+    inline constexpr float kEntryNormalCosine = 0.342f;
     inline constexpr float kEntryMinimumSpeedMeters = 2.0f;
     inline constexpr float kEntryTipZoneGame = 6.0f;   // contact on the tip's last 8 cm
 
@@ -206,6 +207,15 @@ namespace scissors::blade
     // by a few centimetres without pushing at all: the push asked for is
     // twice that. The catch (below) holds a slow tip on a rounded body while
     // the push builds.
+    // The push is the hand's lead along the stopped blade, and the speed the
+    // faster of the tip's and the hand's own along it. The body the tip met
+    // has already turned the blade and slid it aside, so the hand's offset is
+    // never asked to point along the blade (every off-angle push was refused
+    // by that); the hand need only stay within kPressSlipGame of the blade's
+    // line and kPressTurnCosine of its direction, short of what would tear
+    // the blade straight out again.
+    inline constexpr float kPressSlipGame = 8.0f;
+    inline constexpr float kPressTurnCosine = 0.766f; // cos 40 degrees
     inline float pressureLead(float axialSpeedMeters)
     {
         const float s = std::isfinite(axialSpeedMeters) ? (std::max)(0.0f, axialSpeedMeters) : 0.0f;
@@ -220,8 +230,9 @@ namespace scissors::blade
         float normalCosine{ 0.0f };    // blade axis against the surface normal into the body
         float speedMeters{ 0.0f };     // tip impact speed
         float travelCosine{ 0.0f };    // impact direction against the blade axis
-        float pressure{ 0.0f };        // hand past the stopped tip, game units
-        float pressureCosine{ 0.0f };  // that offset against the blade axis
+        float lead{ 0.0f };            // the hand's tip past the stopped tip along the blade, game units
+        float slip{ 0.0f };            // and off the blade's line
+        float aligned{ 0.0f };         // the hand's blade against the stopped blade (cosine)
         bool impact{ false };
         bool pressed{ false };
         bool moving{ false };   // tip zone and impact or press: worth finding the skin for
@@ -233,25 +244,29 @@ namespace scissors::blade
     // shape skates off it within a frame or two, long before the hand's push
     // builds, where a real tip digs into skin. While caught, the blade is
     // held where the tip met him (ROCK's force-limited drive), for at most
-    // kCatchMs, until the hand's lead along it reaches the still pressure
-    // entry; it lets go when the hand draws back past kCatchBackGame or
-    // moves kCatchSlipGame off the blade's line.
+    // kCatchMs, until the hand's lead along it reaches the pressure entry
+    // for the hand's speed; it lets go when the hand draws back past
+    // kCatchBackGame or moves kCatchSlipGame off the blade's line. It takes
+    // the hand at least kCatchLeadGame behind the tip.
     inline constexpr std::uint64_t kCatchMs = 600;
     inline constexpr float kCatchBackGame = 1.0f;
     inline constexpr float kCatchSlipGame = 4.0f;
+    inline constexpr float kCatchLeadGame = 0.5f;
     inline constexpr float kCatchStillMeters = 0.2f;
 
     // normalIntoBody: unit surface normal pointing into the struck body.
     // impact: the tip's velocity against the body's, game units per second.
+    // handVelocity: the hand's own tip travel, game units per second.
     inline Entry evaluateEntry(const Blade& blade, const RE::NiTransform& physicalWeapon,
         const RE::NiTransform& requestedWeapon, const RE::NiPoint3& contact, const RE::NiPoint3& normalIntoBody,
-        const RE::NiPoint3& impact, float gameUnitsPerMeter)
+        const RE::NiPoint3& impact, float gameUnitsPerMeter, const RE::NiPoint3& handVelocity = {})
     {
         Entry result{};
         RE::NiPoint3 axis{};
         if (!axisWorld(blade, physicalWeapon, axis) || !physics_math::isFiniteTransform(requestedWeapon) ||
             !physics_math::isFinitePoint(contact) || !physics_math::isFinitePoint(normalIntoBody) ||
-            !physics_math::isFinitePoint(impact) || !std::isfinite(gameUnitsPerMeter) || gameUnitsPerMeter <= 0.0f) return result;
+            !physics_math::isFinitePoint(impact) || !physics_math::isFinitePoint(handVelocity) ||
+            !std::isfinite(gameUnitsPerMeter) || gameUnitsPerMeter <= 0.0f) return result;
         const auto tip = math::localPointToWorld(physicalWeapon, blade.tipLocal);
         const auto contactError = difference(tip, contact);
         result.tipDistance = std::sqrt(dot(contactError, contactError));
@@ -259,19 +274,24 @@ namespace scissors::blade
         const float speed = std::sqrt(dot(impact, impact));
         result.speedMeters = speed / gameUnitsPerMeter;
         result.travelCosine = speed > 1.0e-3f ? dot(impact, axis) / speed : 0.0f;
-        const auto pressure = difference(math::localPointToWorld(requestedWeapon, blade.tipLocal), tip);
-        result.pressure = std::sqrt(dot(pressure, pressure));
-        result.pressureCosine = result.pressure > 1.0e-3f ? dot(pressure, axis) / result.pressure : 0.0f;
+        const auto offset = difference(math::localPointToWorld(requestedWeapon, blade.tipLocal), tip);
+        result.lead = dot(offset, axis);
+        const RE::NiPoint3 side{ offset.x - axis.x * result.lead, offset.y - axis.y * result.lead, offset.z - axis.z * result.lead };
+        result.slip = std::sqrt(dot(side, side));
+        RE::NiPoint3 handAxis{};
+        result.aligned = axisWorld(blade, requestedWeapon, handAxis) ? dot(handAxis, axis) : 0.0f;
         result.impact = result.speedMeters >= kEntryMinimumSpeedMeters && result.travelCosine >= kPierceCosine;
-        const float axialSpeed = result.speedMeters * (std::max)(0.0f, result.travelCosine);
-        result.pressed = result.pressureCosine >= kPierceCosine && result.pressure * result.pressureCosine >= pressureLead(axialSpeed);
-        result.moving = std::isfinite(result.tipDistance) && std::isfinite(result.travelCosine) &&
-            std::isfinite(result.pressureCosine) && result.tipDistance <= kEntryTipZoneGame && (result.impact || result.pressed);
+        const float axialSpeed = (std::max)(result.speedMeters * (std::max)(0.0f, result.travelCosine),
+            dot(handVelocity, axis) / gameUnitsPerMeter);
+        const bool behind = result.aligned >= kPressTurnCosine;
+        result.pressed = behind && result.slip <= kPressSlipGame && result.lead >= pressureLead(axialSpeed);
+        const bool tipFirst = std::isfinite(result.tipDistance) && std::isfinite(result.travelCosine) &&
+            std::isfinite(result.lead) && std::isfinite(result.slip) && result.tipDistance <= kEntryTipZoneGame;
+        result.moving = tipFirst && (result.impact || result.pressed);
         result.accepted = result.moving && std::isfinite(result.normalCosine) && result.normalCosine >= kEntryNormalCosine;
-        result.catchable = !result.moving && std::isfinite(result.tipDistance) && std::isfinite(result.travelCosine) &&
-            std::isfinite(result.pressureCosine) && result.tipDistance <= kEntryTipZoneGame &&
+        result.catchable = !result.moving && tipFirst &&
             (result.speedMeters < kCatchStillMeters || result.travelCosine >= kPierceCosine) &&
-            result.pressureCosine >= kPierceCosine;
+            behind && result.lead >= kCatchLeadGame && result.slip <= kCatchSlipGame;
         return result;
     }
 
@@ -313,25 +333,8 @@ namespace scissors::blade
         return (std::min)(kTearOutMaximumSeconds, kTearOutSeconds + kTearOutSecondsPerDepth * depth);
     }
 
-    // Blade authority (BladeStabMode 1): the hand holds the blade like any
-    // weapon, and the wound is pinned to the blade's line as Blade &
-    // Sorcery's force-limited joint drives pin a stabbed part: a spring and
-    // damper onto the line and friction along it, together capped by a force
-    // that grows with depth, each matched by an equal push back on the blade.
-    // A light limb is carried on the blade, a body drags behind it, and a
-    // pull the cap cannot hold leaves the wound off the line past the
-    // tear-out distance: kPinTearSeconds of that tears the blade out.
-    inline constexpr float kPinNewtonsPerMeter = 4000.0f;
-    inline constexpr float kPinNewtonSecondsPerMeter = 120.0f;
-    inline constexpr float kPinNewtons = 250.0f;        // at the skin
-    inline constexpr float kPinNewtonsPerDepth = 40.0f; // more per game unit of depth
-    inline constexpr float kPinMaxNewtons = 1200.0f;
-    inline constexpr float kPinTearSeconds = 0.1f;
-    inline float pinNewtons(float depthGame)
-    {
-        const float depth = std::isfinite(depthGame) ? (std::max)(0.0f, depthGame) : 0.0f;
-        return (std::min)(kPinMaxNewtons, kPinNewtons + kPinNewtonsPerDepth * depth);
-    }
+    // A pressed entry never starts where the tear-out would end it at once.
+    static_assert(kPressSlipGame <= kTearOutGame && kPressTurnCosine >= kTearOutCosine);
 
     // A stab's first touch is its impact; the contacts that follow within
     // this time are the blade stopped or bouncing off him, and never replace

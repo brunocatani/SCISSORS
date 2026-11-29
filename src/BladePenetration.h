@@ -13,10 +13,9 @@ namespace scissors {
     // and skin, enters at the skin, then moves inside against axial friction
     // that grows with speed, deals deep damage once past the part's deep
     // depth and skewer damage once the tip leaves the skin on the far side.
-    // BladeStabMode 0 holds the blade on his line: the hand pushes a stabbed
+    // Inside, the blade is held on his line: the hand pushes a stabbed
     // dynamic limb with a limited force, and a hand pulled too far off the
-    // blade's line tears it out instead of following. Mode 1 holds his
-    // wound on the blade's line instead (blade authority).
+    // blade's line tears it out instead of following.
     class BladePenetration {
     public:
         // A pierce damage event: the struck body, the point on his skin, the
@@ -81,13 +80,20 @@ namespace scissors {
             Skewered  // the tip has left the skin on the far side
         };
         Stage _stage{Stage::Free};
-        // Blade authority (BladeStabMode 1, a simulated limb): no slider. The
-        // hand holds the blade like any weapon and each physics step pins the
-        // wound (_skinLocal) to the blade's line with BladePolicy's capped
-        // spring, damper and friction, pushing the blade back as hard (pin).
-        // Set at entry by update, read by step (one guard serializes them).
-        bool _bladeLine{};
-        bool engaged() const {return _slider.valid()||_bladeLine;}
+        bool engaged() const {return _slider.valid();}
+        // The hand's tip last frame, for its own speed behind a stopped blade.
+        RE::NiPoint3 _handTip{};
+        std::uint64_t _handTipFrame{};
+        // What one stab did, for its release report: the blade's line, the
+        // wound and the hand's tip as it went in (world), the deepest the
+        // tip stood and the hand asked for past the skin, and what else of
+        // him the blade still met while in the one body it is excluded from
+        // (_inside, read by contact on the physics threads).
+        RE::NiPoint3 _entryAxis{},_entryWound{},_entryHandTip{};
+        float _peak{},_asked{};
+        std::uint64_t _enteredAt{};
+        std::atomic<std::uint32_t> _inside{ni::kInvalidBody},_others{0},_otherBody{ni::kInvalidBody};
+        void opened(const RE::NiPoint3& axis,const RE::NiPoint3& wound,const RE::NiPoint3& handTip);
         // ROCK holds this slot's weapon contact exclusion for the target.
         bool _pair{};
         // The skin along the blade's line at entry: where it lies past the
@@ -153,13 +159,10 @@ namespace scissors {
         bool target(Services&,havok::BodySample&);
         bool matches(const havok::BodySample&) const;
         bool push(Services&,const havok::BodySample&,float seconds);
-        // Blade authority's pin for one physics step (seconds): on the body
-        // at the wound and back on the weapon on the blade's line.
-        bool pin(Services&,const havok::BodySample&,float seconds);
         void release(Services&,const char*);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
-        // The blade is in a body: past its collision shape on the slider, or held on its wound.
+        // The blade is in a body: past its collision shape on the slider.
         [[nodiscard]] bool inserted() const {return _stage>=Stage::Gap;}
         // Reports at most one damage event per frame: entry, deep, then skewer.
         void update(Services&,const ni::WeaponFrame&,ni::WeaponCommand&,Insertion&);

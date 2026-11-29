@@ -113,7 +113,7 @@ int main(int argc,char** argv) {
         assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true)&&owner.tuning(config::Number::Hunch)==3.0f);
         assert(!owner.setPreview("Visualization","NoSuchOption","true"));
         assert(!owner.setPreview("NpcInteractions","BloodEffects","maybe"));
-        assert(!owner.setPreview("Testing","BladeStabMode","1.0"));
+        assert(!owner.setPreview("Testing","RagdollHunch","1.0"));
         assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true));
         assert(read(consumer)==files&&!fs::exists(developer));
         owner.discardPreview("Visualization","DebugShowColliders");

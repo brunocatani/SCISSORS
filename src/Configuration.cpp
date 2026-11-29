@@ -39,7 +39,6 @@ namespace scissors {
         }
         constexpr const char* kNpc="01. NPC Interactions";
         constexpr const char* kVisualization="01. Visualization";
-        constexpr const char* kMelee="02. Physical Melee";
         constexpr const char* kRagdoll="03. Active Ragdoll";
         constexpr const char* kReactions="04. Ragdoll Reactions";
         constexpr const char* kWounds="05. Wounds";
@@ -55,7 +54,6 @@ namespace scissors {
             setting(S::NativeShapes,"Visualization",kVisualization),
             setting(S::Supplements,"Visualization",kVisualization),
             setting(S::Labels,"Visualization",kVisualization),
-            number(N::BladeStabMode,"PhysicalMelee",kMelee),
             setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll),
             setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll),
             setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll),
