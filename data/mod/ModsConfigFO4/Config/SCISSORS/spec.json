@@ -85,7 +85,7 @@
               "valueType": "bool",
               "id": "shotImpacts",
               "text": "Shot Impacts",
-              "help": "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage, and the rest of the body flinches. Off: hits push nothing.",
+              "help": "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage, and the rest of the body flinches. A bullet pushes harder the bigger its caliber. Off: hits push nothing.",
               "default": true,
               "storage": { "path": ["ActiveRagdoll", "ActiveRagdollShotImpacts"] }
             },
@@ -97,14 +97,6 @@
               "default": true,
               "enabledWhen": { "setting": "shotImpacts", "equals": true },
               "storage": { "path": ["ActiveRagdoll", "ActiveRagdollShotStumbles"] }
-            },
-            {
-              "type": "switcher",
-              "valueType": "bool",
-              "text": "Bullet Force by Caliber",
-              "help": "A bullet pushes what it hits as hard as its caliber does: a .308 or .50 far harder than a pistol. With Flying BRICKS loaded it sets these forces itself and this does nothing. Off: the game's weak push for every caliber.",
-              "default": true,
-              "storage": { "path": ["Bullets", "CaliberBulletForce"] }
             }
           ]
         },

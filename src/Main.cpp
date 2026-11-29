@@ -122,7 +122,7 @@ namespace scissors {
             native_melee::enable(_services.settings.loaded);
             blood::enable(_services.settings.blood);
             blood::enableCraterCuts(_services.settings.craterMeshCuts);
-            bullet_force::enable(_services.settings.caliberForce);
+            bullet_force::enable(_services.settings.shotImpacts);
             death_force::enable(_services.settings.loaded);
             ragdoll_impacts::enable(_services.settings.loaded&&actor_hits::installed(),_services.settings.shotImpacts);
             // The wound test mode promises hits never push NPCs.

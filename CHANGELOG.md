@@ -48,8 +48,8 @@ before installing.
   a fight, takes every hit and can die.
 - Settings are in `SCISSORS.toml` in
   `Documents\My Games\Fallout4VR\Mods_Config\SCISSORS\` and apply while the game
-  runs: blood and wounds, blade penetration, shot impacts and stumbles, bullet
-  force by caliber, and whether holding an NPC costs Action Points.
+  runs: blood and wounds, blade penetration, shot impacts and stumbles, and
+  whether holding an NPC costs Action Points.
 - A settings page in Mods Config FO4 VR covering every option of
   `SCISSORS.toml`, with a Developer page for `SCISSORS_Developer.toml` under it. Each change shows in the game as you make it,
   before you save; Discard or closing the menu puts the files' values back.

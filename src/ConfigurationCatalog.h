@@ -25,8 +25,7 @@ namespace scissors::configuration {
         ShotImpacts = 11,
         ShotStumbles = 12,
         HeldNpcFacesPlayer = 13,
-        CaliberForce = 14,
-        CraterMeshCuts = 15,
+        CraterMeshCuts = 14,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -85,13 +84,11 @@ namespace scissors::configuration {
         Metadata{Setting::PassiveNpcs, Group::Developer, "DebugPassiveNpcs", false,
             "Testing on NPCs: no NPC notices you, starts a fight or attacks, even when you hit them. Turns the game's AI detection and combat AI off (the console's tdetect and tcai) and stops any combat that still starts. They keep walking and doing their routines. Off turns detection and combat AI back on. Applies live."},
         Metadata{Setting::ShotImpacts, Group::Consumer, "ActiveRagdollShotImpacts", true,
-            "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. Off leaves hits without a push. Applies live."},
+            "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. A bullet also pushes what it hits as hard as its caliber does: a .308 or .50 far harder than a pistol (Flying BRICKS sets these forces itself when it is loaded). Off leaves hits without a push and bullets with the game's weak push. Applies live."},
         Metadata{Setting::ShotStumbles, Group::Consumer, "ActiveRagdollShotStumbles", true,
             "With ActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Pushed further than his feet can hold, he steps back along the hit, still facing the same way, until he has caught himself; quick hits add up to a longer stumble, never a fall. Where it landed shapes his pose: a torso hit bends him over and his free hand may go to the wound, a hit leg sinks him, a struck arm hangs. Off keeps only the push of the struck limb. Applies live."},
         Metadata{Setting::HeldNpcFacesPlayer, Group::Developer, "HeldNpcFacesPlayer", false,
             "A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live."},
-        Metadata{Setting::CaliberForce, Group::Consumer, "CaliberBulletForce", true,
-            "A vanilla bullet pushes what it hits as hard as its caliber does, so a struck limb whips with the round: a .308 or .50 far harder than a pistol. These are Flying BRICKS' forces; with Flying BRICKS loaded it sets them itself and this does nothing. Off keeps the game's weak push for every caliber. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
             "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
     };

@@ -43,7 +43,6 @@ namespace scissors {
         constexpr const char* kRagdoll="03. Active Ragdoll";
         constexpr const char* kReactions="04. Ragdoll Reactions";
         constexpr const char* kWounds="05. Wounds";
-        constexpr const char* kBullets="06. Bullets";
         constexpr const char* kTesting="07. Testing";
         constexpr const char* kSpawners="08. NPC Spawners";
         constexpr std::array kPlacements{
@@ -69,7 +68,6 @@ namespace scissors {
             number(N::FaceWoundLift,"Wounds",kWounds),
             number(N::FaceWoundSeam,"Wounds",kWounds),
             setting(S::CraterMeshCuts,"Wounds",kWounds),
-            setting(S::CaliberForce,"Bullets",kBullets),
             setting(S::TestbenchTelemetry,"Testing",kTesting),
             setting(S::InvincibleNpcs,"Testing",kTesting),
             setting(S::PassiveNpcs,"Testing",kTesting),
@@ -207,7 +205,6 @@ namespace scissors {
         s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.profile=on(S::Profile);
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
-        s.caliberForce=on(S::CaliberForce);
         s.craterMeshCuts=on(S::CraterMeshCuts);
         return s;
     }

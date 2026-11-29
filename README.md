@@ -84,9 +84,8 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | --- | --- | --- |
 | `BloodEffects` | `true` | Blood and wounds. Off leaves only the game's own blood. |
 | `BladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
-| `ActiveRagdollShotImpacts` | `true` | A shot or blow pushes the limb it struck and the body flinches. |
+| `ActiveRagdollShotImpacts` | `true` | A shot or blow pushes the limb it struck and the body flinches, and a vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS sets those forces itself when it is loaded). |
 | `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
-| `CaliberBulletForce` | `true` | A vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS' forces), so a struck limb whips with the round. Does nothing while Flying BRICKS is loaded, which sets them itself. |
 | `HeldNpcCostsActionPoints` | `false` | Holding a living NPC drains Action Points. |
 
 `SCISSORS_Developer.toml`:
