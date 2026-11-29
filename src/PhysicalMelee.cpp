@@ -63,7 +63,7 @@ namespace scissors {
             const auto owner=native_melee::classifyEquipped(frame.form,_index);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
-            _family=family;_pointed=true;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
+            _family=family;_pointed=true;_severs=true;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
             if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
                 if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
@@ -86,14 +86,16 @@ namespace scissors {
                 blade::Measured measured{};
                 if(blade::measure(api,_index,frame,measured)) {
                     _source=measured.source;_family=family!=blade::Family::None?family:measured.family;_pointed=measured.pointed;
+                    _severs=measured.length>=blade::kSeveringLength;
                     _bladeInSource=measured.bladeInSource;_minimum=measured.minimum;_maximum=measured.maximum;
                 }
             }
             // A weapon none of whose sources is a blade (a club, a hammer)
             // strikes with its whole body.
             if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
-            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={}",_index,frame.form,_generation,
-                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source,_pointed);
+            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={} severs={}",_index,frame.form,_generation,
+                _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source,_pointed,
+                _surface==Surface::Blade&&_severs&&blade::sliceRule(_family).speedMeters>0.0f);
         }
         if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
@@ -533,11 +535,14 @@ namespace scissors {
             const bool axes=blade::normalized(RE::NiPoint3{node->world.rotate.entry[0][0],node->world.rotate.entry[0][1],node->world.rotate.entry[0][2]},bone)&&
                 blade::normalized(math::localVectorToWorld(node->world,pending.localAxis),bladeAxis)&&
                 blade::normalized(math::localVectorToWorld(node->world,pending.localEdge),edgeAxis);
+            // The family whose slice rule this weapon severs by: none for a
+            // measured blade too short to take a limb.
+            const auto slicing=pending.weapon!=_form?blade::family(pending.weapon):_severs?_family:blade::Family::None;
             native_melee::Strike strike{actor.get(),node,math::localPointToWorld(node->world,pending.localPoint),
                 math::localVectorToWorld(node->world,pending.localNormal),pending.velocity,pending.weapon,_index,_striker==Striker::Hand,
                 pending.damageScale,pending.stroke,
                 pending.phase==native_melee::Phase::Contact&&axes&&
-                    blade::severs(pending.weapon==_form?_family:blade::family(pending.weapon),pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
+                    blade::severs(slicing,pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
             // The blade's bounds (profile or measured): X across the edges, Z
             // through the flats, at the source's own scale (a mod's blade
@@ -563,7 +568,7 @@ namespace scissors {
                 }
             }
             // A slash fast enough to sever is rare: log how the cut lay across the bone.
-            if(const auto rule=blade::sliceRule(pending.weapon==_form?_family:blade::family(pending.weapon));pending.phase==native_melee::Phase::Contact&&
+            if(const auto rule=blade::sliceRule(slicing);pending.phase==native_melee::Phase::Contact&&
                 pending.stroke==blade::Stroke::Slash&&rule.speedMeters>0.0f&&pending.closing>=rule.speedMeters)
                 spdlog::info("PHYSICAL_MELEE slice: slot={} bone={} speed={:.2f}m/s boneAlongBlade={:.2f} (under {:.2f}) boneAlongEdge={:.2f} (under {:.2f}) severs={}",
                     _index,node->name.c_str(),pending.closing,axes?std::abs(blade::dot(bone,bladeAxis)):-1.0f,rule.along,

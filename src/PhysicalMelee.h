@@ -127,6 +127,7 @@ namespace scissors {
         RE::NiTransform _sourceInWeapon{},_bladeInSource{},_previousRequest{},_request{};
         blade::Family _family{};
         bool _pointed{true}; // the blade's end is a point (every profiled blade; a measured one by its taper)
+        bool _severs{true};  // long enough to take a limb (a profiled blade by its family's slice rule; a measured one by its reach)
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
         // The tracked window (physical_melee intent): the requested pose as

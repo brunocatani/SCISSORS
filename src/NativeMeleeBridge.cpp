@@ -202,6 +202,69 @@ namespace scissors::native_melee {
             dismember(target,data,storage.data()+kHitWeapon,-1,false,true,false);
             hitDestruct(data);
         }
+        // The engine's own dismemberment of a hit. Its hit processing
+        // (140E526D0) calls 140DEE700 at three sites once a blow has killed
+        // him: 140E53929 with the hit's own HitData when the struck part's
+        // condition is gone, whatever struck (a knife's cut, a stab or a gun
+        // butt took a head whose condition its blows had spent); 140E5380B
+        // for a perk's decapitation (entry point 0x8F: a blank HitData marked
+        // dismember on limb 1); 140E538D1 for the torso's explosion (a blank
+        // HitData marked explode). A SCISSORS strike severs by its own rule
+        // alone (blade::severs, then sever() above), so for a hit that is one
+        // of its strikes those calls are dropped. Every other hit (shots,
+        // explosions, thrown weapons, NPC attacks) dismembers as the engine
+        // decides.
+        // A blank HitData carries no impact to know the strike by, so the two
+        // sites that pass one read the hit's own from the handler's frame:
+        // the handler keeps its HitData argument in its home slot, RBP+0x558
+        // (MOV [RAX+0x10],RDX at 140E526D3 under LEA RBP,[RAX-0x548]; read
+        // back at 140E52F78), and passes RBP+0x2A0 and RBP+0x380 (LEA RDX at
+        // 140E537E9 and 140E538B2).
+        // ownHit: from the HitData a site passes to the slot holding the hit's own; 0 where it passes the hit's own.
+        struct DismemberSite {std::uintptr_t rva;std::ptrdiff_t ownHit;};
+        constexpr std::array<DismemberSite,3> kDismemberSites{{{0xE5380B,0x558-0x2A0},{0xE538D1,0x558-0x380},{0xE53929,0}}};
+        using HitDismember=void(*)(RE::Actor*,RE::HitData*,void*,std::int32_t,bool,bool,bool);
+        std::array<HitDismember,3> dismemberCallees{};
+        template<std::size_t Site> void dismemberAt(RE::Actor* target,RE::HitData* data,void* weaponInstance,std::int32_t damageType,
+            bool bloodyMess,bool force,bool explode) noexcept {
+            try {
+                const RE::HitData* own=data;
+                if constexpr(kDismemberSites[Site].ownHit!=0)
+                    if(data)std::memcpy(&own,reinterpret_cast<const std::byte*>(data)+kDismemberSites[Site].ownHit,sizeof(own));
+                Submitted strike{};
+                if(target&&own&&submitted(target->GetFormID(),
+                    RE::NiPoint3{own->impactData.location.x,own->impactData.location.y,own->impactData.location.z},strike)) {
+                    std::int32_t struck{};std::memcpy(&struck,reinterpret_cast<const std::byte*>(own)+kHitLimb,sizeof(struck));
+                    spdlog::info("PHYSICAL_MELEE engine dismemberment held: target={:08X} limb={} site={:X}",target->GetFormID(),struck,kDismemberSites[Site].rva);
+                    return;
+                }
+            }catch(...){failed.fetch_add(1,std::memory_order_relaxed);}
+            dismemberCallees[Site](target,data,weaponInstance,damageType,bloodyMess,force,explode);
+        }
+        // Load time. False, with the engine's calls as they were, when the handler is not the one read above.
+        bool gateDismemberment(std::uintptr_t base) {
+            struct Expected {std::uintptr_t rva;std::array<std::uint8_t,7> bytes;std::size_t size;};
+            constexpr std::array kFrame{
+                Expected{0xE52F78,{0x4C,0x8B,0xBD,0x58,0x05,0x00,0x00},7}, // MOV R15,[RBP+0x558]: the HitData argument's home slot
+                Expected{0xE537E9,{0x48,0x8D,0x95,0xA0,0x02,0x00,0x00},7}, // LEA RDX,[RBP+0x2A0]
+                Expected{0xE538B2,{0x48,0x8D,0x95,0x80,0x03,0x00,0x00},7}, // LEA RDX,[RBP+0x380]
+                Expected{0xE53919,{0x49,0x8B,0xD7},3},                     // MOV RDX,R15: the hit's own
+            };
+            for(const auto& e:kFrame)if(std::memcmp(reinterpret_cast<const void*>(base+e.rva),e.bytes.data(),e.size)!=0)return false;
+            std::array<std::uintptr_t,3> callees{};
+            for(std::size_t i=0;i<callees.size();++i) {
+                callees[i]=hook_sites::callee(base+kDismemberSites[i].rva,base+0xDEE700,"Physical melee");
+                if(!callees[i])return false;
+            }
+            for(std::size_t i=0;i<callees.size();++i)dismemberCallees[i]=reinterpret_cast<HitDismember>(callees[i]);
+            const std::array<std::uintptr_t,3> hooks{reinterpret_cast<std::uintptr_t>(&dismemberAt<0>),reinterpret_cast<std::uintptr_t>(&dismemberAt<1>),
+                reinterpret_cast<std::uintptr_t>(&dismemberAt<2>)};
+            try {
+                for(std::size_t i=0;i<hooks.size();++i)F4SE::GetTrampoline().write_call<5>(base+kDismemberSites[i].rva,hooks[i]);
+                FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+            }catch(...){return false;}
+            return true;
+        }
         // Functions SCISSORS calls (and one instruction it reads a global from): the
         // native bytes, or another plugin's detour there.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
@@ -265,6 +328,8 @@ namespace scissors::native_melee {
             FlushInstructionCache(GetCurrentProcess(),nullptr,0);
             spdlog::error("Physical melee hook installation failed; original call sites restored");return false;
         }
+        if(!gateDismemberment(base))
+            spdlog::error("Physical melee: the hit handler's dismemberment calls did not verify; the engine still dismembers on a strike's killing blow");
         installed=true;spdlog::info("Physical melee hooks ready: five admission sites and native impact builder verified");return true;
     }
     namespace {

@@ -27,8 +27,10 @@ before installing.
   an NPC damages them, judged by its real speed at the point of contact and by
   the hand's own swing. Blades cut with the edge and stab with the point; the
   flat of a blade, a club and a gun's bash bruise, and split the skin only when
-  struck hard. A fast edge-first slash across a limb or the neck severs it, and
-  an NPC who loses an arm or a leg bleeds to death.
+  struck hard. A fast edge-first slash with a sword, a machete or another long
+  blade across a limb or the neck severs it; knives and everything else you
+  strike with leave heads and limbs on. An NPC who loses an arm or a leg bleeds
+  to death.
 - Active ragdoll: the limbs of NPCs and creatures near you
   become physical bodies pulled toward their animation, so hands, weapons and
   shots push them while they keep acting. Hits make them flinch and stumble.

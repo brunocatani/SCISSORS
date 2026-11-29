@@ -348,14 +348,16 @@ namespace scissors::blade
     // axis lies across the blade's length (|bone . blade| under `along`) and
     // across its edge (|bone . edge| under `across`). B&S states both limits
     // in degrees and tests them as dot products against degrees / 90.
-    // DaggerSlash 13 m/s, 35 and 60 degrees; ChopperSlash1H 9, 45 and 90;
-    // SaberSlash1H 12, 40 and 90; SwordSlash1H 12, 35 and 90.
+    // ChopperSlash1H 9 m/s, 45 and 90 degrees; SaberSlash1H 12, 40 and 90;
+    // SwordSlash1H 12, 35 and 90.
+    // A knife or a switchblade has no rule: a blade that short passes
+    // through no limb or neck, however fast it is swung (B&S's DaggerSlash
+    // slices at 13 m/s). Neither does a measured blade under
+    // kSeveringLength (BladeMeasure.h).
     struct SliceRule { float speedMeters; float across; float along; };
     inline SliceRule sliceRule(Family weaponFamily)
     {
         switch (weaponFamily) {
-        case Family::Switchblade:
-        case Family::Knife: return { 13.0f, 35.0f / 90.0f, 60.0f / 90.0f };
         case Family::Machete: return { 9.0f, 45.0f / 90.0f, 1.0f };
         case Family::ChineseSword:
         case Family::RevolutionarySword: return { 12.0f, 40.0f / 90.0f, 1.0f };
