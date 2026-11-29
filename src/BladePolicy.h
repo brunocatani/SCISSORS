@@ -129,9 +129,14 @@ namespace scissors::blade
     // the blade source frame (+Y toward the tip, X across the edges, Z through
     // the flats), as Blade & Sorcery's damagers test their own axes:
     // - Pierce: travel within kPierceCone of the tip axis, contact on the tip.
-    // - Slash: every other blade contact. A blade has no flat-blade hit.
-    enum class Stroke : std::uint8_t { Unknown, Pierce, Slash };
+    // - Flat: travel within 45 degrees of the flats' normal, the blade
+    //   swung broadside on (B&S's slash needs its edge leading within the
+    //   same angle). It is a blunt blow with a bar of steel: it bruises,
+    //   and never cuts, severs or draws.
+    // - Slash: every other blade contact, the edge leading.
+    enum class Stroke : std::uint8_t { Unknown, Pierce, Slash, Flat };
     inline constexpr float kPierceCosine = 0.819f; // cos 35 degrees
+    inline constexpr float kFlatCosine = 0.707f;   // cos 45 degrees
     inline constexpr float kTipZoneGame = 2.5f;    // the tip's last 3.5 cm
 
     // A thrust's tip passes the surface during the Havok substep before its
@@ -151,6 +156,7 @@ namespace scissors::blade
         if (!std::isfinite(speed) || speed < 1.0e-3f || !std::isfinite(pointLocal.y)) return Stroke::Unknown;
         const float along = velocityLocal.y / speed;
         if (along >= kPierceCosine && pointLocal.y >= tipY - tipReach(velocityLocal, substepSeconds)) return Stroke::Pierce;
+        if (std::abs(velocityLocal.z) / speed >= kFlatCosine) return Stroke::Flat;
         return Stroke::Slash;
     }
 
@@ -179,14 +185,15 @@ namespace scissors::blade
     // surface with its axis within maxNormalAngle (60 degrees) of the
     // surface normal, and either the impact (the tip's velocity against the
     // body's) travels within the 35-degree pierce cone at
-    // penetrationMinVelocity (1 m/s) or more, or the hand pushes the stopped
+    // kEntryMinimumSpeedMeters or more (a thrust; B&S's 1 m/s let a tip
+    // carried into him at arm's pace go in), or the hand pushes the stopped
     // tip on within that cone hard enough (pressure entry).
     // The surface is his skin where the blade's line crosses it: the
     // collision shape the tip met only nominates the stab (`moving`), since
     // its curve is not the skin's. The tip zone allows for the blade's tip
     // brushing a shape that stands off the skin.
     inline constexpr float kEntryNormalCosine = 0.5f;
-    inline constexpr float kEntryMinimumSpeedMeters = 1.0f;
+    inline constexpr float kEntryMinimumSpeedMeters = 2.0f;
     inline constexpr float kEntryTipZoneGame = 6.0f;   // contact on the tip's last 8 cm
 
     // B&S's penetrationPressureForceCurve (DaggerPierce, SwordPierce): the
@@ -194,15 +201,17 @@ namespace scissors::blade
     // 1.5 at 0.5 m/s, 0.25 at 1 m/s. ROCK's weapon motor pushes harder the
     // farther the controller leads the stopped blade, so the same curve is
     // that lead along the blade, game units: a still tip needs a firm push
-    // (about 4 cm), a moving one much less. A slow tip on a rounded body
-    // slides off it within a few centimetres of lead, so the still push is
-    // no larger.
+    // (about 8.5 cm), a moving one less. Nothing holds a real hand back, so
+    // a hand that only keeps moving after the tip has touched him leads it
+    // by a few centimetres without pushing at all: the push asked for is
+    // twice that. The catch (below) holds a slow tip on a rounded body while
+    // the push builds.
     inline float pressureLead(float axialSpeedMeters)
     {
         const float s = std::isfinite(axialSpeedMeters) ? (std::max)(0.0f, axialSpeedMeters) : 0.0f;
-        if (s <= 0.5f) return 3.0f + (1.5f - 3.0f) * (s / 0.5f);
-        if (s <= 1.0f) return 1.5f + (0.6f - 1.5f) * ((s - 0.5f) / 0.5f);
-        return 0.6f;
+        if (s <= 0.5f) return 6.0f + (3.0f - 6.0f) * (s / 0.5f);
+        if (s <= 1.0f) return 3.0f + (1.5f - 3.0f) * ((s - 0.5f) / 0.5f);
+        return 1.5f;
     }
 
     struct Entry

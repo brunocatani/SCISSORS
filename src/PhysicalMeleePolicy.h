@@ -38,28 +38,32 @@ namespace scissors::physical_melee {
     inline constexpr float kTouchSlopGame=0.5f;
     inline constexpr std::uint64_t kApproachMs=80;
     //
-    // Floors on flesh (B&S DamageModifier rows for Flesh, tiered weapons):
-    // a pierce 1 m/s (PierceFine), a slash 3 m/s (SlashWeak, Slash, SlashAxe);
-    // a blunt melee weapon 2 m/s (B&S blunt rows run 1-6 by weight); a gun
-    // only bashes when driven hard and a hand must close as fast as a bash:
-    // the engine's own VR fist swing takes the gun bash threshold,
-    // fGunBashLinearVelocityThreshold:VRInput 200 (140EFE880).
+    // Floors on flesh, in impact speed. A stroke is a swing, never a touch:
+    // a hand moving a weapon about does 1 to 2 m/s, and the deliberate
+    // strokes logged in play landed at 3.7 to 10.5 m/s for slashes and 5.7
+    // to 22 for pistol bashes. A tip needs least (2 m/s), an edge a swing
+    // (4), a club's face or a blade's flat 3, and a gun or a bare hand,
+    // which are no weapons, 3.5. Blade & Sorcery's own floors (pierce 1,
+    // slash 3) let a blade carried into someone at arm's pace cut him.
     // The closing part must carry at least kClosingShare of the floor, so a
     // fast graze along him is not a blow.
     enum class Kind : std::uint8_t { Pierce, Slash, Blunt, Bash, Hand };
     inline constexpr float minimumImpactSpeed(Kind kind) {
         switch(kind) {
-        case Kind::Pierce:return 1.0f;
-        case Kind::Slash:return 3.0f;
-        case Kind::Blunt:return 2.0f;
-        default:return 2.5f;
+        case Kind::Pierce:return 2.0f;
+        case Kind::Slash:return 4.0f;
+        case Kind::Blunt:return 3.0f;
+        default:return 3.5f;
         }
     }
-    inline constexpr float kClosingShare=0.5f;
-    // PLANCK hitRequiredHandSpeedRoomspace over numControllerVelocitySmoothingFrames:
-    // the striker's own mean speed, locomotion removed, so turning or walking
-    // a held weapon into someone is not a swing.
-    inline constexpr float kMinimumStrikerSpeedMeters=1.0f;
+    inline constexpr float kClosingShare=0.7f;
+    // Intent: the controller's own travel of the striking point over the last
+    // kStrikerSpeedFrames frames, locomotion removed, must reach the stroke's
+    // floor and close on him by the same share. The physical impact alone is
+    // not a swing: an NPC who walks, turns or swings a limb into a held
+    // weapon, or a ragdoll limb springing back against it, meets it at speed
+    // while the hand does nothing. The point is the one that struck, never
+    // the grip: a turn of the wrist moves a blade's end and hardly the hand.
     inline constexpr std::size_t kStrikerSpeedFrames=5;
     inline constexpr std::uint64_t kMaximumContactAgeMs=100;
     inline constexpr std::uint64_t kImpactWindowMs=50;
@@ -69,14 +73,16 @@ namespace scissors::physical_melee {
         float impactSpeedMeters{},closingSpeedMeters{};
         std::uint64_t ageMs{};
         Kind kind{Kind::Blunt};
-        float strikerSpeedMeters{};
+        // The controller's own speed of the striking point, and its part into him.
+        float trackedSpeedMeters{},trackedClosingMeters{};
     };
     inline bool accepts(const Admission& a) {
         const float floor=minimumImpactSpeed(a.kind);
         return a.contact&&a.strikingSurface&&a.identityCurrent&&a.worldCurrent&&
             a.ageMs<=kMaximumContactAgeMs&&std::isfinite(a.impactSpeedMeters)&&std::isfinite(a.closingSpeedMeters)&&
             a.impactSpeedMeters>=floor&&a.closingSpeedMeters>=floor*kClosingShare&&
-            std::isfinite(a.strikerSpeedMeters)&&a.strikerSpeedMeters>=kMinimumStrikerSpeedMeters;
+            std::isfinite(a.trackedSpeedMeters)&&std::isfinite(a.trackedClosingMeters)&&
+            a.trackedSpeedMeters>=floor&&a.trackedClosingMeters>=floor*kClosingShare;
     }
     // The native damage multiplier of a stroke, applied where the engine
     // applies an attack's own damage multiplier (HitData health and physical
@@ -92,24 +98,26 @@ namespace scissors::physical_melee {
     // A draw cut (a blade's edge laid on the skin and drawn along it): the
     // edge faces him (|edge axis . contact normal| at least kEdgeFacing) and
     // touches, the blade slides along his surface at least
-    // kMinimumDrawSpeedMeters, and the hand presses it in, as B&S's slash
-    // pressure (TryHitByPressure) needs more force the slower the edge moves:
-    // the controller at least drawPressure(speed) past the edge into him,
-    // over kDrawLengthGame of slide (about 6 cm) in one contact, gaps under
-    // kDrawGapMs; each contact step counts at most kDrawStepMs. It strikes
-    // once, for half to full damage by slide speed.
+    // kMinimumDrawSpeedMeters with the controller itself moving it that fast,
+    // and the hand presses it in, as B&S's slash pressure (TryHitByPressure)
+    // needs more force the slower the edge moves: the controller at least
+    // drawPressure(speed) past the edge into him, over kDrawLengthGame of
+    // slide (about 11 cm) in one contact, gaps under kDrawGapMs; each contact
+    // step counts at most kDrawStepMs. It strikes once, for what a stroke of
+    // its slide speed deals, a quarter of the weapon's damage at least and
+    // three quarters at most: a slow draw never out-damages a swing.
     inline constexpr float kEdgeFacing=0.6f;
-    inline constexpr float kMinimumDrawSpeedMeters=0.3f;
-    inline constexpr float kDrawLengthGame=4.0f;
+    inline constexpr float kMinimumDrawSpeedMeters=0.75f;
+    inline constexpr float kDrawLengthGame=8.0f;
     inline constexpr std::uint64_t kDrawGapMs=120,kDrawStepMs=50;
     inline float drawPressure(float slideSpeedMeters) {
-        const float t=std::isfinite(slideSpeedMeters)?(slideSpeedMeters-0.3f)/0.7f:0.0f;
+        const float t=std::isfinite(slideSpeedMeters)?slideSpeedMeters-kMinimumDrawSpeedMeters:0.0f;
         const float c=t<0.0f?0.0f:t>1.0f?1.0f:t;
-        return 4.0f+(1.5f-4.0f)*c;
+        return 5.0f+(2.5f-5.0f)*c;
     }
     inline float drawDamageScale(float slideSpeedMeters) {
-        const float scale=0.5f+(std::isfinite(slideSpeedMeters)?slideSpeedMeters:0.0f)*0.5f;
-        return scale<0.5f?0.5f:scale>1.0f?1.0f:scale;
+        const float scale=damageScale(Kind::Slash,slideSpeedMeters);
+        return scale<0.25f?0.25f:scale>0.75f?0.75f:scale;
     }
     // The fastest approach of a striker toward each body it has just come
     // near: speculative contacts (not yet touching), by body, kept

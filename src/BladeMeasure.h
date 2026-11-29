@@ -5,8 +5,10 @@
 // A melee weapon SCISSORS has no blade profile for (mod knives, spears,
 // swords, and a mod's replacement blade on a profiled family) is measured
 // from ROCK's collision sources of it. Only ROCK's bounds and support points
-// are read. The game's own data cannot tell a mod's blade from a mod's club
-// (both are one- or two-handed "swords"), so the shape decides: a source is a
+// are read. A weapon whose record gives it one of the game's club impact
+// data sets is a club and is never measured (native_melee::classify). For
+// the rest the game's data cannot tell a blade from a club (both are one- or
+// two-handed "swords"), so the shape decides: a source is a
 // blade when its end is a point (below) or its section is a blade's, its
 // thickness at most kFlatShare of its width (a knife 0.18, a sword 0.26 to
 // 0.30; a bat, a pipe or a hammer's handle is as thick as it is wide). The

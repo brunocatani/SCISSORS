@@ -67,7 +67,7 @@ namespace scissors {
                 // No profile, or a blade mesh no profile matches: the blade
                 // measured from its collision sources. Only a point enters him.
                 blade::Measured measured{};
-                if(native_melee::classify(frame.form)!=native_melee::Owner::Blade||!blade::measure(api,_slot,frame,measured))return false;
+                if(native_melee::classifyEquipped(frame.form,_slot)!=native_melee::Owner::Blade||!blade::measure(api,_slot,frame,measured))return false;
                 if(!measured.pointed) {
                     spdlog::info("BLADE profile: slot={} form={:08X} generation={:016X} measured source={} has no point; it does not penetrate",_slot,frame.form,frame.generation,measured.source);
                     return false;

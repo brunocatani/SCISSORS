@@ -4,14 +4,17 @@
 int main() {
     using namespace scissors::physical_melee;
     const float slash=minimumImpactSpeed(Kind::Slash);
-    const Admission actual{true,true,true,true,slash*1.5f,slash*1.2f,20,Kind::Slash,2.0f};
+    const Admission actual{true,true,true,true,slash*1.5f,slash*1.2f,20,Kind::Slash,slash*1.5f,slash*1.2f};
     assert(accepts(actual));
     auto near=actual;near.contact=false;assert(!accepts(near));
     auto hilt=actual;hilt.strikingSurface=false;assert(!accepts(hilt));
     auto tap=actual;tap.impactSpeedMeters=tap.closingSpeedMeters=slash*0.9f;assert(!accepts(tap)); // Below the stroke's floor.
     auto stab=tap;stab.kind=Kind::Pierce;assert(accepts(stab)); // The same speed pierces: a tip needs less than an edge.
     auto graze=actual;graze.closingSpeedMeters=slash*kClosingShare*0.5f;assert(!accepts(graze)); // Fast along him, barely into him.
-    auto carried=actual;carried.strikerSpeedMeters=0.2f;assert(!accepts(carried)); // Walking or turning a still weapon into someone.
+    auto carried=actual;carried.trackedSpeedMeters=0.2f;assert(!accepts(carried)); // Walking or turning a still weapon into someone.
+    auto met=actual;met.trackedClosingMeters=0.0f;assert(!accepts(met)); // He moved into a weapon the hand swung elsewhere.
+    auto unwindowed=actual;unwindowed.trackedClosingMeters=std::numeric_limits<float>::quiet_NaN();assert(!accepts(unwindowed));
+    assert(drawDamageScale(kMinimumDrawSpeedMeters)<=damageScale(Kind::Slash,slash)); // A draw never out-damages a swing.
     auto withdrawing=actual;withdrawing.closingSpeedMeters=-3.0f;assert(!accepts(withdrawing));
     auto stale=actual;stale.ageMs=kMaximumContactAgeMs+1;assert(!accepts(stale));
     auto replaced=actual;replaced.identityCurrent=false;assert(!accepts(replaced));

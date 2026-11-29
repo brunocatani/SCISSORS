@@ -267,7 +267,33 @@ namespace scissors::native_melee {
         }
         installed=true;spdlog::info("Physical melee hooks ready: five admission sites and native impact builder verified");return true;
     }
-    Owner classify(std::uint32_t weaponForm) {
+    namespace {
+        // What a weapon's own record says it does to flesh: its impact data
+        // set, which also gives its hits their sound and decal (the blood
+        // handler 140DF56F0 reads it at instance +0x58, else weapon +0x1F0).
+        // Mods' melee weapons nearly all take one of the game's own sets, so
+        // a wrench, a shovel or a hammer made with a club's set is a club
+        // whatever its shape: a flat or tapered outline does not make it a
+        // blade. Fallout4.esm IPDS: WPNzPipe, WPNzSledgehammer, WPNzBoard,
+        // WPNzPoolCue, WPNzHydrant, WPNzBaton and WPNzBaseballBat ImpactSet.
+        // The weapon's set is compared by address with those forms and never
+        // read, so a set of another kind or a mod's own only fails to match.
+        constexpr std::array<std::uint32_t,7> kBluntImpactSets{0x00231A82u,0x002313F4u,0x0022457Eu,0x0021FD09u,0x00100EF5u,0x000948FCu,0x00094303u};
+        bool club(const RE::TESObjectWEAP& weapon,const RE::TBO_InstanceData* instance) {
+            const auto* data=instance?static_cast<const RE::TESObjectWEAP::InstanceData*>(instance):&weapon.weaponData;
+            const void* set=data->impactDataSet;
+            if(!set)return false;
+            for(const auto id:kBluntImpactSets)if(set==RE::TESForm::GetFormByID(id))return true;
+            return false;
+        }
+    }
+    Owner classifyEquipped(std::uint32_t weaponForm,std::uint32_t weaponSlot) {
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        if(!installed||!player||!weaponForm||weaponSlot>1)return classify(weaponForm);
+        Instance instance;equipped(player,&instance,weaponSlot==0?*defaultEquipIndex:1u);
+        return instance.object&&instance.object->GetFormID()==weaponForm?classify(weaponForm,instance.data.get()):classify(weaponForm);
+    }
+    Owner classify(std::uint32_t weaponForm,const RE::TBO_InstanceData* instance) {
         if(!weaponForm)return Owner::Body;
         const auto* form=RE::TESForm::GetFormByID(weaponForm);
         const auto* weapon=form?form->As<RE::TESObjectWEAP>():nullptr;
@@ -282,10 +308,11 @@ namespace scissors::native_melee {
             type==Type::kOneHandMace||type==Type::kTwoHandSword||type==Type::kTwoHandAxe;
         if(melee&&weapon->weaponData.flags.all(RE::WEAPON_FLAGS::kAutomatic))return Owner::Native;
         if(blade::family(weaponForm)!=blade::Family::None)return Owner::Blade;
-        // Any other melee weapon held in the hand may carry a blade: it is
-        // measured from its collision (BladeMeasure.h) and strikes with its
-        // whole body when no source of it is a blade.
-        if(melee&&type!=Type::kHandToHand)return Owner::Blade;
+        // Any other melee weapon held in the hand may carry a blade, unless
+        // its record makes it a club: it is measured from its collision
+        // (BladeMeasure.h) and strikes with its whole body when no source of
+        // it is a blade.
+        if(melee&&type!=Type::kHandToHand)return club(*weapon,instance)?Owner::Body:Owner::Blade;
         return melee?Owner::Body:Owner::Bash;
     }
     void enable(bool value){enabled.store(value&&installed,std::memory_order_release);}

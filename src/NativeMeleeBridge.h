@@ -7,11 +7,19 @@
 namespace scissors::native_melee {
     // How a player weapon form strikes physically. Native keeps the game's
     // own hits: automatic melee (continuous damage) and thrown weapons.
-    // Blade: knife/sword families with a profiled blade surface. Body: every
-    // other melee weapon, and no weapon (form 0) as unarmed. Bash: a gun (or
-    // any other non-melee weapon) struck with its whole body as a bash.
+    // Blade: knife/sword families with a profiled blade surface, and every
+    // other hand-held melee weapon whose record does not make it a club (it
+    // is then measured for a blade). Body: a melee weapon whose impact data
+    // set is one of the game's club sets, hand-to-hand weapons, and no
+    // weapon (form 0) as unarmed. Bash: a gun (or any other non-melee
+    // weapon) struck with its whole body as a bash.
     enum class Owner { Native, Blade, Body, Bash };
-    Owner classify(std::uint32_t weaponForm); // Game thread.
+    // instance: the weapon's instance data when known (its mods can change
+    // the impact data set); the form's own data otherwise. Game thread.
+    Owner classify(std::uint32_t weaponForm,const RE::TBO_InstanceData* instance=nullptr);
+    // As classify, with the instance data of the player's weapon in that
+    // ROCK weapon slot when it is this form. Game thread.
+    Owner classifyEquipped(std::uint32_t weaponForm,std::uint32_t weaponSlot);
     // A stroke's contact; a blade already inside driven past the part's deep
     // depth or out through its far side, or a blade that entered without a
     // stroke (BladePenetration); a blade's edge drawn along the skin.

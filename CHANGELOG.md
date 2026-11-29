@@ -24,9 +24,11 @@ before installing.
 - Blade penetration: supported and measured blades stab in tip first, slide
   along their axis, and can be left lodged in an NPC.
 - Physical melee (experimental): only a moving weapon or free hand that touches
-  an NPC damages them, judged by its real speed at the point of contact. A fast
-  edge-first slash across a limb or the neck severs it, and an NPC who loses an
-  arm or a leg bleeds to death.
+  an NPC damages them, judged by its real speed at the point of contact and by
+  the hand's own swing. Blades cut with the edge and stab with the point; the
+  flat of a blade, a club and a gun's bash bruise, and split the skin only when
+  struck hard. A fast edge-first slash across a limb or the neck severs it, and
+  an NPC who loses an arm or a leg bleeds to death.
 - Active ragdoll (experimental): the limbs of NPCs and creatures near you
   become physical bodies pulled toward their animation, so hands, weapons and
   shots push them while they keep acting. Hits make them flinch and stumble.

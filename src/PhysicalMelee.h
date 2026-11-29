@@ -32,7 +32,10 @@ namespace scissors {
             blade::Stroke stroke{};
             bool rejected{}; // Recorded only for telemetry; never strikes.
             telemetry::Outcome reason{};
-            float strikerSpeed{}; // m/s: the striker's mean tracked speed when the contact arrived.
+            // m/s: the controller's own speed of the striking point over the
+            // tracked window when the contact arrived, and its part into him
+            // (NaN without a contact normal or a full window).
+            float tracked{},trackedClosing{std::numeric_limits<float>::quiet_NaN()};
             RE::NiPoint3 edge{}; // World, across a profiled blade's edges; zero for other strikers.
             // A profiled blade's travel cosine along its tip axis and the
             // contact's distance down the blade from the tip (game units);
@@ -61,6 +64,7 @@ namespace scissors {
             std::uint32_t swing{}; // The swing it belongs to; 0 for insertions.
             float along{std::numeric_limits<float>::quiet_NaN()},tipGap{std::numeric_limits<float>::quiet_NaN()}; // As Contact's.
             RE::NiPoint3 weaponPoint{std::numeric_limits<float>::quiet_NaN(),0.0f,0.0f}; // As Contact's.
+            float tracked{},trackedClosing{}; // As Contact's, logged with the strike; zero for insertions.
         };
         // One swing across one actor, for Blood to lay a single cut from where
         // it met him to where it left: opened by a strike, extended by every
@@ -125,11 +129,18 @@ namespace scissors {
         bool _pointed{true}; // the blade's end is a point (every profiled blade; a measured one by its taper)
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
-        // The striker's tracked speed over the last kStrikerSpeedFrames frames
-        // (locomotion removed); its mean gates every stroke.
-        std::array<float,physical_melee::kStrikerSpeedFrames> _speeds{};
-        std::size_t _speedCount{},_speedNext{};
-        float _strikerSpeed{};
+        // The tracked window (physical_melee intent): the requested pose as
+        // each of the last kStrikerSpeedFrames frames began, with the HMD's
+        // travel and the time of that frame. _windowRequest is the oldest of
+        // them, _windowHmd and _windowSeconds the sums; no window (zero
+        // seconds) until every slot is filled. Written in update, read by the
+        // contact callbacks, as _request.
+        struct Tracked {RE::NiTransform request{};RE::NiPoint3 hmdDelta{};float seconds{};};
+        std::array<Tracked,physical_melee::kStrikerSpeedFrames> _history{};
+        std::size_t _historyCount{},_historyNext{};
+        RE::NiTransform _windowRequest{};
+        RE::NiPoint3 _windowHmd{};
+        float _windowSeconds{};
         std::atomic<std::uint64_t> _dropped{},_stationary{},_outside{},_weaponClashes{};        // The latest weapon clash, for the per-second report (game thread).
         std::array<char,32> _clashBone{};std::uint32_t _clashLayer{},_clashActor{};
         std::uint64_t _lastReport{};

@@ -311,6 +311,8 @@ namespace scissors::blood {
                 return Cause::Ballistic;
             }
             if(!weapon||(strike&&strike->unarmed))return Cause::Fist;
+            // A blade swung broadside on struck with its flat: a bar's blow, whatever the blade.
+            if(strike&&strike->stroke==blade::Stroke::Flat)return Cause::LightBlunt;
             using Type=RE::WEAPON_TYPE;
             const auto type=weapon->weaponData.type.get();
             // Explosions: frost and pulse leave no wound, plasma burns, fire
@@ -459,8 +461,10 @@ namespace scissors::blood {
                 if(hard>=2.0f)return make(Family::NpcBurst,ramp(hard,2.0f,3.0f),Lay::Spin,Spray::Blunt);
                 return make(Family::NpcDeepBruise,ramp(hard,1.0f,1.0f),Lay::Spin,Spray::Blunt);
             case Cause::GunBash:
-                if(hard>=3.0f)return make(Family::NpcButtLaceration,ramp(hard,3.0f,3.0f),Lay::Across,Spray::Blunt);
-                return make(Family::NpcDeepBruise,ramp(hard,1.0f,2.0f),Lay::Spin,Spray::Punch);
+                // A bash bruises; only a full-force butt stroke splits the skin
+                // (every bash that strikes closes at 2.5 m/s or more).
+                if(hard>=6.0f)return make(Family::NpcButtLaceration,ramp(hard,6.0f,4.0f),Lay::Across,Spray::Blunt);
+                return make(Family::NpcDeepBruise,ramp(hard,2.5f,3.5f),Lay::Spin,Spray::Punch);
             case Cause::Bite:return make(Family::NpcBite,random.next(),Lay::Spin,Spray::Stab);
             case Cause::SmallBite:return make(Family::NpcSmallBite,random.next(),Lay::Spin,Spray::Stab);
             case Cause::Scratch:return make(Family::NpcClawShallow,0.5f*random.next(),Lay::Motion,Spray::Cut);
@@ -1939,7 +1943,10 @@ namespace scissors::blood {
             if(fist(hit.cause))knuckles(target,hit,severity,static_cast<float>(hit.prior)/static_cast<float>(kBlowsCounted));
             else{surface_paint::bruise(target,hit.point,1.5f+4.0f*severity,0.5f+0.5f*severity);++bruisesLaid;}
             faceBlow(target,hit,severity,now);
-            if(hit.cause==Cause::Fist||hit.cause==Cause::BoxingGlove)return;
+            // Only a blow hard enough for its weapon to split the skin (plan)
+            // carves a split: a bash or a tap with a bar bruises, and a split
+            // carved by every blunt blow read as a blade's cut.
+            if(!splits(hit.plan.family))return;
             Vec into{},across{};
             if(!unit(mul(hit.outward,-1.0f),into))return;
             // The split runs across the blow's motion over the skin, or anywhere for a blow straight in.
