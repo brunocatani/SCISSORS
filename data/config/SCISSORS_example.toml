@@ -14,7 +14,7 @@ BloodEffects = true
 SaveBlood = false
 
 ## With BloodEffects: your weapons and your hands get bloody from the wounds you open and the blood you touch. Off they stay clean, and blood already on them is removed; NPCs and the world still take blood. Applies live.
-WeaponAndHandBlood = true
+WeaponAndHandBlood = false
 
 ## Holding a living NPC drains your Action Points (more while he is hostile, less when he is hurt); at zero your hand lets go. Off holds for free. Applies live.
 HeldNpcCostsActionPoints = false

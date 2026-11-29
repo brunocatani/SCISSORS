@@ -84,7 +84,7 @@ With Mods Config FO4 VR installed, SCISSORS has a page in its menu that edits bo
 | --- | --- | --- |
 | `BloodEffects` | `true` | Blood and wounds. Off leaves only the game's own blood. |
 | `SaveBlood` | `false` | Blood and wounds on NPCs, weapons and the world are written into your save and come back after a load. Off writes nothing, and a load starts without them. |
-| `WeaponAndHandBlood` | `true` | Your weapons and your hands get bloody. Off they stay clean; NPCs and the world still take blood. |
+| `WeaponAndHandBlood` | `false` | Your weapons and your hands get bloody. Off they stay clean; NPCs and the world still take blood. |
 | `BladePenetrationEnabled` | `true` | Blade penetration. Turning it off releases an embedded blade. |
 | `ActiveRagdollShotImpacts` | `true` | A shot or blow pushes the limb it struck and the body flinches, and a vanilla bullet pushes what it hits as hard as its caliber does (Flying BRICKS sets those forces itself when it is loaded). |
 | `ActiveRagdollShotStumbles` | `true` | With shot impacts, a hit also pushes the NPC off balance and shapes their pose by where it landed. |
