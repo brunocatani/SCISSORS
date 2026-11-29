@@ -17,7 +17,7 @@ namespace scissors {
         // loaded: the files were read. Until then every option is off and
         // nothing that has no option (NPC collision, physical melee, the active
         // ragdoll, death falls) runs either.
-        bool loaded{}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, telemetry{}, blood{}, invincibleNpcs{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, heldNpcFacesPlayer{}, craterMeshCuts{}, saveBlood{};
+        bool loaded{}, penetration{}, master{}, nativeShapes{}, copies{}, labels{}, telemetry{}, blood{}, invincibleNpcs{}, profile{}, heldNpcActionPoints{}, passiveNpcs{}, shotImpacts{}, shotStumbles{}, heldNpcFacesPlayer{}, craterMeshCuts{}, saveBlood{}, weaponBlood{};
         static Settings fromBits(std::uint32_t bits) noexcept;
     };
     // SCISSORS.toml and SCISSORS_Developer.toml through RPS Framework's settings

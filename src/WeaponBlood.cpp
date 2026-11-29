@@ -508,7 +508,12 @@ namespace scissors::weapon_blood {
     void update(Services& services) noexcept {
         try {
             auto* player=RE::PlayerCharacter::GetSingleton();
-            if(!player){for(std::uint32_t s=0;s<kSlots;++s)surface_paint::heldItem(s,{},nullptr);return;}
+            if(!player||!services.settings.weaponBlood) {
+                // WeaponAndHandBlood off: nothing is laid, and what lay on his weapons and hands goes.
+                for(std::uint32_t s=0;s<kSlots;++s)surface_paint::heldItem(s,{},nullptr);
+                if(player){clearSession();surface_paint::clearPlayerPaint();}
+                return;
+            }
             const auto now=GetTickCount64();
             touchesAndHolds(services,*player,now);
             if(identityReady){floorBlood(services,now);applyIdentities(now);settleArrivals(*player,now);}

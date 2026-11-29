@@ -199,6 +199,9 @@ namespace scissors::surface_paint {
     void rekeyItem(const ItemKey& from,const ItemKey& to) noexcept;
     // Game thread: kept paint exists for this key (live or archived).
     bool itemPainted(const ItemKey& key) noexcept;
+    // Game thread: every item's paint and the paint on the player's own
+    // shapes goes, live, kept and staged (WeaponAndHandBlood off).
+    void clearPlayerPaint() noexcept;
     // Game thread: the keys of this weapon's paint left on a dropped
     // reference ({weapon, reference, 0}), live or archived, up to capacity;
     // returns how many there are.

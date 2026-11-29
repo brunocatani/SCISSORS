@@ -27,6 +27,7 @@ namespace scissors::configuration {
         HeldNpcFacesPlayer = 13,
         CraterMeshCuts = 14,
         SaveBlood = 15,
+        WeaponBlood = 16,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -94,6 +95,8 @@ namespace scissors::configuration {
             "With BloodEffects: a crater from a heavy round or a close shotgun blast also cuts the skin and armour out of the NPC's mesh, and the game's own gore models show through the gap. Off leaves the crater a painted hole in the skin. Applies to new craters."},
         Metadata{Setting::SaveBlood, Group::Consumer, "SaveBlood", false,
             "With BloodEffects: blood and wounds on NPCs, weapons and the world are written into your save and come back after a load. Off writes nothing, and a load starts without them; blood still lasts until you load or quit. Applies to the next save and load."},
+        Metadata{Setting::WeaponBlood, Group::Consumer, "WeaponAndHandBlood", true,
+            "With BloodEffects: your weapons and your hands get bloody from the wounds you open and the blood you touch. Off they stay clean, and blood already on them is removed; NPCs and the world still take blood. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

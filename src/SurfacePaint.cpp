@@ -2943,6 +2943,12 @@ Interior main(In i, bool front : SV_IsFrontFace) {
         for(auto& p:painted)if(p.shape&&p.item==from){p.item=to;archiveOf(p);p=Painted{};changed(p);}
         for(auto* kept:{&itemArchive,&itemStaged})for(auto& s:*kept)if(s.item==from)s.item=to;
     }
+    void clearPlayerPaint() noexcept {
+        // Only what holds such paint is touched: this runs every frame while the option is off.
+        for(auto& p:painted)if(p.shape&&p.player()){p=Painted{};changed(p);}
+        itemArchive.clear();itemStaged.clear();
+        for(auto* kept:{&archive,&staged})std::erase_if(*kept,[](const Stored& s){return s.actor==kPlayerForm;});
+    }
     bool itemPainted(const ItemKey& key) noexcept {
         if(!key.valid())return false;
         for(const auto& p:painted)if(p.shape&&p.item==key)return true;

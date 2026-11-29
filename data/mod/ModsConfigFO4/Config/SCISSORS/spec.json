@@ -69,6 +69,15 @@
               "default": false,
               "enabledWhen": { "setting": "bloodEffects", "equals": true },
               "storage": { "path": ["NpcInteractions", "SaveBlood"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Blood on Weapons and Hands",
+              "help": "Your weapons and your hands get bloody from the wounds you open and the blood you touch. Off: they stay clean, and blood already on them is removed. NPCs and the world still take blood.",
+              "default": true,
+              "enabledWhen": { "setting": "bloodEffects", "equals": true },
+              "storage": { "path": ["NpcInteractions", "WeaponAndHandBlood"] }
             }
           ]
         },
