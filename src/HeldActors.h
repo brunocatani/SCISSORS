@@ -58,9 +58,10 @@ namespace scissors::held_actors {
         };
         // unownedForm: the live NPC in this hand whom no active ragdoll drives, logged once.
         // sinceTrace, recover*: telemetry only, the hold's trace clock and the limb let go last.
+        // toldForm: the living NPC the Events interface was told this hand holds.
         struct HandMotion {
             RE::NiPoint3 local{};RE::NiPoint3 velocity{};bool valid{};std::uint32_t heldForm{},gripBody{},unownedForm{};RE::NiPoint3 gripOffset{};float gripDistance{};
-            float sinceTrace{},recoverSeconds{};std::uint32_t recoverBody{},recoverForm{};
+            float sinceTrace{},recoverSeconds{};std::uint32_t recoverBody{},recoverForm{},toldForm{};
         };
         Held* find(std::uint32_t form) noexcept;
         void steer(Services& api,Held& held,RE::Actor* actor,const RE::NiPoint3& player,bool facesPlayer) noexcept;

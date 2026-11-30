@@ -64,6 +64,7 @@ ModsConfigFO4/Config/SCISSORS/spec.json
 - **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API SCISSORS was built for) leaves the NPC features off: `SCISSORS.log` says ROCK and SCISSORS do not match, and the game keeps running. Install matching versions.
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `NpcDynamicCollisions` or `BladePenetrationEnabled`, and SCISSORS never reads ROCK's settings. Blade penetration is set in `SCISSORS.toml`; NPC collision has no setting.
 - **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With the SCISSORS Brutal Death Patch (its own download beside SCISSORS: `SCISSORS_BrutalDeath.esp`, an ESL; install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.
+- **Flying BRICKS:** tells SCISSORS when its armor held a round, which then leaves no wound, and what a lethal hit dealt by its own force, so a head shot's wound and push match the round and not the health it took.
 - **Modded blades:** the vanilla switchblade, combat knife, machete, Chinese officer sword, revolutionary sword and Shishkebab are recognized by form and blade shape. A knife, sword or spear from another mod is measured from its own shape: a weapon with a blade cuts, one whose blade reaches 43 cm past the grip also severs, and one with a point also stabs and penetrates. Other weapons strike with their whole body and never penetrate.
 
 ## Configuration
@@ -159,6 +160,10 @@ cmake --build build-fast --config Release --target SCISSORS
 
 The build copies `SCISSORS.dll` and `.pdb` to `F4SE/Plugins` in that folder, and `SCISSORS.esp`, `Textures/SCISSORS`, the blood pool's mesh and material and the Mods Config page (`data/mod`) to its root. It copies but never deletes, so remove renamed textures by hand.
 
+### Public API
+
+Other F4SE plugins can be told what SCISSORS does to an NPC, ask what it is doing to one, and tell it what a hit really was. The headers are in [include/SCISSORS](include/SCISSORS/) and need only the C++ standard library; [docs/api/Overview.md](docs/api/Overview.md) explains how to connect and links each interface's page.
+
 ### Tests
 
 Tests share `build-fast` but are built only on request:
@@ -193,6 +198,7 @@ This writes a release's two files to `build-release/package`: a `.zip` that inst
 | [data/config](data/config/) | Example settings files, references only (regenerate with `ScissorsConfigurationTests --write-examples data/config`) |
 | [data/plugin](data/plugin/), [data/Textures](data/Textures/), `data/SCISSORS.esp` | Plugin source, blood art and the built plugin |
 | `src/Main.cpp` | F4SE Query and Load, the ROCK connection and callback wiring |
+| [include/SCISSORS](include/SCISSORS/), `src/Provider.cpp`, [docs/api](docs/api/) | The public API (Events, Actors, Hits), its provider and its pages |
 | `src/NpcCollision.cpp`, `src/Havok.cpp` | NPC limb tracking and SCISSORS' own collision bodies |
 | `src/PowerArmor.cpp`, `src/PowerArmorShells.h`, [tools/build_power_armor_shells.py](tools/build_power_armor_shells.py) | Power armor wearers: suit hulls (generated from the vanilla frame and T-60 meshes) and the hand latch |
 | `src/PhysicalMelee.cpp`, `src/NativeMeleeBridge.cpp` | Physical melee and its native hit hooks |

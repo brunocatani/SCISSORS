@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Provider.h"
 #include "Dismemberments.h"
 #include "BleedOuts.h"
 #include "Blood.h"
@@ -46,6 +47,7 @@ namespace scissors::dismemberments {
                 if(!actor)return;
                 const auto form=actor->GetFormID();const auto limb=static_cast<std::uint32_t>(part);
                 blood::severed(form,limb);
+                provider::severed(form,part,!actor->IsDead(false));
                 if(armOrLeg(limb)&&!actor->IsDead(false)){death_voices::maimed(form);bleed_outs::severed(actor,limb);}
                 spdlog::info("Dismembered: actor={:08X} part={}",form,limb);
             }catch(...){}

@@ -91,6 +91,8 @@ namespace scissors {
         // (_inside, read by contact on the physics threads).
         RE::NiPoint3 _entryAxis{},_entryWound{},_entryHandTip{};
         float _peak{},_asked{};
+        // The NPC the Events interface was told this blade is in; 0 for none.
+        std::uint32_t _toldActor{};
         // Where the blade pins a living NPC it is in: his root and heading as
         // the tip broke his skin, the blade's level direction then (zero for
         // a blade nearer upright than level) and how far along it the guard
@@ -171,7 +173,10 @@ namespace scissors {
         bool target(Services&,havok::BodySample&);
         bool matches(const havok::BodySample&) const;
         bool push(Services&,const havok::BodySample&,float seconds);
-        void release(Services&,const char*);
+        // Events: the tip is past this actor's skin (a new stab, or a lodged blade taken again).
+        void told(Services&,const havok::BodySample& target,const RE::NiPoint3& wound,bool resumed);
+        // lodged: the hand let go and the blade stays in him as a loose weapon.
+        void release(Services&,const char*,bool lodged=false);
     public:
         explicit BladePenetration(std::uint32_t slot):_slot(slot){}
         // The blade is in a body: past its collision shape on the slider.

@@ -1,4 +1,5 @@
 #include "NativeMeleeBridge.h"
+#include "Provider.h"
 #include "HookSites.h"
 #include "Profile.h"
 #include "BladePolicy.h"
@@ -411,6 +412,12 @@ namespace scissors::native_melee {
         return best!=nullptr;
     }
     bool isWeaponContact(RE::Actor* actor,RE::NiAVObject* node) {return installed&&actor&&node&&weaponClash(actor,node);}
+    std::int32_t bodyPart(RE::Actor* actor,RE::NiAVObject* node) {
+        if(!installed||!actor||!node)return -1;
+        const auto index=limb(actor,node);auto* data=parts(actor);
+        const auto* part=data&&index<26?data->partArray[index]:nullptr;
+        return part&&part->data.type<26?static_cast<std::int32_t>(part->data.type):-1;
+    }
     bool apply(const Strike& strike,Damage* damage) {
         auto* player=RE::PlayerCharacter::GetSingleton();
         // Each refusal is logged: strikes are deliberate and rare.
@@ -459,6 +466,9 @@ namespace scissors::native_melee {
         hit(player,strike.target,equipIndex,nullptr);
         if(damage)*damage={context.weapon,context.limb};
         if(!context.applied)(void)refuse(!context.built?"engine-built-no-hit":context.otherTarget?"engine-hit-other-target":"impact-not-applied");
+        // A blow. A blade going into him is told by BladePenetration, not as three more blows.
+        else if(strike.phase==Phase::Contact||strike.phase==Phase::Draw)
+            provider::struck(strike.target->GetFormID(),static_cast<std::int32_t>(struck),strike.point,context.weapon,strike.unarmed?0u:strike.weaponForm,strike.weaponSlot,strike.unarmed);
         if((severs||crushes)&&context.applied) {
             // The stump, the bleed and the loud death follow the engine's dismemberment (dismemberments).
             // A slash that severs comes first: a blade never crushes (PhysicalMelee sets one or the other).

@@ -3,6 +3,7 @@
 #include "Decals.h"
 #include "HookSites.h"
 #include "Profile.h"
+#include "Provider.h"
 #include "RagdollImpacts.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
@@ -24,7 +25,8 @@ namespace scissors::actor_hits {
         Handler handler{};
         bool ready{};
         // A damage mod's token number for a hit armor fully held, sent so the engine still plays its impact (Flying_BRICKS
-        // uses 0.001): the strike left no wound.
+        // uses 0.001): the strike left no wound. A mod that binds the Hits interface says so in its note; this
+        // reads the token of one that does not.
         constexpr float kWoundlessDamage=0.01f;
         void hook(RE::Actor* target,float damage,RE::HitData* data) noexcept {
             // One pose for the whole hit: the vanilla handler's face share and
@@ -34,8 +36,15 @@ namespace scissors::actor_hits {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
             {const profile::Scope vanilla{profile::Section::HitVanilla};handler(target,damage,data);}
             QueryPerformanceCounter(&end);
-            if(damage>=kWoundlessDamage){const profile::Scope wound{profile::Section::HitWound};blood::onHit(target,data,end.QuadPart-start.QuadPart);}
-            if(target&&data)ragdoll_impacts::onHit(target,damage,*data);
+            // A damage mod may have said what this hit really was (the Hits interface): a round the
+            // armor held leaves no wound, and a hit whose number was raised to kill is sized by its own force.
+            provider::HitNote note{};
+            const bool noted=target&&data&&provider::takeHitNote(target->GetFormID(),{data->impactData.location.x,data->impactData.location.y,data->impactData.location.z},note);
+            const bool sized=noted&&note.hasEffectDamage;
+            if(damage>=kWoundlessDamage&&!(noted&&note.noWound)) {
+                const profile::Scope wound{profile::Section::HitWound};blood::onHit(target,data,end.QuadPart-start.QuadPart,sized?note.effectDamage:-1.0f);
+            }
+            if(target&&data)ragdoll_impacts::onHit(target,sized?note.effectDamage:damage,*data);
         }
     }
     bool install() {

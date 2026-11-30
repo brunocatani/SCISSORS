@@ -1,4 +1,5 @@
 #include "BleedOuts.h"
+#include "Provider.h"
 #include "DeathVoices.h"
 #include "HookSites.h"
 #include <RE/Fallout.h>
@@ -62,9 +63,14 @@ namespace scissors::bleed_outs {
         if(!slot){spdlog::warn("Bleeding out: {} NPCs already bleed; {:08X} does not",bleeds.size(),form);return;}
         slot->perSecond+=left/seconds; // a second wound adds its own bleed
         spdlog::info("Bleeding out: actor={:08X} limb={} health={:.1f} dies in about {:.1f} s",form,limb,left,left/slot->perSecond);
+        provider::bleedingStarted(form,static_cast<std::int32_t>(limb),left/slot->perSecond);
     }
 
-    void clear() noexcept {std::scoped_lock guard(lock);bleeds={};}
+    void clear() noexcept {
+        std::scoped_lock guard(lock);
+        for(const auto& b:bleeds)if(b.used)provider::bleedingEnded(b.form,false);
+        bleeds={};
+    }
 
     void update(Services& api,const rock::api::core::Snapshot& frame) noexcept {
         if(!modifyValue||frame.menuBlocking||api.settings.invincibleNpcs)return;
@@ -100,6 +106,7 @@ namespace scissors::bleed_outs {
                 // An essential or protected NPC goes down instead of dying: the bleed has done what it can.
                 spdlog::info("Bleeding out: actor={:08X} {}",due[i].form,dead?"bled to death":"bled out but cannot die");
             }
+            provider::bleedingEnded(due[i].form,actor&&actor->GetFormID()==due[i].form&&actor->IsDead(false));
             std::scoped_lock guard(lock);
             for(auto& b:bleeds)if(b.used&&b.form==due[i].form)b={};
         }

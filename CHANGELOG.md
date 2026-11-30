@@ -8,6 +8,10 @@ before installing.
 
 ### Added
 
+- Public API for other mods (`include/SCISSORS`, `docs/api`): events for what
+  SCISSORS does to an NPC (held, stabbed, struck, hit by a throw, severed,
+  bleeding out, knocked down), queries for an NPC's current state, and notes
+  by which a damage mod says what a hit really was.
 - NPC collision: hands and held weapons stop against NPCs near you, including
   animated limbs the game leaves without collision.
 - Heavy actors and power armor: robots, turrets, large creatures and NPCs in

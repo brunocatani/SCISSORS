@@ -885,7 +885,7 @@ namespace scissors::blood {
             weapon_blood::wounded(w);
         }
         // Hit thread, after the vanilla handler ran.
-        void received(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
+        void received(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks,float effectDamage) noexcept {
             vanillaTicks.fetch_add(static_cast<std::uint64_t>(vanillaHandlerTicks),std::memory_order_relaxed);raise(vanillaPeak,static_cast<std::uint64_t>(vanillaHandlerTicks));
             if(!enabled.load(std::memory_order_acquire)||!target||!data||target==RE::PlayerCharacter::GetSingleton())return;
             LARGE_INTEGER middle{},end{};QueryPerformanceCounter(&middle);
@@ -923,7 +923,9 @@ namespace scissors::blood {
                 hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
                 hit.humanHead=raceHas(target->GetVisualsRace(),{Keyword::Human,Keyword::Ghoul})&&!raceHas(target->GetVisualsRace(),{Keyword::FeralGhoul});
                 hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
-                hit.damage=std::isfinite(data->healthDamage)?std::max(0.0f,data->healthDamage):0.0f;
+                // What another mod said the hit was by its own force (provider::HitNote), else the hit's own number.
+                const float dealt=effectDamage>=0.0f?effectDamage:data->healthDamage;
+                hit.damage=std::isfinite(dealt)?std::max(0.0f,dealt):0.0f;
                 hit.spot=spotOf(static_cast<std::uint32_t>(data->damageLimb.get()));
                 hit.handgun=has(data->weapon.object?data->weapon.object->As<RE::TESObjectWEAP>():nullptr,data->weapon.instanceData.get(),{Keyword::Pistol});
                 if(opens(hit.phase))onSkin(*target,hit,random);
@@ -2671,8 +2673,8 @@ namespace scissors::blood {
         if(blood_pools::install())spdlog::info("Blood pools ready to pour");
         return true;
     }
-    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept {
-        received(target,data,vanillaHandlerTicks);
+    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks,float effectDamage) noexcept {
+        received(target,data,vanillaHandlerTicks,effectDamage);
     }
     void clearSession() noexcept {
         {std::scoped_lock lock(queueLock);queued=0;}

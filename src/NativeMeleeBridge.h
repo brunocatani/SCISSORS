@@ -69,6 +69,9 @@ namespace scissors::native_melee {
     struct Damage { float weapon{}, limb{}; };
     bool apply(const Strike&, Damage* damage = nullptr);
     bool isWeaponContact(RE::Actor*,RE::NiAVObject*);
+    // The engine's body part type (BGSBodyPartDefs) of the part this node of the actor belongs to; -1 when it
+    // maps to none or the bridge is not installed. Game thread.
+    std::int32_t bodyPart(RE::Actor*,RE::NiAVObject*);
     // A strike apply() submitted, without its borrowed pointers. The actor hit
     // processing (140E526D0, where the blood handler runs) can run after
     // apply() returns: wounds were logged 6-10 ms after their strikes

@@ -1,4 +1,5 @@
 #include "BladePenetration.h"
+#include "Provider.h"
 #include "ActiveRagdoll.h"
 #include "BladeMeasure.h"
 #include "Configuration.h"
@@ -150,7 +151,15 @@ namespace scissors {
         _contacts.value=contact;
         _contacts.busy.clear(std::memory_order_release);
     }
-    void BladePenetration::release(Services& api,const char* reason) {
+    void BladePenetration::told(Services& api,const havok::BodySample& targetBody,const RE::NiPoint3& wound,bool resumed) {
+        auto* reference=api.havok.reference(targetBody);
+        if(_toldActor||!reference||reference->GetFormType()!=RE::ENUM_FORM_ID::kACHR)return;
+        auto* actor=static_cast<RE::Actor*>(reference);
+        _toldActor=actor->GetFormID();
+        provider::bladeEntered(_toldActor,_slot,_form,native_melee::bodyPart(actor,reinterpret_cast<RE::NiAVObject*>(targetBody.identity.ownerNode)),wound,resumed);
+    }
+    void BladePenetration::release(Services& api,const char* reason,bool lodged) {
+        if(_toldActor){provider::bladeLeft(_toldActor,_slot,_form,_peak,lodged);_toldActor=0;}
         if(engaged()) {
             if(_slider.valid()) {
                 // Off the constraint owner thread the framework queues the removal.
@@ -242,17 +251,19 @@ namespace scissors {
         opened(axis,math::localPointToWorld(targetBody.world,_skinLocal),math::localPointToWorld(fromApi(frame.requestedWeapon),_blade.tipLocal));
         _physicsFailed.store(StepFailure::None,std::memory_order_release);api.native->activateWeapon(api.owner,_slot);
         spdlog::info("BLADE resumed: slot={} target={} depth={:.1f}gu after={}ms",_slot,_contact.target.body,_reached-_skinGap,now-_lodge.milliseconds);
+        told(api,targetBody,math::localPointToWorld(targetBody.world,_skinLocal),true);
         _lodge={};
         return true;
     }
     void BladePenetration::retire(Services& api) {
         // Let go while in him: ROCK keeps the loose blade lodged (the mark we
         // sent this frame); remember it for when the hand takes it again.
-        if(engaged()&&_lodgeMarked&&_contact.valid) {
+        const bool lodged=engaged()&&_lodgeMarked&&_contact.valid;
+        if(lodged) {
             _lodge={true,_form,milliseconds(),_contact,_entry,math::composeTransforms(math::invertTransform(_lastTarget),_lastPhysical),
                 _reached,_skinGap,_exitDepth,_entrySpeed,_skinLocal,_part,_stage};
         }
-        release(api,"weapon-retired");_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
+        release(api,"weapon-retired",lodged);_anchor.retire(api.havok);_blade={};_world=0;_generation=0;
         _source=_weapon=ni::kInvalidBody;
     }
     void BladePenetration::update(Services& api,const ni::WeaponFrame& frame,ni::WeaponCommand& output,Insertion& insertion) {
@@ -549,7 +560,7 @@ namespace scissors {
         // The tip breaking the skin strikes once, as it went in (PhysicalMelee
         // skips it when the stroke's own contact already struck him).
         if(axial&&_stage==Stage::Gap&&inSkin>0) {
-            _stage=Stage::Skin;
+            _stage=Stage::Skin;told(api,targetBody,skin,false);
             event((std::max)(physical_melee::damageScale(physical_melee::Kind::Pierce,_entrySpeed),kEntryMinimumDamageScale),"entry",native_melee::Phase::Entry);
         } else if(axial&&_stage==Stage::Skin&&inSkin>=(std::min)(penetration.deepDepthMeters*perMeter,depth)) {
             _stage=Stage::Deep;event(penetration.deepDamageScale,"deep",native_melee::Phase::Deep);

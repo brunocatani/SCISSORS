@@ -1,4 +1,5 @@
 #include "ThrownHits.h"
+#include "Provider.h"
 #include "HookSites.h"
 #include "ActiveRagdoll.h"
 #include "Blood.h"
@@ -162,6 +163,9 @@ namespace scissors::thrown_hits {
             if(!active_ragdoll::owns(&target))hit->stagger=kSmallStagger;
             resolve(hit,1,nullptr,nullptr);
             flags(hit);
+            provider::thrownHit(target.GetFormID(),static_cast<std::int32_t>(limb),
+                {hit->impactData.location.x,hit->impactData.location.y,hit->impactData.location.z},hit->healthDamage,
+                source.GetObjectReference()?source.GetObjectReference()->GetFormID():0u);
             spdlog::info("THROWN hit: ref={:08X} item={:08X} kind={} target={:08X} limb={} located={:.2f} speed={:.2f}m/s mass={:.2f} weaponDamage={:.1f} base={:.1f} health={:.1f} limbDamage={:.1f} flags={:X} stagger={} contact=({:.1f},{:.1f},{:.1f}) at=({:.1f},{:.1f},{:.1f})",
                 source.GetFormID(),source.GetObjectReference()?source.GetObjectReference()->GetFormID():0u,thrown_policy::name(item.kind),target.GetFormID(),static_cast<std::int32_t>(limb),located,
                 speed/thrown_policy::kGamePerMeter,objectMass,item.weaponDamage,base,hit->healthDamage,hit->targetedLimbDamage,hit->flags.underlying(),static_cast<std::int32_t>(hit->stagger.underlying()),

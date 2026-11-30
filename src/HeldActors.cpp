@@ -1,4 +1,6 @@
 #include "HeldActors.h"
+#include "Provider.h"
+#include "NativeMeleeBridge.h"
 #include "ActiveRagdoll.h"
 #include "ActorMovement.h"
 #include "Profile.h"
@@ -141,6 +143,7 @@ namespace scissors::held_actors {
         if(!movement::knockDown(actor,source,force))return;
         if(auto* held=find(actor->GetFormID()))held->grabbedSeconds=(std::min)(held->grabbedSeconds+kKnockdownGrabSeconds,kMaxGrabSeconds);
         spdlog::info("Held NPC {:08X} knocked down: {} force={:.1f}",actor->GetFormID(),reason,force);
+        provider::knockedDown(actor->GetFormID(),force);
     }
     void Runtime::releaseHand(Services& api,const grab::HandInteractionState& state) noexcept {
         grab::ForceReleaseRequest request{};request.hand=state.hand;request.targetFormId=state.targetFormId;request.targetBodyId=state.primaryBodyId;
@@ -150,6 +153,7 @@ namespace scissors::held_actors {
     }
     void Runtime::clear() noexcept {
         for(auto& held:_held)release(held);
+        for(std::uint32_t i=0;i<_hands.size();++i)if(_hands[i].toldForm)provider::released(_hands[i].toldForm,i);
         _held={};_hands={};_footCooldown=0;
     }
 
@@ -176,6 +180,16 @@ namespace scissors::held_actors {
             const bool holding=api.grab->getHandInteractionState(api.owner,handOf(i),&state)==Status::Ok&&
                 (state.flags&static_cast<std::uint32_t>(grab::HandInteractionFlag::Valid))&&state.phase==grab::HandInteractionPhase::Holding;
             auto* actor=holding?liveActor(state.targetFormId):nullptr;
+            // Events: this hand took a living NPC, or no longer holds the one it had.
+            if(const std::uint32_t now=actor?state.targetFormId:0u;now!=motion.toldForm) {
+                if(motion.toldForm)provider::released(motion.toldForm,static_cast<std::uint32_t>(i));
+                if(now) {
+                    havok::BodySample limb{};
+                    auto* node=api.read(state.primaryBodyId,limb)?reinterpret_cast<RE::NiAVObject*>(limb.identity.ownerNode):nullptr;
+                    provider::held(now,static_cast<std::uint32_t>(i),native_melee::bodyPart(actor,node));
+                }
+                motion.toldForm=now;
+            }
             // Evidence, once per hand and NPC: the hand holds a live NPC the
             // active ragdoll does not drive, so nothing here takes him along.
             if(actor&&!active_ragdoll::owns(actor)&&motion.unownedForm!=state.targetFormId) {

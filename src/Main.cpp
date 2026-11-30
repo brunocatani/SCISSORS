@@ -31,6 +31,7 @@
 #include "WeaponBlood.h"
 #include "WorldPaint.h"
 #include "ModsConfigClient.h"
+#include "Provider.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <Windows.h>
@@ -101,6 +102,8 @@ namespace scissors {
             // The first frame of a loaded or new game: what remembers the old session's actors goes.
             if(_sessionChanged.exchange(false,std::memory_order_acq_rel)) {
                 blood::clearSession();bleed_outs::clear();thrown_hits::clear();death_voices::clearSession();
+                // Last: what the lines above raised belongs to the old game too.
+                provider::clearSession();
                 spdlog::info("Session changed: blood, pools, bleed-outs, throws and death verdicts of the old game cleared");
             }
             // The log is buffered once frames run: a flush for every info line
@@ -140,6 +143,8 @@ namespace scissors {
             {const profile::Scope bleeding{profile::Section::BleedOuts};bleed_outs::update(_services,frame);}
             _npcs.draw(_services);
             _services.draw.flush();
+            // Other mods hear this frame's events here, outside every SCISSORS lock and physics step.
+            provider::dispatch();
             if(!_registered)registerExtension();
         }
         void registerExtension() {

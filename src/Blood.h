@@ -20,7 +20,7 @@ namespace scissors::blood {
     bool install(); // load time, after actor_hits::install and decals::install
     // Hit thread: one hit on an actor, after the vanilla handler, which took
     // vanillaHandlerTicks (QueryPerformanceCounter) for the profile report.
-    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks) noexcept;
+    void onHit(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks,float effectDamage=-1.0f) noexcept;
     // Game data ready: binds the wound texture sets of SCISSORS.esp.
     void bindArt() noexcept;
     void enable(bool value) noexcept;
