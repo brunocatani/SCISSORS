@@ -520,16 +520,9 @@ namespace scissors::surface_paint {
                     c->RSSetViewports(saved.viewportCount,saved.viewports);
                 }
                 if(timing)c->End(timer.at[1]);
-                c->OMSetRenderTargets(3,targets,depth);
-                c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
-                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
-                c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
-                ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
-                c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
-                // Read beside the read-only DSV bound above; taken off again before
-                // SavedState binds the engine's (writable) depth back.
-                c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
+                // The scene depth is read beside the read-only DSV; its view is
+                // taken off again before SavedState binds the engine's (writable) depth back.
+                bindBodies(c,targets,depth);
                 refreshFlesh();
                 // The scene depth was written through the viewport's depth range
                 // (0.01..1 here, first person taking 0..0.01): sceneBehind undoes it.
@@ -874,13 +867,7 @@ namespace scissors::surface_paint {
                 bytesAt(kDepthMapRead,kDepthMapBytes.data(),kDepthMapBytes.size())&&
                 hook_sites::callable(base+kSelector,kSelectorBytes);
             if(!valid){spdlog::error("Surface paint binary preflight failed; surface paint is off");return false;}
-            if(!compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)||
-                !compile(kItemVertexShader,sizeof(kItemVertexShader)-1,"SCISSORS item paint VS","vs_5_0",itemCode)||
-                !compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)||
-                !compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)||
-                !compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode)||
-                !compile(kHairShader,sizeof(kHairShader)-1,"SCISSORS hair PS","ps_5_0",hairCode)||
-                !compile(kStrandShader,sizeof(kStrandShader)-1,"SCISSORS strand PS","ps_5_0",strandCode))return false;
+            if(!compileShaders())return false;
             dynamicShapes=bytesAt(kDynamicBind+0x1A,kStampBytes.data(),kStampBytes.size())&&bytesAt(kDynamicBind+0x84,kBufferBytes.data(),kBufferBytes.size())&&
                 bytesAt(kDynamicBind+0xC8,kOffsetBytes.data(),kOffsetBytes.size())&&bytesAt(kDynamicBind+0xEB,kBindBufferBytes.data(),kBindBufferBytes.size());
             if(!dynamicShapes)spdlog::error("Surface paint: the dynamic shape stream did not verify; heads are not painted");

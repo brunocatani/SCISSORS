@@ -532,5 +532,33 @@ namespace scissors::surface_paint {
             }
             release(errors);return true;
         }
+        // Every paint shader, compiled into the blobs create() and layoutFor()
+        // read. False, logged, when one does not compile.
+        bool compileShaders() {
+            return compile(kVertexShader,sizeof(kVertexShader)-1,"SCISSORS paint VS","vs_5_0",vertexCode)&&
+                compile(kItemVertexShader,sizeof(kItemVertexShader)-1,"SCISSORS item paint VS","vs_5_0",itemCode)&&
+                compile(kPixelShader,sizeof(kPixelShader)-1,"SCISSORS paint PS","ps_5_0",pixelCode)&&
+                compile(kHoleShader,sizeof(kHoleShader)-1,"SCISSORS hole PS","ps_5_0",holeCode)&&
+                compile(kInteriorShader,sizeof(kInteriorShader)-1,"SCISSORS interior PS","ps_5_0",interiorCode)&&
+                compile(kHairShader,sizeof(kHairShader)-1,"SCISSORS hair PS","ps_5_0",hairCode)&&
+                compile(kStrandShader,sizeof(kStrandShader)-1,"SCISSORS strand PS","ps_5_0",strandCode);
+        }
+        // What the bodies' marks and holes draw with, bound once before the
+        // shapes (drawShape): the G-buffer's albedo, material and specular
+        // targets with the scene's read-only depth, the marks' blend, depth and
+        // raster states, the skinned vertex shader and the marks' pixel shader,
+        // the bone and paint constant buffers, and the scene depth's view
+        // (pass.sceneDepth) the marks and holes read. The camera and stereo
+        // buffers (b12, b8) are the owner's.
+        void bindBodies(ID3D11DeviceContext* c,ID3D11RenderTargetView* const* targets,ID3D11DepthStencilView* readOnlyDepth) {
+            c->OMSetRenderTargets(3,targets,readOnlyDepth);
+            c->OMSetBlendState(gpu.blend,nullptr,0xFFFFFFFF);c->OMSetDepthStencilState(gpu.depth,0);c->RSSetState(gpu.raster);
+            c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c->VSSetShader(gpu.vs,nullptr,0);c->PSSetShader(gpu.ps,nullptr,0);
+            c->GSSetShader(nullptr,nullptr,0);c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
+            ID3D11Buffer* ours[2]{gpu.bones,gpu.stains};
+            c->VSSetConstantBuffers(10,2,ours);c->PSSetConstantBuffers(11,1,&gpu.stains);
+            c->PSSetShaderResources(kSceneDepthSlot,1,&pass.sceneDepth);
+        }
     }
 }
