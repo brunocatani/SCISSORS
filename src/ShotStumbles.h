@@ -127,7 +127,8 @@ namespace scissors::stumbles {
             std::array<Tether,static_cast<std::size_t>(Holder::Count)> tethers{};
             RE::NiPoint3 tether{},tetherVelocity{};
             float face{},stanceHeading{};
-            bool held{},faces{};
+            // firm: a blade holds him (kFirmSlackGame).
+            bool held{},faces{},firm{};
             // His own walk: his animation is told to walk (latched on his
             // pace), its legs carry him, how long the other answer has stood,
             // the plan's share of his legs (eased), and the evidence: time

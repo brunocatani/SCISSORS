@@ -65,6 +65,10 @@ namespace scissors::stumbles {
         // what a yank feels of his weight. A wish lapses kHoldLapseSeconds
         // after the holder last gave it.
         constexpr float kHoldSlackGame=6.0f,kHoldGain=5.0f,kHoldAccelGame=600.0f,kHoldMaxGame=350.0f,kHoldLapseSeconds=0.1f;
+        // A blade in him gives nothing: with a hand's slack and gain his root
+        // had moved the blade's whole tear-out distance before the hold began
+        // to bring it back, so he walked and turned out from under the blade.
+        constexpr float kFirmSlackGame=1.5f,kFirmGain=12.0f;
         // The root keeps up with a held body at a run.
         constexpr float kMaxHeldRootGame=420.0f;
         // A held body is taken along at a speed that lasts, so he walks
@@ -347,11 +351,12 @@ namespace scissors::stumbles {
         if(body.held) {
             // Drawn to where the holders want his root, as fast as that place
             // moves; within the slack he only loses what speed he has.
-            const auto off=flat(body.tether-body.centre);const float far=length(off),past=far-kHoldSlackGame;
+            const float slack=body.firm?kFirmSlackGame:kHoldSlackGame,gain=body.firm?kFirmGain:kHoldGain;
+            const auto off=flat(body.tether-body.centre);const float far=length(off),past=far-slack;
             RE::NiPoint3 wanted{};
             if(past>0.0f) {
-                const float closing=(std::min)({past*kHoldGain,std::sqrt(2.0f*kHoldAccelGame*past),kHoldMaxGame});
-                wanted=off*(closing/far)+body.tetherVelocity*(std::min)(1.0f,past/kHoldSlackGame);
+                const float closing=(std::min)({past*gain,std::sqrt(2.0f*kHoldAccelGame*past),kHoldMaxGame});
+                wanted=off*(closing/far)+body.tetherVelocity*(std::min)(1.0f,past/slack);
                 if(const float size=length(wanted);size>kHoldMaxGame)wanted*=kHoldMaxGame/size;
             }
             const auto change=wanted-body.velocity;const float size=length(change),most=kHoldAccelGame*delta;
@@ -594,7 +599,9 @@ namespace scissors::stumbles {
             if(!begin(*body,actor,false,"hold")){*body={};return false;}
         }
         body->tethers[static_cast<std::size_t>(holder)]={flat(root),flat(velocity),0.0f};
-        if(holder==Holder::Hands){body->faces=face!=nullptr;if(face)body->face=*face;}
+        // The hands say each update whether he turns to a heading; a blade only ever gives one.
+        if(face){body->faces=true;body->face=*face;}
+        else if(holder==Holder::Hands)body->faces=false;
         // A body on its way out (caught himself, or let go a moment ago) is taken again.
         body->ending=false;
         return true;
@@ -609,9 +616,11 @@ namespace scissors::stumbles {
             if(!actor||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=body.root){end(body,nullptr,"no longer an active ragdoll");continue;}
             // The holders that still have him, and the mean of what they want.
             RE::NiPoint3 wanted{},wantedVelocity{};float live=0.0f;
-            for(auto& tether:body.tethers) {
+            body.firm=false;
+            for(std::size_t i=0;i<body.tethers.size();++i) {
+                auto& tether=body.tethers[i];
                 tether.age+=delta;
-                if(tether.age<=kHoldLapseSeconds){wanted+=tether.root;wantedVelocity+=tether.velocity;live+=1.0f;}
+                if(tether.age<=kHoldLapseSeconds){wanted+=tether.root;wantedVelocity+=tether.velocity;live+=1.0f;body.firm|=i!=static_cast<std::size_t>(Holder::Hands);}
             }
             const bool was=body.held;
             body.held=live>0.0f;

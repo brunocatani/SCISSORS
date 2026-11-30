@@ -304,8 +304,10 @@ namespace scissors::blade
 
     // A blade leaves him by being drawn back along itself (withdrawn). The
     // hand off the blade's line tears it out only when it stays past the
-    // tear-out distance, or turned more than kTearOutCosine off the blade,
-    // for the tear-out time, and both grow with the tip's depth past his
+    // tear-out distance, or turned kTearOutTurn further off the blade than it
+    // stood when the blade went in (an impact turns the blade before it
+    // enters, and that much is not the hand's wrench), for the tear-out
+    // time, and both grow with the tip's depth past his
     // skin: a tip barely in is flicked out, a blade well in stays through his
     // flinch, his step and his fall (Blade & Sorcery lets a blade wobble at
     // the skin and locks it as it goes deeper). In seconds, never frames:
@@ -313,15 +315,17 @@ namespace scissors::blade
     // because the stabbed limb moves under the blade faster than that.
     // Short of the tear, the hand pushes a dynamic limb with up to
     // kPushMaxNewtons, kPushNewtonsPerMeter of lateral lead, against his own
-    // motors.
+    // motors: enough to carry the stabbed limb with the blade (150 N at
+    // 1500 N/m let him carry the blade instead).
     inline constexpr float kTearOutGame = 8.0f;             // at the skin, about 11 cm
     inline constexpr float kTearOutGamePerDepth = 1.5f;     // more per game unit of depth
     inline constexpr float kTearOutSeconds = 0.12f;         // at the skin
     inline constexpr float kTearOutSecondsPerDepth = 0.05f; // more per game unit of depth
     inline constexpr float kTearOutMaximumSeconds = 0.75f;
     inline constexpr float kTearOutCosine = 0.766f; // cos 40 degrees
-    inline constexpr float kPushNewtonsPerMeter = 1500.0f;
-    inline constexpr float kPushMaxNewtons = 150.0f;
+    inline constexpr float kTearOutTurn = 0.698f;   // 40 degrees, radians
+    inline constexpr float kPushNewtonsPerMeter = 5000.0f;
+    inline constexpr float kPushMaxNewtons = 500.0f;
     // depthGame: the tip's depth past the skin, game units (negative before it).
     inline float tearOutDistance(float depthGame)
     {
@@ -378,15 +382,18 @@ namespace scissors::blade
         return std::isfinite(along) && std::isfinite(across) && along < rule.along + 1.0e-4f && across < rule.across;
     }
 
-    // Blade & Sorcery's held penetration dampers, our starting values:
-    // DaggerPierce pushes in against 500 and pulls out against 250,
-    // SwordPierce 1000 and 500 (N per m/s). The slider's axial friction is
-    // the damper times the blade's axial speed, so resistance grows with speed.
+    // The held blade's axial dampers, N per m/s: the slider's axial friction
+    // is the damper times the blade's axial speed, so resistance grows with
+    // speed. A fifth of Blade & Sorcery's (DaggerPierce 500 in and 250 out,
+    // SwordPierce 1000 and 500), which are sized for its hand joints: ROCK's
+    // weapon drive holds a blade with about 500 N per kilogram, so those
+    // stopped it near 1 m/s under a hand thrusting at 3 to 5, and logged
+    // stabs sank a third as deep as the hand went.
     struct Resistance { float in; float out; };
     inline Resistance resistance(Family weaponFamily)
     {
-        return weaponFamily == Family::Switchblade || weaponFamily == Family::Knife ? Resistance{ 500.0f, 250.0f } :
-            Resistance{ 1000.0f, 500.0f };
+        return weaponFamily == Family::Switchblade || weaponFamily == Family::Knife ? Resistance{ 100.0f, 50.0f } :
+            Resistance{ 200.0f, 100.0f };
     }
 
     // Blade & Sorcery's human ragdoll parts: a pierce past the part's deep

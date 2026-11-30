@@ -42,6 +42,7 @@ namespace scissors {
     }
     void BladePenetration::opened(const RE::NiPoint3& axis,const RE::NiPoint3& wound,const RE::NiPoint3& handTip) {
         _entryAxis=axis;_entryWound=wound;_entryHandTip=handTip;_peak=_asked=_reached-_skinGap;_enteredAt=milliseconds();
+        _pin={};_entryTurn=-1.0f;
         _others.store(0,std::memory_order_relaxed);_otherBody.store(ni::kInvalidBody,std::memory_order_relaxed);
         _inside.store(_contact.target.body,std::memory_order_release);
     }
@@ -493,8 +494,11 @@ namespace scissors {
             const float along=blade::dot(offset,axis);
             lateral={offset.x-axis.x*along,offset.y-axis.y*along,offset.z-axis.z*along};
             lateralDistance=std::sqrt(blade::dot(lateral,lateral));
+            // The hand's blade against the blade in him, radians, past what it stood at as it went in.
             RE::NiPoint3 requestedAxis{};
-            const bool turned=blade::axisWorld(_blade,requested,requestedAxis)&&blade::dot(requestedAxis,axis)<blade::kTearOutCosine;
+            const float turn=blade::axisWorld(_blade,requested,requestedAxis)?std::acos(std::clamp(blade::dot(requestedAxis,axis),-1.0f,1.0f)):0.0f;
+            if(_entryTurn<0.0f)_entryTurn=turn;
+            const bool turned=turn>_entryTurn+blade::kTearOutTurn;
             const bool off=(std::isfinite(lateralDistance)&&lateralDistance>tearDistance)||turned;
             _offLine=off?_offLine+(timed?delta:0.0f):0.0f;
             if(_offLine>=blade::tearOutSeconds(inSkin)) {
@@ -506,12 +510,26 @@ namespace scissors {
         // Past his skin the blade holds him as a hand on a limb does: his
         // balance keeps his root where the wound stays on the hand's blade
         // (stumbles::Runtime::hold), so he neither walks nor runs off it and
-        // goes where the blade takes him. Only the hand moves the blade along
-        // itself. A hand faster than his feet still tears it out (above).
+        // goes where the blade takes him. Along the blade he stays where it
+        // went in (a blade across his footing: _pin.axis): he cannot step
+        // onto it or back off it, the hand alone moves the blade along
+        // itself, and only the guard, pushed past the blade's depth, moves
+        // him on. He keeps the heading he was stabbed at, so he cannot turn
+        // the blade out of the hand. A hand faster than his feet still tears
+        // it out (above).
         if(axial&&inSkin>0&&_stage>=Stage::Skin&&api.balance&&std::isfinite(lateralDistance))
             if(auto* reference=api.havok.reference(targetBody);reference&&reference->GetFormType()==RE::ENUM_FORM_ID::kACHR) {
                 auto* actor=static_cast<RE::Actor*>(reference);
-                (void)api.balance->hold(actor,_slot==0?stumbles::Holder::BladeRight:stumbles::Holder::BladeLeft,sum(actor->GetPosition(),lateral),{});
+                const auto root=actor->GetPosition();
+                if(!_pin.valid) {
+                    _pin={true,root,{},actor->data.angle.z,0.0f};
+                    if(const RE::NiPoint3 level{axis.x,axis.y,0.0f};blade::dot(level,level)>=0.25f)(void)blade::normalized(level,_pin.axis);
+                }
+                const float moved=blade::dot(blade::difference(root,_pin.root),_pin.axis);
+                if(const float past=command.requestedDepth-limit;past>0.0f)_pin.pushed=(std::max)(_pin.pushed,moved+past*blade::dot(axis,_pin.axis));
+                const auto aside=blade::difference(lateral,scaled(_pin.axis,blade::dot(lateral,_pin.axis)));
+                const auto wanted=sum(sum(root,aside),scaled(_pin.axis,_pin.pushed-moved));
+                (void)api.balance->hold(actor,_slot==0?stumbles::Holder::BladeRight:stumbles::Holder::BladeLeft,wanted,{},&_pin.heading);
             }
         _pushing=false;
         if(axial&&inSkin>0&&(targetBody.flags&6)==2&&std::isfinite(lateralDistance)&&lateralDistance>0.05f) {

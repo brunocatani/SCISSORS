@@ -91,6 +91,13 @@ namespace scissors {
         // (_inside, read by contact on the physics threads).
         RE::NiPoint3 _entryAxis{},_entryWound{},_entryHandTip{};
         float _peak{},_asked{};
+        // Where the blade pins a living NPC it is in: his root and heading as
+        // the tip broke his skin, the blade's level direction then (zero for
+        // a blade nearer upright than level) and how far along it the guard
+        // has pushed him since. Set on the first hold of a stab.
+        struct Pin {bool valid{};RE::NiPoint3 root{},axis{};float heading{},pushed{};} _pin;
+        // The hand's blade against the blade in him as it went in, radians; negative until read.
+        float _entryTurn{-1.0f};
         std::uint64_t _enteredAt{};
         std::atomic<std::uint32_t> _inside{ni::kInvalidBody},_others{0},_otherBody{ni::kInvalidBody};
         void opened(const RE::NiPoint3& axis,const RE::NiPoint3& wound,const RE::NiPoint3& handTip);
