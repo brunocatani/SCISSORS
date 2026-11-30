@@ -2254,6 +2254,8 @@ namespace scissors::blood {
             auto* actor=bone!=kNoStump?woundable(target):nullptr;
             wound_bones::Bones bones{};
             if(!actor||!wound_bones::of(*actor,bones)||!bones[bone])return;
+            // The pool under him takes the stump's blood whether or not a jet can start.
+            blood_pools::severed(*actor,bones[bone]->world.translate);
             if(siteCount==sites.size()){++sitesLost;return;}
             sites[siteCount++]={.victim=target,.bone=bone,.local=Vec{0.0f,0.0f,0.0f},.normal=Vec{1.0f,0.0f,0.0f},
                 .start=now,.size=2.0f,.phase=spatter.next(),.jet=true,.stream=nextStream++};

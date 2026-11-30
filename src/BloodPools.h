@@ -24,6 +24,10 @@ namespace scissors::blood_pools {
     // A bleeding wound on an actor: the world point on his skin now and the
     // blood it lets out, in cubic game units.
     void wounded(RE::Actor& actor,const RE::NiPoint3& point,float volume) noexcept;
+    // A stump: the world point where a head, arm or leg was cut off. It pours
+    // far faster than a wound (most of it within its jet's ten seconds) and
+    // lets out more than a body's wounds can, so the pool under it grows fast.
+    void severed(RE::Actor& actor,const RE::NiPoint3& point) noexcept;
     // Steps every pool. Raycasts come out of the caller's per-frame budget;
     // blood turned off removes every pool.
     void update(Services& services,const rock::api::core::Snapshot& frame,std::uint32_t& raycasts,bool enabled) noexcept;

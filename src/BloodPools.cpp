@@ -133,8 +133,13 @@ namespace scissors::blood_pools {
         }
 
         // Volumes are cubic game units: a litre is about 343.
-        constexpr float kMaximumVolume=1000.0f;   // what one body lets out, about 2.9 litres
+        constexpr float kMaximumVolume=1000.0f;   // what one body's wounds let out, about 2.9 litres
         constexpr float kBleedSeconds=18.0f;      // time constant of a wound's flow once he lies still
+        // A stump (a lost head, arm or leg) is an open artery: it pours as its
+        // jet does, most of it within the jet's ten seconds, and lets out more
+        // than any wound, up to about all the blood a body has (5 litres).
+        constexpr float kStumpVolume=800.0f,kStumpSeconds=2.5f,kSeveredVolume=1750.0f;
+        constexpr float kPouredAfter=4.0f;        // time constants after which a source has let out its blood
         constexpr float kStillSpeed=1.2f;         // torso units per check that count as lying still
         // A body killed outright hangs in his last pose for a moment before
         // the engine's death ragdoll drops him, so the pool waits for both.
@@ -142,7 +147,8 @@ namespace scissors::blood_pools {
         // A body that moves off within this long of its pool starting was
         // still falling: the pool goes and starts again where he comes to rest.
         constexpr float kRestartSeconds=3.0f;
-        struct Wound {std::int8_t bone{-1};Vec offset{};float volume{};};
+        // seconds: the time constant its blood pours with (a wound's or a stump's).
+        struct Wound {std::int8_t bone{-1};Vec offset{};float volume{};float seconds{kBleedSeconds};};
         struct Victim {
             std::uint32_t form{};std::array<Wound,12> wounds{};std::size_t count{};float volume{};
             Vec torso{};double stillSince{},deadSince{},nextCheck{},lastWound{};bool pooled{};
@@ -184,7 +190,9 @@ namespace scissors::blood_pools {
         constexpr float kDropDistance=8000.0f;
         enum class Ground : std::uint8_t {Floor,Wall,Void};
 
-        struct Source {int cell{};float volume{};float released{};};
+        // A source lets its volume out exponentially with its own time constant
+        // (seconds), counted from the pool clock at which it opened (start).
+        struct Source {int cell{};float volume{};float released{};float seconds{kBleedSeconds};float start{};};
         struct Pool {
             std::uint32_t victim{};Vec origin{};Vec torso{};
             std::array<float,kSamples*kSamples> sampleZ{};std::array<Ground,kSamples*kSamples> sampleKind{};int sampled{};
@@ -193,6 +201,7 @@ namespace scissors::blood_pools {
             std::array<Source,16> sources{};std::size_t sourceCount{};
             double created{},simulationStart{},lastBuild{},quietSince{};float clock{},accumulated{};
             float movedSinceBuild{},dripped{},poured{};
+            float pouredAt{};   // the pool clock at which its last source has let out its blood
             bool simulating{},settled{},sourcesStopped{};
             // Set by advance() when a redraw is wanted; overdue is how far past its interval it is.
             bool buildWanted{};double overdue{};
@@ -279,11 +288,21 @@ namespace scissors::blood_pools {
                 }
             return best;
         }
-        void addSource(Pool& pool,const Vec& world,float volume) {
+        // Blood that starts pouring now, at the pool's clock. A source already
+        // pouring into that cell at the same rate takes it, scaled so that
+        // what it has left to let out grows by this volume; one nearly spent
+        // is left alone and the blood gets a source of its own.
+        void addSource(Pool& pool,const Vec& world,float volume,float bleedSeconds) {
             const int cell=floorNear(pool,world);
             if(cell<0||volume<=0.0f)return;
-            for(std::size_t i=0;i<pool.sourceCount;++i)if(pool.sources[i].cell==cell){pool.sources[i].volume+=volume;return;}
-            if(pool.sourceCount<pool.sources.size())pool.sources[pool.sourceCount++]={cell,volume,0.0f};
+            pool.pouredAt=std::max(pool.pouredAt,pool.clock+bleedSeconds*kPouredAfter);
+            for(std::size_t i=0;i<pool.sourceCount;++i) {
+                auto& source=pool.sources[i];
+                if(source.cell!=cell||source.seconds!=bleedSeconds)continue;
+                const float remaining=std::exp(-(pool.clock-source.start)/source.seconds);
+                if(remaining>0.05f){source.volume+=volume/remaining;return;}
+            }
+            if(pool.sourceCount<pool.sources.size())pool.sources[pool.sourceCount++]={cell,volume,0.0f,bleedSeconds,pool.clock};
             else pool.sources[pool.sourceCount-1].volume+=volume;
         }
 
@@ -322,7 +341,7 @@ namespace scissors::blood_pools {
             for(std::size_t w=0;w<victim.count;++w) {
                 const auto& wound=victim.wounds[w];
                 auto* bone=wound.bone>=0?bones[static_cast<std::size_t>(wound.bone)]:nullptr;
-                if(bone)addSource(pool,toWorld(bone->world,wound.offset),wound.volume);
+                if(bone)addSource(pool,toWorld(bone->world,wound.offset),wound.volume,wound.seconds);
             }
         }
 
@@ -336,7 +355,7 @@ namespace scissors::blood_pools {
             if(!pool.sourcesStopped)
                 for(std::size_t s=0;s<pool.sourceCount;++s) {
                     auto& source=pool.sources[s];
-                    const float out=source.volume*(std::exp(-before/kBleedSeconds)-std::exp(-pool.clock/kBleedSeconds));
+                    const float out=source.volume*(std::exp(-std::max(0.0f,before-source.start)/source.seconds)-std::exp(-(pool.clock-source.start)/source.seconds));
                     source.released+=out;pool.poured+=out;
                     pool.depth[source.cell]+=out/(kCell*kCell);
                 }
@@ -609,7 +628,7 @@ namespace scissors::blood_pools {
                     if(moved>0.01f)pool.quietSince=now;
                 }
                 simulationMicroseconds+=microsecondsSince(start);
-                const bool poured=pool.sourcesStopped||pool.clock>kBleedSeconds*4.0f;
+                const bool poured=pool.sourcesStopped||pool.clock>pool.pouredAt;
                 if((poured&&now-pool.quietSince>2.0)||age>kLongestSimulation) {
                     pool.simulating=false;pool.settled=true;pool.lastBuild=0.0;
                     spdlog::info("Blood pool for {:08X} settled after {:.1f}s: poured {:.0f} units^3, dripped {:.0f}",pool.victim,age,pool.poured,pool.dripped);
@@ -812,40 +831,41 @@ namespace scissors::blood_pools {
         }catch(...){spdlog::error("Blood pool preflight failed; blood pools disabled");return false;}
     }
 
-    void wounded(RE::Actor& actor,const RE::NiPoint3& point,float volume) noexcept {
+    // Blood a body lets out at `point`, pouring with the time constant
+    // `bleedSeconds`, as long as the body has let out less than `most`.
+    static void take(RE::Actor& actor,const RE::NiPoint3& point,float volume,float bleedSeconds,float most) noexcept {
         if(!ready||volume<=0.0f)return;
         try {
             Bones bones{};
             const auto form=actor.GetFormID();
             if(!bonesOf(actor,bones)){spdlog::warn("Blood pool wound on {:08X} skipped: his skeleton has no {}",form,kBones[kTorsoBone]);return;}
             Victim* victim=victimOf(form,true);
-            const float room=std::max(0.0f,kMaximumVolume-victim->volume);
+            const float room=std::max(0.0f,most-victim->volume);
             volume=std::min(volume,room);
             if(volume<=0.0f)return;
             victim->volume+=volume;victim->lastWound=seconds();
             const std::size_t nearest=wound_bones::nearest(bones,point);
             const Vec toBone=sub(point,bones[nearest]->world.translate);const float best=dot(toBone,toBone);
             const Vec offset=toLocal(bones[nearest]->world,point);
-            spdlog::info("Blood pool wound on {:08X}: {} at {:.1f} units, {:.0f} units^3 (body {:.0f}){}",form,kBones[nearest],std::sqrt(best),volume,victim->volume,
-                victim->pooled?", into his pool":"");
-            // A corpse already pouring takes the new wound into its pool.
+            spdlog::info("Blood pool {} on {:08X}: {} at {:.1f} units, {:.0f} units^3 (body {:.0f}){}",bleedSeconds<kBleedSeconds?"stump":"wound",form,kBones[nearest],
+                std::sqrt(best),volume,victim->volume,victim->pooled?", into his pool":"");
             if(victim->pooled) {
-                if(Pool* pool=poolOf(form);pool&&pool->simulating&&!pool->sourcesStopped) {
-                    // The new blood starts at the pool's clock: scale it so its
-                    // remaining release equals the wound's volume.
-                    const float remaining=std::exp(-pool->clock/kBleedSeconds);
-                    if(remaining>0.05f)addSource(*pool,point,volume/remaining);
-                }
-                return;
+                Pool* pool=poolOf(form);
+                if(!pool||pool->settled||pool->sourcesStopped)return;
+                // A corpse already pouring takes the new blood into its pool, from now.
+                if(pool->simulating){addSource(*pool,point,volume,bleedSeconds);return;}
+                // Its ground is still being sampled: the blood waits with his other wounds.
             }
             for(std::size_t w=0;w<victim->count;++w) {
                 auto& wound=victim->wounds[w];
-                if(wound.bone==static_cast<std::int8_t>(nearest)&&dot(sub(wound.offset,offset),sub(wound.offset,offset))<4.0f*4.0f){wound.volume+=volume;return;}
+                if(wound.bone==static_cast<std::int8_t>(nearest)&&wound.seconds==bleedSeconds&&dot(sub(wound.offset,offset),sub(wound.offset,offset))<4.0f*4.0f){wound.volume+=volume;return;}
             }
-            if(victim->count<victim->wounds.size())victim->wounds[victim->count++]={static_cast<std::int8_t>(nearest),offset,volume};
-            else victim->wounds[victim->count-1].volume+=volume;
+            if(victim->count<victim->wounds.size())victim->wounds[victim->count++]={static_cast<std::int8_t>(nearest),offset,volume,bleedSeconds};
+            else {auto& last=victim->wounds[victim->count-1];last.volume+=volume;last.seconds=std::min(last.seconds,bleedSeconds);}
         }catch(...){++refused;}
     }
+    void wounded(RE::Actor& actor,const RE::NiPoint3& point,float volume) noexcept {take(actor,point,volume,kBleedSeconds,kMaximumVolume);}
+    void severed(RE::Actor& actor,const RE::NiPoint3& point) noexcept {take(actor,point,kStumpVolume,kStumpSeconds,kSeveredVolume);}
 
     void prepare() noexcept {
         try{if(ready)prepareBlueprint();}catch(...){spdlog::error("Blood pool template failed to load; blood pools disabled");}
