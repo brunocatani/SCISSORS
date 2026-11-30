@@ -4,7 +4,7 @@
 #pragma pack(push, 8)
 namespace scissors::api::hits {
     inline constexpr InterfaceId kInterfaceId = InterfaceId::Hits;
-    inline constexpr std::uint32_t kMajor = 2;
+    inline constexpr std::uint32_t kMajor = 1;
     inline constexpr std::uint32_t kMinor = 0;
 
     /*

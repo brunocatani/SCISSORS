@@ -1,4 +1,4 @@
-# Hits 2.0
+# Hits 1.0
 
 `include/SCISSORS/Hits.h`, namespace `scissors::api::hits`. See the [overview](Overview.md) for connecting.
 

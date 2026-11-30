@@ -4,9 +4,9 @@ SCISSORS publishes three interfaces to other F4SE plugins. Their headers are in 
 
 | Interface | Header | Version | What it is for |
 | --- | --- | --- | --- |
-| [Events](Events.md) | `Events.h` | 2.0 | Be told what SCISSORS did to an NPC: held, stabbed, struck, hit by a throw, severed, bleeding out, knocked down |
-| [Actors](Actors.md) | `Actors.h` | 2.0 | Ask what SCISSORS is doing to an NPC right now |
-| [Hits](Hits.md) | `Hits.h` | 2.0 | A damage mod tells SCISSORS what a hit really was when its damage number says something else |
+| [Events](Events.md) | `Events.h` | 1.0 | Be told what SCISSORS did to an NPC: held, stabbed, struck, hit by a throw, severed, bleeding out, knocked down |
+| [Actors](Actors.md) | `Actors.h` | 1.0 | Ask what SCISSORS is doing to an NPC right now |
+| [Hits](Hits.md) | `Hits.h` | 1.0 | A damage mod tells SCISSORS what a hit really was when its damage number says something else |
 
 `Abi.h` holds the shared values (status codes, interface IDs, hands, points) and `Discovery.h` the handshake.
 

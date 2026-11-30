@@ -1,4 +1,4 @@
-# Actors 2.0
+# Actors 1.0
 
 `include/SCISSORS/Actors.h`, namespace `scissors::api::actors`. See the [overview](Overview.md) for connecting.
 

@@ -1,4 +1,4 @@
-# Events 2.0
+# Events 1.0
 
 `include/SCISSORS/Events.h`, namespace `scissors::api::events`. See the [overview](Overview.md) for connecting.
 

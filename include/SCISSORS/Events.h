@@ -4,7 +4,7 @@
 #pragma pack(push, 8)
 namespace scissors::api::events {
     inline constexpr InterfaceId kInterfaceId = InterfaceId::Events;
-    inline constexpr std::uint32_t kMajor = 2;
+    inline constexpr std::uint32_t kMajor = 1;
     inline constexpr std::uint32_t kMinor = 0;
     inline constexpr std::uint32_t kMaxSubscribers = 16;
 

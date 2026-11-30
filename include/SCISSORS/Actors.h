@@ -4,7 +4,7 @@
 #pragma pack(push, 8)
 namespace scissors::api::actors {
     inline constexpr InterfaceId kInterfaceId = InterfaceId::Actors;
-    inline constexpr std::uint32_t kMajor = 2;
+    inline constexpr std::uint32_t kMajor = 1;
     inline constexpr std::uint32_t kMinor = 0;
     inline constexpr std::uint32_t kMaxActors = 64;
 
