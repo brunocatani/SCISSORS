@@ -360,12 +360,14 @@ Marks marksAt(float3 p, uint cell, float footprint) {
 // there (skin, the wound decal's hole and runs drawn in the G-buffer pass)
 // stays visible. Linear multipliers by stage: fresh a bright red; a set clot
 // darker and deeper; a crust a dark red-brown where thick and a lighter,
-// rustier red where thin. Dried blood stays blood: a crust near black (0.055
-// of the skin's colour) read as a burn.
-static const float3 kFreshTint = float3(0.42, 0.05, 0.04);
-static const float3 kClotTint = float3(0.22, 0.022, 0.018);
-static const float3 kCrustThickTint = float3(0.16, 0.034, 0.026);
-static const float3 kCrustThinTint = float3(0.34, 0.09, 0.065);
+// rustier red where thin. Each is the palette's thin colour (kBloodAgeing)
+// over the skin it is judged on, so on skin a mark is the palette's red.
+// Dried blood stays blood: a crust near black (0.055 of the skin's colour)
+// read as a burn, so a thick crust takes kBloodCrustOnSkin.
+static const float3 kFreshTint = kBloodFreshThin / kBloodSkinAlbedo;
+static const float3 kClotTint = kBloodClotThin / kBloodSkinAlbedo;
+static const float3 kCrustThickTint = kBloodCrustOnSkin / kBloodSkinAlbedo;
+static const float3 kCrustThinTint = kBloodCrustThin / kBloodSkinAlbedo;
 // Cloth drinks the blood: fresh, it is already kClothDamp of the way to a
 // clot's dark red, a damp dark patch, and it dries to a stiff dark brown
 // stain at least kClothCrust of the way to a thick crust, wherever it lay.
@@ -444,7 +446,7 @@ float edgeGap(float3 q, float3 major, float3 minor, float rMajor, float rMinor, 
 // the band dries toward a darker, browner scab; the wet look dulls with the
 // blood's.
 static const float kHoleThickness = 0.85;
-static const float3 kClotLip = float3(0.05, 0.006, 0.004), kCrustLip = float3(0.022, 0.009, 0.006);
+static const float3 kClotLip = kBloodClotThick, kCrustLip = kBloodCrustThick * 0.5;
 // The scab darkens a band and keeps its red: green and blue kept above red
 // (0.55, 0.85, 0.7) turned a split's red-purple band grey.
 static const float3 kScabTint = float3(0.62, 0.66, 0.55);
@@ -463,7 +465,8 @@ static const float kLipShare[7] = { 0.35, 0.55, 0.5, 0.5, 0.3, 0.4, 0.55 };
 static const float kLipUneven[7] = { 0.3, 0.9, 1.0, 0.4, 0.5, 0.15, 0.8 };
 static const float kBandTear[7] = { 0.0, 0.45, 0.6, 0.1, 0.2, 0.1, 0.4 };
 static const float kBandOpacity[7] = { 0.95, 0.8, 0.85, 0.35, 0.65, 0.85, 0.9 };
-static const float3 kLipColour[5] = { float3(0.010, 0.0015, 0.001), float3(0.20, 0.012, 0.010), float3(0.17, 0.010, 0.008), float3(0.085, 0.006, 0.005), float3(0.07, 0.010, 0.012) };
+// A lip that is raw and bleeding (exit, crater, slit) is the palette's fresh blood; an entry's collar and a split's bruised edge are skin.
+static const float3 kLipColour[5] = { float3(0.010, 0.0015, 0.001), kBloodFreshThin, kBloodFreshThin * 0.92, kBloodFreshThick * 0.7, float3(0.07, 0.010, 0.012) };
 static const float3 kBandInner[5] = { float3(0.020, 0.004, 0.003), float3(0.24, 0.035, 0.028), float3(0.22, 0.030, 0.024), float3(0.20, 0.05, 0.04), float3(0.16, 0.040, 0.070) };
 static const float3 kBandOuter[5] = { float3(0.050, 0.012, 0.009), float3(0.30, 0.09, 0.07), float3(0.28, 0.08, 0.065), float3(0.30, 0.12, 0.10), float3(0.26, 0.10, 0.14) };
 static const float3 kSearLip[3] = { float3(0.016, 0.010, 0.007), float3(0.014, 0.011, 0.009), float3(0.022, 0.022, 0.022) };
@@ -564,7 +567,9 @@ Texture2D collarTexture : register(t1);
 SamplerState fleshSampler : register(s0);
 static const float kFleshTile = 3.0;
 // The clot that settles in an ageing cavity and the crust it dries to (linear, before the wall's shadow).
-static const float3 kCavityClot = float3(0.05, 0.005, 0.004), kCavityCrust = float3(0.024, 0.009, 0.006);
+static const float3 kCavityClot = kBloodClotThick, kCavityCrust = kBloodCrustThick * 0.5;
+// The fresh film over a cavity's walls: thick blood in the cavity's shadow.
+static const float3 kCavityFilm = kBloodFreshThick * 0.3;
 float3 linearOf(float3 c) { return (count.z & 2u) ? pow(abs(c), 2.2) : c; }
 float3 wallAt(float h, float depth, float3 p, float2 uv) {
     float grain = noise(p * 4.0);
@@ -673,7 +678,7 @@ Out main(In i) {
         float down = saturate(h / depth);
         float3 clot = lerp(kCavityClot, kCavityCrust, g.crust) * (1.0 - 0.85 * down);
         float3 walls = lerp(wallAt(clamp(h, 0.0, depth), depth, i.bind, uv), clot, 0.85 * g.clot * smoothstep(0.15, 0.6, down));
-        colour = lerp(walls, float3(0.035, 0.001, 0.001), 0.35 * g.wet);
+        colour = lerp(walls, kCavityFilm, 0.35 * g.wet);
         wet = max(wet, g.wet);
     }
     if (alpha <= 0.01) discard;
@@ -702,7 +707,9 @@ Out main(In i) {
         inline constexpr char kHairShader[]=R"(
 Texture2D hairTexture : register(t0);
 SamplerState hairSampler : register(s0);
-static const float3 kHairWetRed = float3(0.008, 0.0006, 0.0004);
+static const float3 kHairWetRed = kBloodFreshThin * 0.045;
+// A wound's opening under the hair, as a tint of the lit colour: thick blood by its stage.
+static const float3 kHairOpenFresh = kBloodFreshThick * 0.5, kHairOpenClot = kBloodClotThick * 0.6, kHairOpenCrust = kBloodCrustThick * 0.6;
 // The vertex outputs in their order up to texcoord, so the registers match.
 struct HairIn { float4 position : SV_POSITION; float3 bind : TEXCOORD0; float3 view : TEXCOORD1; float3 eye : TEXCOORD3; float4 depthOf : TEXCOORD4; float2 texcoord : TEXCOORD2; };
 struct HairOut { float4 add : SV_Target0; float4 scale : SV_Target1; };
@@ -739,7 +746,7 @@ HairOut main(HairIn i) {
         if (!seared) g = bloodAge(clock.x - lay.x, kHoleThickness);
         if (open < 1.0) {
             dark = 1.0;
-            shade = seared ? kSearLip[0] * 3.0 : lerp(lerp(float3(0.06, 0.012, 0.01), float3(0.04, 0.008, 0.007), g.clot), float3(0.03, 0.012, 0.009), g.crust);
+            shade = seared ? kSearLip[0] * 3.0 : lerp(lerp(kHairOpenFresh, kHairOpenClot, g.clot), kHairOpenCrust, g.crust);
             continue;
         }
         float gap = edgeGap(q0, major, minor, rMajor, rMinor, open);
@@ -760,7 +767,7 @@ HairOut main(HairIn i) {
         // each one (drawHair), into its albedo, gloss and specular as the
         // skin's does, and is lit with the hair. A multiply of the albedo
         // would vanish on dark hair, so the blood's own albedo (its tint on
-        // skin of kHairSkinAlbedo, the colour it has on skin) replaces the
+        // skin of kBloodSkinAlbedo, the palette's colour) replaces the
         // hair's by its cover, kHairMatted at most so the strands still show
         // through a soak; a crust's dark brown hides in black hair as it does.
         // A texel the hair's own alpha test drops (diffuse alpha at t0, s0 as
@@ -771,7 +778,6 @@ HairOut main(HairIn i) {
         inline constexpr char kStrandShader[]=R"(
 Texture2D strandTexture : register(t0);
 SamplerState strandSampler : register(s0);
-static const float3 kHairSkinAlbedo = float3(0.6, 0.45, 0.38);
 static const float kHairMatted = 0.85;
 // A burn (kind 3) singes the strands: where it outweighs the blood their
 // albedo goes to a singed dark brown (kSingedHair) and to char (kCharredHair)
@@ -791,7 +797,7 @@ Out main(StrandIn i) {
     if (matted <= 0.01 && singed <= 0.01) discard;
     float wet = singed > matted ? 0.0 : k.cover * ageOf(k.stage).wet;
     Out o;
-    o.albedo = singed > matted ? float4(lerp(kSingedHair, kCharredHair, saturate(k.scorch)), singed) : float4(bloodOf(k) * kHairSkinAlbedo, matted);
+    o.albedo = singed > matted ? float4(lerp(kSingedHair, kCharredHair, saturate(k.scorch)), singed) : float4(bloodOf(k) * kBloodSkinAlbedo, matted);
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
     return o;

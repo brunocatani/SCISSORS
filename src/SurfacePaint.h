@@ -249,7 +249,28 @@ namespace scissors::surface_paint {
     // in 0..1 from a noise of the surface's own position, never of time), a
     // meandering network of lines where the crust has flaked; faded out
     // before a pixel spans a crack cell, so they never shimmer.
+    //
+    // The blood's colour is one palette too (kBlood*), the albedo blood has
+    // by stage and thickness, linear: every surface takes its reds from it, so
+    // a pool, the stains round it, the blood on a body and in his hair and
+    // the blood in a wound are one red, lighter where it lies thin and darker
+    // where thick, and never a shade of their own. World blood replaces the
+    // surface's albedo with bloodColour. Body marks multiply the albedo
+    // instead, so their tints are the thin colours over kBloodSkinAlbedo, the
+    // skin they are judged on: there they give the palette's colour, and
+    // hair strands take that product as their albedo. Colours kept per
+    // surface drift apart: the stain art's own red is 0.04 linear, nearly
+    // black once lit, which lay beside a pool of 0.10 and blood of 0.25, and
+    // more orange, on skin and hair. The one exception is a thick crust on a body
+    // (kBloodCrustOnSkin), lighter than a thick crust on the ground: as dark
+    // as that, dried blood on skin read as a burn. A wound's tissue (torn
+    // skin, fat, muscle, a bruised lip) is flesh and keeps its own colours.
     inline constexpr char kBloodAgeing[]=R"(
+static const float3 kBloodFreshThin = float3(0.180, 0.0108, 0.0081), kBloodFreshThick = float3(0.120, 0.0072, 0.0054);
+static const float3 kBloodClotThin = float3(0.095, 0.0071, 0.0050), kBloodClotThick = float3(0.065, 0.0049, 0.0034);
+static const float3 kBloodCrustThin = float3(0.130, 0.0260, 0.0156), kBloodCrustThick = float3(0.050, 0.0080, 0.0050);
+static const float3 kBloodCrustOnSkin = float3(0.096, 0.0153, 0.0099);
+static const float3 kBloodSkinAlbedo = float3(0.6, 0.45, 0.38);
 static const float2 kFreshUntil = float2(30.0, 75.0);   // thin, thick: seconds bright and wet
 static const float2 kCrustBy = float2(180.0, 480.0);    // thin, thick: seconds to a full crust
 static const float kClotShare = 0.35;   // the clot has set this share of the way from fresh to crust
@@ -272,6 +293,12 @@ BloodAge ageOf(float stage) {
     return g;
 }
 BloodAge bloodAge(float age, float thickness) { return ageOf(bloodStage(age, thickness)); }
+// Blood's albedo at a stage, thickness 0 a thin film to 1 thick blood.
+float3 bloodColour(BloodAge g, float thickness) {
+    float t = saturate(thickness);
+    float3 wet = lerp(lerp(kBloodFreshThin, kBloodFreshThick, t), lerp(kBloodClotThin, kBloodClotThick, t), g.clot);
+    return lerp(wet, lerp(kBloodCrustThin, kBloodCrustThick, t), g.crust);
+}
 // footprint: the pixel's size in game units.
 float crackOf(float n, float footprint) {
     float soft = max(0.03, 3.0 * kCrackScale * footprint);

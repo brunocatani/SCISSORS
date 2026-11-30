@@ -204,19 +204,22 @@ float crackNoise(float2 x) {
 // a drop would change stage as the player walked up to it. A crust's
 // cracks sit in the stain's own plane, seeded by its world centre, so the
 // same stain cracks alike in both eyes and across a load.
-// The art's own colour carries the fresh red; a set clot is that
-// colour darkened (kStainClot); a crust is the art's red level times a dark
-// brown where thick, a rusty brown where thin. Albedo, not a multiplier:
-// world blood replaces the surface's colour by its coverage. Pools are
-// thicker than any stain (kPoolThickness, by film depth), so they clot and
-// crust last, from their thin edge inward.
+// Stains and pools take blood's one palette (bloodColour, kBloodAgeing) at
+// their stage and thickness, so they are the red of each other and of the
+// blood on bodies. A stain's art gives only its shading: its red over the
+// art's mean red (kStainArtRed: the world stain families' covered texels
+// average 0.034 to 0.045 linear, sRGB 58,7,0, which drawn as the albedo was
+// nearly black beside a pool), kept within kStainShade. A pool is thicker
+// than any stain: its edge takes the palette at kPoolBody.x and its deep
+// middle at its thickest. Albedo, not a multiplier: world blood replaces
+// the surface's colour by its coverage. Pools age by kPoolThickness (film
+// depth), so they clot and crust last, from their thin edge inward.
 static const float kStainThinHalf = 0.4, kStainThickHalf = 3.0;   // smaller half size (units): thin at or below, thick at or above
 static const float kStainEdgeThinning = 0.6;                       // thickness lost from 40% of the stain's radius out to its rim
-static const float3 kStainClot = float3(0.55, 0.45, 0.45);
-static const float3 kStainCrustThick = float3(0.18, 0.075, 0.05), kStainCrustThin = float3(0.55, 0.26, 0.14);
+static const float kStainArtRed = 0.04;
+static const float2 kStainShade = float2(0.7, 1.2);
 static const float2 kPoolThickness = float2(0.6, 1.5);   // a pool's edge, its deep middle
-static const float3 kPoolFresh = float3(0.10, 0.006, 0.005), kPoolClot = float3(0.055, 0.004, 0.003);
-static const float3 kPoolCrustThick = float3(0.025, 0.009, 0.006), kPoolCrustThin = float3(0.06, 0.025, 0.014);
+static const float2 kPoolBody = float2(0.5, 1.0);        // the palette's thickness at a pool's edge and in its deep middle
 Out main(VOut v) {
     int2 px = int2(v.position.xy);
     float3 p = positionAt(px, v);
@@ -291,10 +294,9 @@ Out main(VOut v) {
         float a = texel.a * s.look.y;
         float thickness = smoothstep(kStainThinHalf, kStainThickHalf, min(halfWidth, halfLength)) * (1.0 - kStainEdgeThinning * smoothstep(0.4, 1.0, length(uv)));
         BloodAge g = bloodAge(clock.x - s.look.x, thickness);
-        float3 fresh = pow(saturate(texel.rgb), 2.2);
+        float shade = clamp(pow(saturate(texel.r), 2.2) / kStainArtRed, kStainShade.x, kStainShade.y);
         float thick = smoothstep(0.3, 0.9, thickness);
-        float3 crust = fresh.r * lerp(kStainCrustThin, kStainCrustThick, thick);
-        colour += keep * a * lerp(fresh * lerp(float3(1.0, 1.0, 1.0), kStainClot, g.clot), crust, g.crust);
+        colour += keep * a * shade * bloodColour(g, thickness);
         wet = max(wet, a * g.wet);
         float shown = keep * a * g.crust * thick;
         crusted += shown;
@@ -326,9 +328,8 @@ Out main(VOut v) {
         float depthHere = c.x + 0.06;
         float deep = smoothstep(0.06, 0.4, depthHere);
         BloodAge aged = bloodAge(pool.shape.x, lerp(kPoolThickness.x, kPoolThickness.y, deep));
-        float3 crust = lerp(kPoolCrustThin, kPoolCrustThick, deep);
         a *= 0.85 + 0.15 * smoothstep(0.06, 0.224, depthHere);
-        colour += keep * a * lerp(lerp(kPoolFresh, kPoolClot, aged.clot), crust, aged.crust) * (1.0 - 0.2 * smoothstep(0.16, 0.64, depthHere));
+        colour += keep * a * bloodColour(aged, lerp(kPoolBody.x, kPoolBody.y, deep)) * (1.0 - 0.2 * smoothstep(0.16, 0.64, depthHere));
         wet = max(wet, a * aged.wet);
         float shown = keep * a * aged.crust * deep;
         crusted += shown;
