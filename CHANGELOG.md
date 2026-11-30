@@ -28,7 +28,8 @@ before installing.
   the hand's own swing. Blades cut with the edge and stab with the point; the
   flat of a blade, a club and a gun's bash bruise, and split the skin only when
   struck hard. A fast edge-first slash with a sword, a machete or another long
-  blade across a limb or the neck severs it; knives and everything else you
+  blade across a limb or the neck severs it, and a hard blow to the head with a
+  club as heavy as the Super Sledge bursts it; knives and everything else you
   strike with leave heads and limbs on. An NPC who loses an arm or a leg bleeds
   to death.
 - Active ragdoll: the limbs of NPCs and creatures near you

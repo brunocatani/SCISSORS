@@ -40,7 +40,7 @@ namespace scissors::native_melee {
         using HitBlank=void(*)(void*,std::int32_t,std::int64_t,float);
         using HitDestruct=void(*)(void*);
         using Dismember=void(*)(RE::Actor*,void*,void*,std::int32_t,bool,bool,bool);
-        constexpr std::uint32_t kHitFatal=0x20,kHitDismemberLimb=0x40;
+        constexpr std::uint32_t kHitFatal=0x20,kHitDismemberLimb=0x40,kHitExplodeLimb=0x80;
         constexpr std::size_t kHitWeapon=0x58,kHitFlags=0xC4,kHitLimb=0xD0;
         Hit hit{};Impact impact{};Equipped equipped{};Limb limb{};Parts parts{};
         LimbDamage limbDamage{};Difficulty difficulty{};
@@ -192,14 +192,19 @@ namespace scissors::native_melee {
             CallSite{0xE54B91,0xE57EB0},CallSite{0xE5F77E,0xE57EB0},CallSite{0x10576CA,0xE57EB0},
             CallSite{0xE56E0A,0xE57EB0},CallSite{0xE60F9E,0xE57EB0},CallSite{0x1042FB7,0x1044FF0}
         };
-        void sever(RE::Actor* target,std::uint32_t limbIndex) {
+        // explode: the part bursts instead of coming off. Both ways are the
+        // Papyrus Actor.Dismember's (14140CB60): a blank HitData flagged 0x60
+        // and forceDismember to sever, 0xA0 and forceExplode to explode. The
+        // engine explodes only a part its body part data marks explodable
+        // (140E1A6D0, +0x114 bit 3), as it severs only a severable one.
+        void sever(RE::Actor* target,std::uint32_t limbIndex,bool explode) {
             alignas(16) std::array<std::byte,sizeof(RE::HitData)> storage{};
             void* data=storage.data();
             hitConstruct(data);hitBlank(data,0,0,0.0f);
             std::uint32_t flags{};std::memcpy(&flags,storage.data()+kHitFlags,sizeof(flags));
-            flags|=kHitFatal|kHitDismemberLimb;
+            flags|=kHitFatal|(explode?kHitExplodeLimb:kHitDismemberLimb);
             std::memcpy(storage.data()+kHitFlags,&flags,sizeof(flags));std::memcpy(storage.data()+kHitLimb,&limbIndex,sizeof(limbIndex));
-            dismember(target,data,storage.data()+kHitWeapon,-1,false,true,false);
+            dismember(target,data,storage.data()+kHitWeapon,-1,false,!explode,explode);
             hitDestruct(data);
         }
         // The engine's own dismemberment of a hit. Its hit processing
@@ -358,6 +363,18 @@ namespace scissors::native_melee {
         Instance instance;equipped(player,&instance,weaponSlot==0?*defaultEquipIndex:1u);
         return instance.object&&instance.object->GetFormID()==weaponForm?classify(weaponForm,instance.data.get()):classify(weaponForm);
     }
+    float equippedWeight(std::uint32_t weaponForm,std::uint32_t weaponSlot) {
+        const auto* form=weaponForm?RE::TESForm::GetFormByID(weaponForm):nullptr;
+        const auto* weapon=form?form->As<RE::TESObjectWEAP>():nullptr;
+        if(!weapon)return 0.0f;
+        float weight=weapon->weaponData.weight;
+        if(auto* player=RE::PlayerCharacter::GetSingleton();installed&&player&&weaponSlot<=1) {
+            Instance instance;equipped(player,&instance,weaponSlot==0?*defaultEquipIndex:1u);
+            if(instance.object==weapon&&instance.data)weight=static_cast<const RE::TESObjectWEAP::InstanceData*>(instance.data.get())->weight;
+        }
+        // A weight no weapon has is no weight: nothing is heavy by a misread record.
+        return std::isfinite(weight)&&weight>=0.0f&&weight<=1000.0f?weight:0.0f;
+    }
     Owner classify(std::uint32_t weaponForm,const RE::TBO_InstanceData* instance) {
         if(!weaponForm)return Owner::Body;
         const auto* form=RE::TESForm::GetFormByID(weaponForm);
@@ -430,8 +447,10 @@ namespace scissors::native_melee {
         // The torso is the whole body to the engine; only limbs and heads sever.
         const auto struck=part->data.type;
         const bool severs=strike.sever&&struck!=0&&!armored(strike.target,struck);
+        // A crushing blow takes only a head, and a rated helmet holds it as it holds an edge.
+        const bool crushes=strike.crush&&isHeadLimb(struck)&&!armored(strike.target,struck);
         Context context{&strike,part,false};
-        context.lethal=severs&&isHeadLimb(struck);
+        context.lethal=(severs||crushes)&&isHeadLimb(struck);
         // Before the hit: its processing may run inside hit() or later.
         remember(strike);
         struct Scope {Context* old;Scope(Context* value):old(current){current=value;}~Scope(){current=old;}} scope(&context);
@@ -440,11 +459,13 @@ namespace scissors::native_melee {
         hit(player,strike.target,equipIndex,nullptr);
         if(damage)*damage={context.weapon,context.limb};
         if(!context.applied)(void)refuse(!context.built?"engine-built-no-hit":context.otherTarget?"engine-hit-other-target":"impact-not-applied");
-        if(severs&&context.applied) {
+        if((severs||crushes)&&context.applied) {
             // The stump, the bleed and the loud death follow the engine's dismemberment (dismemberments).
-            sever(strike.target,struck);
-            spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={} lethal={}",strike.target->GetFormID(),struck,context.lethal);
-        }else if(strike.sever&&struck!=0)spdlog::info("PHYSICAL_MELEE sever stopped by armor: target={:08X} limb={}",strike.target->GetFormID(),struck);
+            // A slash that severs comes first: a blade never crushes (PhysicalMelee sets one or the other).
+            sever(strike.target,struck,!severs);
+            spdlog::info("PHYSICAL_MELEE sever: target={:08X} limb={} lethal={} crushed={}",strike.target->GetFormID(),struck,context.lethal,!severs);
+        }else if((strike.sever&&struck!=0)||(strike.crush&&isHeadLimb(struck)))
+            spdlog::info("PHYSICAL_MELEE sever stopped by armor: target={:08X} limb={}",strike.target->GetFormID(),struck);
         return context.applied;
     }
     void report() {

@@ -128,6 +128,7 @@ namespace scissors {
         blade::Family _family{};
         bool _pointed{true}; // the blade's end is a point (every profiled blade; a measured one by its taper)
         bool _severs{true};  // long enough to take a limb (a profiled blade by its family's slice rule; a measured one by its reach)
+        float _weight{};     // the weapon's weight with its mods; a club of kCrushingWeight bursts a head (physical_melee::crushes)
         RE::NiPoint3 _minimum{},_maximum{},_center{},_hmd{},_hmdDelta{};
         float _scale{1},_delta{},_gamePerMeter{};
         // The tracked window (physical_melee intent): the requested pose as

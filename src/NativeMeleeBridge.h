@@ -20,6 +20,10 @@ namespace scissors::native_melee {
     // As classify, with the instance data of the player's weapon in that
     // ROCK weapon slot when it is this form. Game thread.
     Owner classifyEquipped(std::uint32_t weaponForm,std::uint32_t weaponSlot);
+    // The weight of the player's weapon in that ROCK weapon slot: its instance
+    // data's when it is this form (its mods can change it), else the form's
+    // own. Zero for no weapon. Game thread.
+    float equippedWeight(std::uint32_t weaponForm,std::uint32_t weaponSlot);
     // A stroke's contact; a blade already inside driven past the part's deep
     // depth or out through its far side, or a blade that entered without a
     // stroke (BladePenetration); a blade's edge drawn along the skin.
@@ -55,6 +59,7 @@ namespace scissors::native_melee {
         // length gives a blade no profile matches; None for anything else.
         blade::Family family{};
         WeaponMark mark{};
+        bool crush{}; // A heavy club's blow hard enough to burst a head (physical_melee::crushes): the struck head explodes after the hit.
     };
     bool install();
     void enable(bool);

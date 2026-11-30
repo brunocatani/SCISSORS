@@ -63,7 +63,7 @@ namespace scissors {
             const auto owner=native_melee::classifyEquipped(frame.form,_index);
             _surface=owner==native_melee::Owner::Native?Surface::None:owner==native_melee::Owner::Bash?Surface::Bash:Surface::Body;
             const auto family=owner==native_melee::Owner::Blade?blade::family(frame.form):blade::Family::None;
-            _family=family;_pointed=true;_severs=true;_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
+            _family=family;_pointed=true;_severs=true;_weight=native_melee::equippedWeight(frame.form,_index);_bladeInSource={};_bladeInSource.rotate.MakeIdentity();_bladeInSource.scale=1.0f;
             if(family!=blade::Family::None) {
                 std::array<ni::WeaponSource,ni::kMaxWeaponSources> sources{};std::uint32_t count{};
                 if(api.native->copyWeaponSources(api.owner,_index,sources.data(),static_cast<std::uint32_t>(sources.size()),&count)!=Status::Ok)count=0;
@@ -93,9 +93,10 @@ namespace scissors {
             // A weapon none of whose sources is a blade (a club, a hammer)
             // strikes with its whole body.
             if(_source!=ni::kInvalidBody)_surface=Surface::Blade;
-            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={} severs={}",_index,frame.form,_generation,
+            spdlog::info("PHYSICAL_MELEE source: slot={} weapon={:08X} generation={} surface={} blade={} pointed={} severs={} weight={:.1f} crushes={}",_index,frame.form,_generation,
                 _surface==Surface::Blade?"blade":_surface==Surface::Body?"body":_surface==Surface::Bash?"bash":"native",_source,_pointed,
-                _surface==Surface::Blade&&_severs&&blade::sliceRule(_family).speedMeters>0.0f);
+                _surface==Surface::Blade&&_severs&&blade::sliceRule(_family).speedMeters>0.0f,_weight,
+                _surface==Surface::Body&&_weight>=physical_melee::kCrushingWeight);
         }
         if(_surface!=Surface::Blade)return _surface;
         ni::SourceGeometry geometry{};
@@ -544,6 +545,9 @@ namespace scissors {
                 pending.phase==native_melee::Phase::Contact&&axes&&
                     blade::severs(slicing,pending.stroke,pending.closing,bone,bladeAxis,edgeAxis),
                 math::localVectorToWorld(node->world,pending.localEdge),pending.phase,pending.depth,pending.swing};
+            // A club's blow (never a gun's bash, a hand or a blade's flat): the bridge bursts the head if that is what it struck.
+            strike.crush=_striker==Striker::Weapon&&_surface==Surface::Body&&pending.weapon==_form&&
+                pending.phase==native_melee::Phase::Contact&&physical_melee::crushes(_weight,pending.closing);
             // The blade's bounds (profile or measured): X across the edges, Z
             // through the flats, at the source's own scale (a mod's blade
             // modelled at half scale left a slit twice its width).

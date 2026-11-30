@@ -95,6 +95,18 @@ namespace scissors::physical_melee {
         const float scale=impactSpeedMeters/(2.0f*minimumImpactSpeed(kind));
         return scale<kMaximumDamageScale?scale:kMaximumDamageScale;
     }
+    // A crushing blow: a club heavy enough to burst a skull, swung hard onto a
+    // head, takes it as a long blade's slash does. Heavy is the weapon's own
+    // weight (its record's, with its mods), because the game's data tells a
+    // sledgehammer from a baseball bat by nothing else that a mod's weapon
+    // also carries: the Super Sledge and the sledgehammer share their impact
+    // set and every keyword but their mod slots'. Fallout4.esm: Super Sledge
+    // 20, sledgehammer 12, baseball bat 3; only the first crushes.
+    inline constexpr float kCrushingWeight=16.0f;
+    inline constexpr float kCrushingSpeedMeters=9.0f;
+    inline bool crushes(float weaponWeight,float closingSpeedMeters) {
+        return std::isfinite(weaponWeight)&&std::isfinite(closingSpeedMeters)&&weaponWeight>=kCrushingWeight&&closingSpeedMeters>=kCrushingSpeedMeters;
+    }
     // A draw cut (a blade's edge laid on the skin and drawn along it): the
     // edge faces him (|edge axis . contact normal| at least kEdgeFacing) and
     // touches, the blade slides along his surface at least
