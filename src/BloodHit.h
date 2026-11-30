@@ -127,7 +127,10 @@ namespace scissors::blood {
         // The actor of a form ID, or null; woundable: only while he can still be wounded (loaded, with 3D).
         RE::Actor* actorOf(std::uint32_t form);
         RE::Actor* woundable(std::uint32_t form);
+        std::uint32_t formOf(RE::Actor& actor);
         bool dead(RE::Actor& actor);
+        // The clock blood's motion runs on (drops, bleeding, runs), in seconds.
+        double seconds();
         bool player(RE::Actor& actor);
         // Machines and Gen 1-2 synths have no skin or blood.
         bool bloodless(RE::Actor& actor);

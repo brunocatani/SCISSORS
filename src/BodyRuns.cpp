@@ -1,4 +1,5 @@
 #include "BodyRuns.h"
+#include "BloodHit.h"
 #include "Decals.h"
 #include "Profile.h"
 #include "SurfacePaint.h"
@@ -152,8 +153,7 @@ namespace scissors::body_runs {
         float radiusOf(const Run& r){return (kRadiusThin+(kRadiusFull-kRadiusThin)*fraction(r))*r.flow.radius;}
         float strengthOf(const Run& r){return (kStrengthThin+(kStrengthFull-kStrengthThin)*fraction(r))*r.flow.strength;}
         RE::Actor* actorOf(std::uint32_t form) {
-            auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
-            return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
+            return blood::host::woundable(form);
         }
         P bindHead(const Run& r,const decals::PosedShape& posed) {
             const std::uint16_t* v=&posed.indices[r.triangle*3];
@@ -295,7 +295,7 @@ namespace scissors::body_runs {
 
     bool start(RE::Actor& actor,const RE::NiPoint3& point,float volume,std::uint32_t seed) noexcept {
         try {
-            auto* root=actor.Get3D();
+            auto* root=blood::host::skinOf(actor);
             Run* slot=nullptr;
             for(auto& r:runs)if(!r.alive){slot=&r;break;}
             if(!root||!slot||!(volume>0.0f)){++refused;return false;}
@@ -306,7 +306,7 @@ namespace scissors::body_runs {
             for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
             if(!nearest){++refused;return false;}
             Run r{};
-            r.alive=true;r.victim=actor.GetFormID();r.shape.reset(nearest->shape);
+            r.alive=true;r.victim=blood::host::formOf(actor);r.shape.reset(nearest->shape);
             r.triangle=nearest->triangle;r.weights=nearest->weights;
             r.volume=r.full=volume;
             // Life and meander differ per run, from its seed.

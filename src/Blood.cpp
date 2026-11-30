@@ -711,7 +711,7 @@ namespace scissors::blood {
         Random spatter{};
         std::uint64_t spawned{},sceneless{},landed{},placed{},refusedStains{},lost{};
         double lastReport{};
-        double seconds(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+        using host::seconds;
         Vec at(const Drop& d,float t){return {d.origin.x+d.velocity.x*t,d.origin.y+d.velocity.y*t,d.origin.z+d.velocity.z*t-0.5f*kGravity*t*t};}
         Vec velocityAt(const Drop& d,float t){return {d.velocity.x,d.velocity.y,d.velocity.z-kGravity*t};}
         Vec cone(const Vec& axis,float degrees) {

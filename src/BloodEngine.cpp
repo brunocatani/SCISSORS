@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <initializer_list>
 #include <vector>
@@ -180,7 +181,9 @@ namespace scissors::blood {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
         }
+        std::uint32_t formOf(RE::Actor& actor) {return actor.GetFormID();}
         bool dead(RE::Actor& actor) {return actor.IsDead(false);}
+        double seconds() {return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
         bool player(RE::Actor& actor) {return &actor==RE::PlayerCharacter::GetSingleton();}
         bool bloodless(RE::Actor& target) {
             return raceHas(target.GetVisualsRace(),{Keyword::Robot,Keyword::Synth,Keyword::Turret,Keyword::LibertyPrime});
