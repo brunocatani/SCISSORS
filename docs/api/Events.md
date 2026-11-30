@@ -39,3 +39,32 @@ Every event fills `kind`, `actorFormId` and `sequence`. A field not listed for a
 A blade going into an NPC raises `BladeEntered` and `BladeLeft`, not `Struck`: the hits it deals on the way in are part of the one stab.
 
 `Held` and `Released` need SCISSORS' held-NPC behaviour, which is off when its engine checks fail at load (logged).
+
+## Example
+
+```cpp
+#include <SCISSORS/Discovery.h>
+#include <SCISSORS/Events.h>
+
+namespace events = scissors::api::events;
+
+void SCISSORS_CALL onEvent(const events::Event* event, void*) noexcept
+{
+    if (event->kind == events::Kind::Severed && (event->flags & static_cast<std::uint32_t>(events::EventFlag::Alive))) {
+        // event->actorFormId lost body part event->bodyPart and is still alive.
+    }
+}
+
+// Once, from kPostLoad on, with `table` acquired as the overview shows.
+void subscribe(const events::Api* table)
+{
+    events::Subscription subscription;
+    strcpy_s(subscription.modName, "MyMod");
+    subscription.kindMask = events::maskOf(events::Kind::Severed) | events::maskOf(events::Kind::BleedingStarted);
+    subscription.callback = &onEvent;
+    std::uint64_t token = 0;
+    if (table->subscribe(&subscription, &token) != scissors::api::Status::Ok) {
+        // Not subscribed: run without SCISSORS' events.
+    }
+}
+```

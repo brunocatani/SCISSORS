@@ -30,3 +30,16 @@ A note tells SCISSORS what the hit really was.
 - A note is used once, by the first such hit within half a second, and then dropped. Several pellets on one spot each need their own note.
 - Write the note while the hit is being built: after the engine has set the hit's impact location, and before the actor takes the hit. The engine builds and delivers a hit on one thread, so a hook in the hit's damage pipeline is the place.
 - A hit with no note is sized by its own health damage, as before. A hit whose health damage is under 0.01 leaves no wound with or without a note.
+
+## Example
+
+A damage hook that has just replaced the hit's health damage with the target's health so the hit kills:
+
+```cpp
+scissors::api::hits::HitNote note;  // size and version are already set
+note.targetFormId = target->GetFormID();
+note.location = { hit->impactData.location.x, hit->impactData.location.y, hit->impactData.location.z };
+note.flags = static_cast<std::uint32_t>(scissors::api::hits::HitFlag::EffectDamage);
+note.effectDamage = damageBeforeItWasRaised;
+table->noteHit(&note);
+```

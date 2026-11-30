@@ -44,8 +44,8 @@ namespace scissors::api {
     };
 
     // A body part is the engine's own type number of the struck or held part
-    // (BGSBodyPartDefs: 0 torso, 1 head, arms 6 to 9 and legs 10 to 15 on a
-    // human; other races number their parts their own way).
+    // (BGSBodyPartDefs: on a human 0 torso, head parts 1, 2, 5 and 16, arms 6
+    // to 9 and legs 10 to 15; other races number their parts their own way).
     inline constexpr std::int32_t kNoBodyPart = -1;
     // ROCK's weapon slot: 0 the first equipped weapon, 1 the second.
     inline constexpr std::uint32_t kNoWeaponSlot = 0xFFFF'FFFFu;

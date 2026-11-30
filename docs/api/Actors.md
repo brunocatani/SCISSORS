@@ -26,3 +26,12 @@ Ask what SCISSORS is doing to an NPC right now. Use it for a condition you check
 - The state is what SCISSORS' events left: it is current as of the latest event raised, which an Events subscriber is told at the end of that frame.
 - It covers the game since the last load. A limb lost or a bleed begun before the load is not known.
 - SCISSORS follows at most `kMaxActors` (64) NPCs. When more have a state, the one with nothing but lost parts whose state changed longest ago is forgotten; an NPC who is held, stabbed or bleeding is never forgotten.
+
+## Example
+
+```cpp
+scissors::api::actors::ActorState state;  // size and version are already set
+if (table->getActorState(actorFormId, &state) == scissors::api::Status::Ok && state.heldHands != 0) {
+    // The player holds this NPC right now.
+}
+```

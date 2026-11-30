@@ -35,6 +35,6 @@ if (const auto module = GetModuleHandleW(scissors::api::kModuleName)) {
 
 - Every record starts with `size` and `version`. Leave them at the values the header initializes; SCISSORS refuses a record whose `size` or `version` it does not read with `Status::InvalidSize`.
 - Actors are named by their reference form ID. Positions are world space in game units.
-- A body part is the engine's own body part type number (`BGSBodyPartDefs`): on a human, 0 is the torso, 1 the head, 6 to 9 the arms and 10 to 15 the legs; other races number their parts their own way. `kNoBodyPart` (-1) means SCISSORS could not name one.
+- A body part is the engine's own body part type number (`BGSBodyPartDefs`): on a human, 0 is the torso, 1, 2, 5 and 16 are the parts of the head (head, eye, second head part, brain), 6 to 9 the arms and 10 to 15 the legs; other races number their parts their own way. `kNoBodyPart` (-1) means SCISSORS could not name one.
 - A weapon slot is ROCK's: 0 the first equipped weapon, 1 the second.
 - The interfaces work only while SCISSORS itself does: its NPC features need ROCK, and events are delivered from ROCK's frame.
