@@ -12,8 +12,6 @@
 #include <vector>
 #include <spdlog/spdlog.h>
 
-namespace RE { class NiAVObject; }
-
 // The half of surface paint that needs only D3D11: what a painted shape
 // keeps (marks, holes, their cell grid), the pass's shaders, states and
 // buffers, and the draws of one painted shape. It reads nothing from the

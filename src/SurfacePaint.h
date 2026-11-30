@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace RE { class Actor; }
+namespace RE { class Actor; class NiAVObject; }
 namespace F4SE { class SerializationInterface; }
 
 // Surface paint: blood, wounds and other marks SCISSORS writes into the
