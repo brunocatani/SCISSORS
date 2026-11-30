@@ -1,6 +1,7 @@
 #include "HeldActors.h"
 #include "ActiveRagdoll.h"
 #include "ActorMovement.h"
+#include "Profile.h"
 #include "ShotStumbles.h"
 #include <RE/Fallout.h>
 #include <REL/Relocation.h>
@@ -55,6 +56,8 @@ namespace scissors::held_actors {
         constexpr std::string_view kFootBones[]{"LLeg_Foot"sv,"RLeg_Foot"sv,"LLeg_Calf"sv,"RLeg_Calf"sv};
         // The hand this far from where it took hold (14 cm) pulls with the whole body's give.
         constexpr float kFullPullGame=10.0f;
+        // Telemetry: a hold's trace line every tenth of a second, and the limb's way back for this long after it.
+        constexpr float kTraceSeconds=0.1f,kRecoveryTraceSeconds=1.5f;
 
         constexpr rock::api::Hand handOf(std::size_t index){return index==0?rock::api::Hand::Right:rock::api::Hand::Left;}
         float length(const RE::NiPoint3& v){return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
@@ -194,7 +197,7 @@ namespace scissors::held_actors {
                     if(slot) {
                         if(slot->form)spdlog::info("Held NPC {:08X} forgotten after {:.1f} s untouched: {:08X} takes his place",slot->form,slot->sinceTouched,state.targetFormId);
                         *slot={};slot->handle=actor->GetHandle();slot->form=state.targetFormId;held=slot;
-                        spdlog::info("Held NPC {:08X} taken: body={} hostile={} teammate={}",slot->form,state.primaryBodyId,actor->GetHostileToActor(player),RE::IsPlayerTeammate(*actor));
+                        spdlog::info("Held NPC {:08X} taken: body={} hostile={} teammate={} seated={}",slot->form,state.primaryBodyId,actor->GetHostileToActor(player),RE::IsPlayerTeammate(*actor),active_ragdoll::seated(actor));
                         // PLANCK: a nearly dead actor collapses when grabbed.
                         if(actor->GetActorValue(*RE::ActorValue::GetSingleton()->health)<kGrabKnockdownHealth){releaseHand(api,state);held->pendingKnock=kPendingKnockSeconds;held->knockReason="grabbed at low health";}
                     }
@@ -208,7 +211,7 @@ namespace scissors::held_actors {
                     }
                     held->hands|=1u<<i;
                     // How far the hand has drawn away from the limb since it took hold.
-                    RE::NiPoint3 limb{};float pull=0.0f;
+                    RE::NiPoint3 limb{};float pull=0.0f,gap=0.0f;
                     if(motion.valid&&bodyPosition(api,state.primaryBodyId,limb)) {
                         const auto handWorld=motion.local+origin;
                         const float apart=length(limb-handWorld);
@@ -216,7 +219,7 @@ namespace scissors::held_actors {
                             motion.gripBody=state.primaryBodyId;motion.gripOffset=limb-handWorld;motion.gripDistance=apart;
                             if(held->body==state.primaryBodyId)held->footHeld=footBone(api,state.primaryBodyId);
                         }
-                        pull=(apart-motion.gripDistance)/kFullPullGame;
+                        gap=apart-motion.gripDistance;pull=gap/kFullPullGame;
                         if(held->body==state.primaryBodyId) {
                             const auto wanted=handWorld+motion.gripOffset;
                             if(!held->restValid||delta<=0.0f)held->wantedVelocity={};
@@ -224,7 +227,18 @@ namespace scissors::held_actors {
                             held->wanted=wanted;held->wantedValid=true;
                         }
                     }
-                    active_ragdoll::giveWay(actor,state.primaryBodyId,pull);
+                    const float given=active_ragdoll::giveWay(actor,state.primaryBodyId,pull);
+                    // Evidence, with telemetry on: how the held limb answers the hand. A limb that
+                    // swings against a still hand shows as a gap and a limb speed that keep
+                    // changing sign and size; a body that lets go and firms up in turns as a pull
+                    // that climbs and falls with them.
+                    if(profile::enabled.load(std::memory_order_relaxed)&&(motion.sinceTrace+=delta)>=kTraceSeconds) {
+                        motion.sinceTrace=0;
+                        havok::BodySample sample{};const bool read=api.read(state.primaryBodyId,sample)&&sample.motionValid;
+                        spdlog::info("Held NPC trace: actor={:08X} hand={} body={} gap={:.1f}gu asked={:.2f} pull={:.2f} limb={:.2f}m/s hand={:.2f}m/s steering={}",
+                            state.targetFormId,i==0?"right":"left",state.primaryBodyId,gap,pull,given,read?length(sample.linearVelocity)/kUnitsPerMetre:-1.0f,
+                            length(motion.velocity)/kUnitsPerMetre,held->steering);
+                    }
                     if(_footCooldown<=0&&footBone(api,state.primaryBodyId)) {
                         RE::NiPoint3 foot{};const auto root=actor->GetPosition();
                         if(bodyPosition(api,state.primaryBodyId,foot)&&(foot.x-root.x)*(foot.x-root.x)+(foot.y-root.y)*(foot.y-root.y)>kFootYankGame*kFootYankGame) {
@@ -242,8 +256,19 @@ namespace scissors::held_actors {
                 auto* released=liveActor(motion.heldForm);
                 if(released&&speed>kYankMetresPerSecond)
                     knockDown(released,motion.velocity,std::clamp((speed-kYankMetresPerSecond)*2.0f,0.0f,4.0f),"yanked on release");
+                motion.recoverBody=motion.gripBody;motion.recoverForm=motion.heldForm;motion.recoverSeconds=0;
                 motion.heldForm=0;motion.gripBody=0;
             }
+            // Evidence, with telemetry on: how fast the limb goes back to its pose once let go.
+            if(motion.recoverBody&&!holding) {
+                motion.recoverSeconds+=delta;
+                havok::BodySample sample{};
+                if(!profile::enabled.load(std::memory_order_relaxed)||motion.recoverSeconds>kRecoveryTraceSeconds||!api.read(motion.recoverBody,sample)||!sample.motionValid)motion.recoverBody=0;
+                else if((motion.sinceTrace+=delta)>=kTraceSeconds) {
+                    motion.sinceTrace=0;
+                    spdlog::info("Held NPC recovery: actor={:08X} body={} t={:.2f}s limb={:.2f}m/s",motion.recoverForm,motion.recoverBody,motion.recoverSeconds,length(sample.linearVelocity)/kUnitsPerMetre);
+                }
+            } else if(holding)motion.recoverBody=0;
         }
 
         const auto* values=RE::ActorValue::GetSingleton();

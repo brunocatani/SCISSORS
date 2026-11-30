@@ -370,6 +370,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // whose palette holds exactly that many bones.
         std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*kMaxRagdollBones> loose{};
         std::array<std::atomic<std::uint32_t>,Runtime::kActorCapacity> looseCount{};
+        // Holds: a bone a hand's hold makes give way (giveWay), packed like a
+        // struck one and indexed by the same skeleton. Kept apart because it
+        // gives differently: a struck bone is carried by its impulse, a held
+        // one stays damped (loosenBones).
+        std::array<std::atomic<std::uint64_t>,Runtime::kActorCapacity*kMaxRagdollBones> yielding{};
         std::atomic<std::uint64_t> loosenedSteps{},looseMismatches{};
         // Per owner, published by Update from his root's speed: the share of
         // a loosened bone's velocity gain that stays (0 standing, 1 from a
@@ -459,6 +464,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const float t=static_cast<float>(elapsed)/static_cast<float>(recover);
             return static_cast<float>(amount)/65535.0f*(1.0f-t*t*(3.0f-2.0f*t));
         }
+        // How far the bone gives way now, struck or held: whichever is more.
+        float slack(std::size_t owner,std::size_t bone,std::uint32_t now) noexcept {
+            const auto index=owner*kMaxRagdollBones+bone;
+            return (std::max)(looseWeight(loose[index].load(std::memory_order_relaxed),now),looseWeight(yielding[index].load(std::memory_order_relaxed),now));
+        }
         // Update thread only: filled by Runtime::update as owners die.
         std::array<Death,kMaxDeaths> deaths{};std::size_t deathCount{};
         void noteDeath(RE::ObjectRefHandle handle,std::uint32_t form) noexcept {if(deathCount<deaths.size())deaths[deathCount++]={handle,form};}
@@ -519,7 +529,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         // appended after the entries in use. A track whose palette is not exactly
         // the skeleton's bones is left alone (and counted).
         template<class Control,class Soften,class Firm>
-        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,const std::array<bool,kMaxRagdollBones>& firmBones,std::uint32_t count,Soften soften,Firm firm) noexcept {
+        TrackEdit loosenTrack(TrackMaster* master,std::uint32_t track,const std::array<float,kMaxRagdollBones>& weights,const std::array<float,kMaxRagdollBones>& gives,const std::array<bool,kMaxRagdollBones>& firmBones,std::uint32_t count,Soften soften,Firm firm) noexcept {
             auto& header=reinterpret_cast<TrackHeader*>(master+1)[track];
             if(header.onFraction<=0.0f||header.numData<1)return {};
             if(header.capacity!=static_cast<std::int16_t>(count)||!usable(*master,header,sizeof(Control))){looseMismatches.fetch_add(1,std::memory_order_relaxed);return {};}
@@ -527,11 +537,11 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             TrackEdit edit{header.numData,header.numData};
             for(std::uint32_t bone=0;bone<count&&header.numData<header.capacity;++bone) {
                 const auto source=index[bone];
-                const bool isLoose=weights[bone]>0.0f;
+                const bool isLoose=weights[bone]>0.0f||gives[bone]>0.0f;
                 if((!isLoose&&!firmBones[bone])||source<0||source>=edit.base)continue;
                 auto* entry=elements+header.numData*header.elementSize;
                 std::memcpy(entry,elements+source*header.elementSize,static_cast<std::size_t>(header.elementSize));
-                if(isLoose)soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale));
+                if(isLoose)soften(*reinterpret_cast<Control*>(entry),1.0f-weights[bone]*(1.0f-kLooseGainScale),1.0f-gives[bone]*(1.0f-kLooseGainScale));
                 else firm(*reinterpret_cast<Control*>(entry));
                 edit.bones[edit.changed]=static_cast<std::uint8_t>(bone);edit.original[edit.changed]=source;++edit.changed;
                 index[bone]=static_cast<std::int8_t>(header.numData++);
@@ -550,8 +560,12 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             const auto looseBones=looseCount[owner].load(std::memory_order_acquire);
             const auto count=feet?feet->count:looseBones;
             if(!count||count>kMaxRagdollBones||(looseBones&&looseBones!=count))return;
-            const auto now=tick();std::array<float,kMaxRagdollBones> weights{};bool any=false;
-            for(std::uint32_t bone=0;looseBones&&bone<count;++bone)any|=(weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now))>0.0f;
+            const auto now=tick();std::array<float,kMaxRagdollBones> weights{},gives{};bool any=false;
+            for(std::uint32_t bone=0;looseBones&&bone<count;++bone) {
+                weights[bone]=looseWeight(loose[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now);
+                gives[bone]=looseWeight(yielding[owner*kMaxRagdollBones+bone].load(std::memory_order_relaxed),now);
+                any|=weights[bone]>0.0f||gives[bone]>0.0f;
+            }
             std::array<bool,kMaxRagdollBones> firmBones{};
             if(feet)firmBones=feet->feet;
             if(!any&&!feet)return;
@@ -562,10 +576,23 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             // move on with him while their pose gives way.
             const float keep=follow[owner].load(std::memory_order_relaxed);
             const float footPosition=gainPerStep(kFootPositionGain,deltaSeconds);
-            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,firmBones,count,
-                [keep](RigidControl& c,float s){c.hierarchyGain*=s;c.velocityGain*=s+(1.0f-s)*keep;c.positionGain*=s;c.snapGain*=s;},
+            // A struck bone (s) loses its velocity gain with the rest, so its
+            // impulse carries it. A held one (h) keeps the square root of its
+            // share: the position gain is the spring that takes a body back to
+            // its pose and the velocity gain its damping, so the damping ratio
+            // is velocity gain / (2 sqrt(position gain)), 1.3 at the full
+            // gains. Cut alike to 5%, a held limb's ratio fell to 0.3: it swung
+            // about its pose at 0.7 Hz against the hand and overshot on its way
+            // back. With the square root the ratio stays, so a held limb
+            // pulls toward its pose and returns to it without swinging.
+            state.rigid=loosenTrack<RigidControl>(master,kRigidTrack,weights,gives,firmBones,count,
+                [keep](RigidControl& c,float s,float h){
+                    const float both=s*h,damped=std::sqrt(h);
+                    c.hierarchyGain*=both;c.positionGain*=both;c.snapGain*=both;
+                    c.velocityGain*=(s+(1.0f-s)*keep)*(damped+(1.0f-damped)*keep);
+                },
                 [footPosition](RigidControl& c){c.positionGain=footPosition;});
-            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,{},count,[](PoweredControl& c,float s){c.maxForce*=s;},[](PoweredControl&){}):TrackEdit{};
+            state.powered=any?loosenTrack<PoweredControl>(master,kPoweredTrack,weights,gives,{},count,[](PoweredControl& c,float s,float h){c.maxForce*=s*h;},[](PoweredControl&){}):TrackEdit{};
             if(!state.rigid.changed&&!state.powered.changed)return;
             loosened[slot]=state;if(any)loosenedSteps.fetch_add(1,std::memory_order_relaxed);
         }
@@ -939,7 +966,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const auto delta=pose_math::normalized(multiply(pose_math::conjugate(after),before[b]));
                 // A limp ragdoll or a bone giving way shows its body.
                 const auto ragdollBone=turns->ragdoll[b];
-                const float firm=limping?0.0f:ragdollBone>=0?1.0f-looseWeight(loose[owner*kMaxRagdollBones+static_cast<std::size_t>(ragdollBone)].load(std::memory_order_relaxed),now):1.0f;
+                const float firm=limping?0.0f:ragdollBone>=0?1.0f-slack(owner,static_cast<std::size_t>(ragdollBone),now):1.0f;
                 Quat turn{};
                 if(b<kTurnFeet) {
                     // The hand's twist stays: a hinge has no way to show it. A half turn of pure
@@ -1959,7 +1986,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             steerWalks[owner].store(false,std::memory_order_relaxed);strideTick[owner].store(0,std::memory_order_relaxed);
             poseSkeleton[owner].store(0,std::memory_order_relaxed);
             looseCount[owner].store(0,std::memory_order_release);follow[owner].store(0.0f,std::memory_order_relaxed);
-            for(std::uint32_t b=0;b<kMaxRagdollBones;++b)loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);
+            for(std::uint32_t b=0;b<kMaxRagdollBones;++b){loose[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);yielding[owner*kMaxRagdollBones+b].store(0,std::memory_order_relaxed);}
             watchBone[owner].store(0,std::memory_order_release);
             watchNow[owner].store(0,std::memory_order_relaxed);watchPeak[owner].store(0,std::memory_order_relaxed);
             ownerScales[owner].store(0.0f,std::memory_order_relaxed);
@@ -2663,28 +2690,35 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         const auto count=deathCount;out=deaths;deathCount=0;
         return count;
     }
-    void giveWay(const void* actor,std::uint32_t body,float pull) noexcept {
+    float giveWay(const void* actor,std::uint32_t body,float pull) noexcept {
         // Held bone first, then each ring around it along the skeleton. A hand resting on him
         // leaves the rest of his body to its animation; a hard pull reaches the pelvis and legs,
         // whose gains otherwise anchor the chain like springs against the hold.
         constexpr std::array<float,8> kResting{1.0f,1.0f,0.6f,0.3f,0.15f,0.0f,0.0f,0.0f},kPulled{1.0f,1.0f,1.0f,1.0f,1.0f,0.8f,0.6f,0.4f};
         RagdollSkeleton skeleton{};
-        if(!ragdollSkeleton(actor,skeleton))return;
+        if(!ragdollSkeleton(actor,skeleton))return 0.0f;
         // The pull of the moment swings between none and full with every shake of the hand,
         // and what it loosens slackened and tightened with it: each limb the hold reached
         // twitched in the rhythm of a shaken head, with nothing touching it. The hold's pull
-        // rises at once and eases off slowly, so the body gives to how hard it is being
-        // pulled, not to each swing. Update thread only; a hold per hand.
-        constexpr float kPullFallPerSecond=0.5f;constexpr std::uint32_t kHoldLapseMs=250;
+        // rises within a quarter second and eases off slowly, so the body gives to how hard
+        // it is being pulled, not to each swing. It never jumps: risen at once, the body let
+        // go in the frame the limb fell behind the hand, the limb then caught up, and the
+        // body firmed up and pulled it away again. Update thread only; a hold per hand.
+        constexpr float kPullRisePerSecond=4.0f,kPullFallPerSecond=0.5f;constexpr std::uint32_t kHoldLapseMs=250;
+        // A hold's give lasts this long after its last update: the limb goes back to its
+        // pose as its drive returns, eased in, instead of at the full drive's speed at once.
+        constexpr std::uint32_t kGiveRecoverMs=800;
         struct Hold {std::uint32_t body{},at{};float pull{};};
         static std::array<std::array<Hold,2>,Runtime::kActorCapacity> holds{};
+        const auto now=tick();
         {
-            const auto now=tick();auto& slots=holds[skeleton.owner];
+            auto& slots=holds[skeleton.owner];
             Hold* hold=nullptr;
             for(auto& slot:slots)if(slot.body==body&&now-slot.at<=kHoldLapseMs)hold=&slot;
             if(!hold){hold=now-slots[0].at>=now-slots[1].at?&slots[0]:&slots[1];*hold={body,now,0.0f};}
-            const float eased=hold->pull-static_cast<float>(now-hold->at)*0.001f*kPullFallPerSecond;
-            hold->pull=(std::max)(std::clamp(pull,0.0f,1.0f),eased);hold->at=now;
+            const float seconds=static_cast<float>(now-hold->at)*0.001f,asked=std::clamp(pull,0.0f,1.0f);
+            hold->pull=asked>hold->pull?(std::min)(asked,hold->pull+seconds*kPullRisePerSecond):(std::max)(asked,hold->pull-seconds*kPullFallPerSecond);
+            hold->at=now;
             pull=hold->pull;
         }
         std::array<float,8> kGive{};
@@ -2714,8 +2748,14 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
             std::int32_t joins=static_cast<std::int32_t>(bone);
             while(joins>=0&&!chain[static_cast<std::size_t>(joins)])joins=skeleton.parents[static_cast<std::size_t>(joins)];
             const bool hangs=!chain[bone]&&joins>=0&&skeleton.parents[static_cast<std::size_t>(joins)]>=0;
-            if(!hangs)loosen(skeleton.owner,skeleton.count,bone,kGive[static_cast<std::size_t>(hops[bone])]);
+            const float strength=kGive[static_cast<std::size_t>(hops[bone])];
+            if(hangs||!(strength>0.0f))continue;
+            // As loosen(): whichever of this and what is left of the last give is more.
+            auto& entry=yielding[skeleton.owner*kMaxRagdollBones+bone];
+            if(looseWeight(entry.load(std::memory_order_relaxed),now)<strength)entry.store(packLoose(strength,kGiveRecoverMs,now),std::memory_order_relaxed);
+            looseCount[skeleton.owner].store(skeleton.count,std::memory_order_release);
         }
+        return pull;
     }
     bool watch(std::size_t owner,const char* bone) noexcept {
         if(owner>=Runtime::kActorCapacity||!bone||!ownedActors[owner].load(std::memory_order_acquire))return false;
