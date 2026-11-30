@@ -45,8 +45,11 @@ namespace scissors::decals {
     // (the engine's decal count, per-actor, per-frame and lifetime settings are
     // overridden), and every vanilla skinned decal also covers the face parts
     // it reaches (FaceGen heads, which the engine's walk skips) through static
-    // copies of those parts. Off restores the values the INIs loaded and
-    // leaves faces to the engine.
+    // copies of those parts, and projects along its hit instead of across it.
+    // Off restores the values the INIs loaded and leaves faces to the engine.
+    // On for BloodEffects, whose wounds must stay, and on its own for
+    // GameBloodFixes: none of it needs the hit hook or surface paint. Stays
+    // off when install() failed.
     void keepAll(bool on) noexcept;
     // Where a line from `start` along `direction` meets an actor's skin as
     // currently posed, within `length`: distances to the first crossing (the

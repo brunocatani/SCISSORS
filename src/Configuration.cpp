@@ -49,6 +49,7 @@ namespace scissors {
             setting(S::Blood,"NpcInteractions",kNpc),
             setting(S::SaveBlood,"NpcInteractions",kNpc),
             setting(S::WeaponBlood,"NpcInteractions",kNpc),
+            setting(S::GameBloodFixes,"NpcInteractions",kNpc),
             setting(S::HeldNpcActionPoints,"NpcInteractions",kNpc),
             setting(S::Visualizer,"Visualization",kVisualization),
             setting(S::NativeShapes,"Visualization",kVisualization),
@@ -206,6 +207,7 @@ namespace scissors {
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
         s.shotStumbles=on(S::ShotStumbles);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
         s.craterMeshCuts=on(S::CraterMeshCuts);s.saveBlood=on(S::SaveBlood);s.weaponBlood=on(S::WeaponBlood);
+        s.gameBloodFixes=on(S::GameBloodFixes);
         return s;
     }
     Configuration::Configuration() {

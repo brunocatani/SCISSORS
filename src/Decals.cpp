@@ -84,7 +84,7 @@ namespace scissors::decals {
         }
         // SCISSORS' own placement while its AddDecal runs on this thread.
         thread_local const Placement* placing{};
-        // Blood on (keepAll): skinned decals cover faces.
+        // keepAll on: skinned decals cover faces.
         std::atomic<bool> coverFaces{};
         // Native bytes, or another plugin's detour there: SCISSORS only reads these.
         template<std::size_t N> bool prefix(std::uintptr_t base,std::uintptr_t rva,const std::array<std::uint8_t,N>& expected) {
@@ -923,7 +923,7 @@ namespace scissors::decals {
             // along row 2, which it sets across its own projection (+0x40, the
             // hit direction; bench record dump, 30 Oct 2026): on skin facing the
             // shot the texture runs edge-on and lands as sideways streaks cut by
-            // triangle edges. While blood is on they take the upright frame
+            // triangle edges. While keepAll is on they take the upright frame
             // along their projection that SCISSORS' marks use, keeping the
             // engine's random spin, so they land as splats on body and face.
             if(faced) {
@@ -1007,6 +1007,7 @@ namespace scissors::decals {
         return true;
     }
     void keepAll(bool on) noexcept {
+        on=on&&installed;
         coverFaces.store(on,std::memory_order_release);
         if(on==kept||limitsBroken)return;
         try {

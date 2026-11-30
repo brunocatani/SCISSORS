@@ -2728,7 +2728,6 @@ namespace scissors::blood {
     }
     void enable(bool value) noexcept {
         enabled.store(value&&installed,std::memory_order_release);
-        decals::keepAll(value&&installed);
     }
     void enableCraterCuts(bool value) noexcept {craterCuts=value;}
     void bindArt() noexcept {

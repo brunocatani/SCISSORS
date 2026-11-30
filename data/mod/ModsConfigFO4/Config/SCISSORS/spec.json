@@ -57,7 +57,7 @@
               "valueType": "bool",
               "id": "bloodEffects",
               "text": "Blood and Wounds",
-              "help": "Every hit on an NPC leaves a wound shaped by what struck it and throws blood that flies, falls and stains what it lands on. Off: only the game's own blood.",
+              "help": "Every hit on an NPC leaves a wound shaped by what struck it and throws blood that flies, falls and stains what it lands on. The heaviest option. Off: only the game's own blood, fixed or untouched by Game Blood Fixes below.",
               "default": true,
               "storage": { "path": ["NpcInteractions", "BloodEffects"] }
             },
@@ -78,6 +78,15 @@
               "default": false,
               "enabledWhen": { "setting": "bloodEffects", "equals": true },
               "storage": { "path": ["NpcInteractions", "WeaponAndHandBlood"] }
+            },
+            {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Game Blood Fixes",
+              "help": "With Blood and Wounds off: the game's own blood on NPCs stays instead of fading or giving way to newer marks, also covers heads and necks, and lands as splats instead of streaks. Nothing else is added. Off: the game's blood exactly as the game makes it. Blood and Wounds always includes these fixes.",
+              "default": true,
+              "enabledWhen": { "setting": "bloodEffects", "equals": false },
+              "storage": { "path": ["NpcInteractions", "GameBloodFixes"] }
             }
           ]
         },

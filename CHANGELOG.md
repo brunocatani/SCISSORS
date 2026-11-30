@@ -21,6 +21,10 @@ before installing.
   seconds, even after a killing blow, and lost limbs jet too. Blood that falls
   on the NPC soaks into him and runs down his body before dripping off. With
   `SaveBlood` on, blood lasts across saves.
+- Game blood fixes: with `BloodEffects` off, `GameBloodFixes` (on by default)
+  keeps the game's own blood and fixes it. Its marks on NPCs stay instead of
+  fading or giving way to newer ones, cover heads and necks, and land as splats
+  instead of streaks. With both off the game's blood is untouched.
 - Blade penetration: supported and measured blades stab in tip first, slide
   along their axis, and can be left lodged in an NPC.
 - Physical melee: only a moving weapon or free hand that touches

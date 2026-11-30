@@ -28,6 +28,7 @@ namespace scissors::configuration {
         CraterMeshCuts = 14,
         SaveBlood = 15,
         WeaponBlood = 16,
+        GameBloodFixes = 17,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -96,6 +97,8 @@ namespace scissors::configuration {
             "With BloodEffects: blood and wounds on NPCs, weapons and the world are written into your save and come back after a load. Off writes nothing, and a load starts without them; blood still lasts until you load or quit. Applies to the next save and load."},
         Metadata{Setting::WeaponBlood, Group::Consumer, "WeaponAndHandBlood", false,
             "With BloodEffects: your weapons and your hands get bloody from the wounds you open and the blood you touch. Off they stay clean, and blood already on them is removed; NPCs and the world still take blood. Applies live."},
+        Metadata{Setting::GameBloodFixes, Group::Consumer, "GameBloodFixes", true,
+            "Without BloodEffects: the game's own blood on NPCs is fixed and nothing else is added. Its marks stay instead of fading or giving way to newer ones (the game's decal lifetime and count limits are lifted), they also cover heads and necks, which the game leaves clean, and they land as splats instead of sideways streaks. BloodEffects always does this, whatever is set here. Off, with BloodEffects off, leaves the game's blood exactly as the game makes it. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 

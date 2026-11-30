@@ -121,6 +121,8 @@ namespace scissors {
             death_falls::trace(_services.settings.telemetry);
             native_melee::enable(_services.settings.loaded);
             blood::enable(_services.settings.blood);
+            // BloodEffects keeps the game's decals so its wounds stay; GameBloodFixes keeps them with blood off.
+            decals::keepAll(_services.settings.blood||_services.settings.gameBloodFixes);
             blood::enableCraterCuts(_services.settings.craterMeshCuts);
             bullet_force::enable(_services.settings.shotImpacts);
             death_force::enable(_services.settings.loaded);
@@ -281,7 +283,7 @@ namespace scissors {
         void disconnect() noexcept {
             if(!_client.owner())return;
             run([&] {
-                native_melee::enable(false);blood::enable(false);ragdoll_impacts::enable(false,false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();bleed_outs::clear();
+                native_melee::enable(false);blood::enable(false);decals::keepAll(false);ragdoll_impacts::enable(false,false);test_targets::enable(false);passive_npcs::update(false);_held.clear();_impacts.clear();bleed_outs::clear();
                 thrown_hits::clear();
                 const auto status=_client.close();
                 if(status!=Status::Ok&&status!=Status::OwnerNotRegistered){spdlog::warn("Owner cleanup deferred: status={}",static_cast<unsigned>(status));return;}
@@ -340,7 +342,9 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         // Optional: blood and ragdoll shot impacts take hits through this one
         // call; a failed preflight leaves vanilla blood and no shot impacts.
         const bool hits=scissors::actor_hits::install();
-        if(hits&&scissors::decals::install())(void)scissors::blood::install();
+        // The decal fixes need only the decal manager; blood needs the hit hook too.
+        const bool decalsReady=scissors::decals::install();
+        if(hits&&decalsReady)(void)scissors::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)scissors::test_targets::install();
         // Optional: a failed preflight leaves death lines as the voice mod picks them.
