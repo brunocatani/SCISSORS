@@ -116,7 +116,16 @@ namespace scissors::surface_paint {
             bool rigid{},held{};
         };
         // holes and open are copied when the grid version changed, marks when either did.
-        struct SlotData {std::uint64_t version{},grid{};std::vector<Capsule> marks;std::vector<Hole> holes;std::vector<OpenMark> open;};
+        // tints, blood: whether the marks hold any that tint (bruises, flushes,
+        // burns) and any that cover (blood, speckles, coats), so a shape is
+        // drawn only for what it has (drawShape); whoever fills marks sets
+        // them (kindsOf), and left alone both draws are made.
+        struct SlotData {std::uint64_t version{},grid{};std::vector<Capsule> marks;std::vector<Hole> holes;std::vector<OpenMark> open;bool tints{true},blood{true};};
+        // Odd kinds tint, even kinds are blood, as kPaintCommon's marksAt takes them.
+        void kindsOf(SlotData& data) {
+            data.tints=data.blood=false;
+            for(const auto& mark:data.marks)(static_cast<std::uint32_t>(mark.kind+0.5f)&1u?data.tints:data.blood)=true;
+        }
         ID3DBlob* vertexCode{};ID3DBlob* itemCode{};ID3DBlob* pixelCode{};ID3DBlob* holeCode{};ID3DBlob* interiorCode{};ID3DBlob* hairCode{};ID3DBlob* strandCode{};
         struct Resources {
             bool tried{},ready{};
@@ -201,7 +210,7 @@ namespace scissors::surface_paint {
             blend.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_BLUE;
             blend.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_GREEN;
             if(FAILED(device->CreateBlendState(&blend,&gpu.blend)))return false;
-            // Holes replace the skin's colour, gloss and specular (alpha blend).
+            // Blood and holes replace the skin's colour, gloss and specular (alpha blend).
             target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
             for(int slot=1;slot<3;++slot) {
                 auto& holeTarget=blend.RenderTarget[slot];
@@ -504,9 +513,11 @@ namespace scissors::surface_paint {
                 rows.lift()=lift;
                 if(!upload(c,gpu.bones,rows.values.data(),rows.bytes))return false;
             }
-            // Marks multiply the skin first, then holes are cut through them.
-            if(d.count)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
-            if(d.holeCount) {
+            // Bruises, flushes and burns tint the skin first; then blood covers
+            // it and the openings are cut through, in one draw (kHoleShader).
+            const auto& kinds=slotData[d.slot];
+            if(d.count&&kinds.tints)c->DrawIndexedInstanced(d.indexCount,instances,0,0,0);
+            if(d.holeCount||(d.count&&kinds.blood)) {
                 ID3D11ShaderResourceView* views[2]{flesh.usable?flesh.meat:nullptr,flesh.usable?flesh.collar:nullptr};
                 c->PSSetShaderResources(0,2,views);c->PSSetSamplers(0,1,&gpu.fleshSampler);
                 c->PSSetShader(gpu.holePs,nullptr,0);c->OMSetBlendState(gpu.holeBlend,nullptr,0xFFFFFFFF);

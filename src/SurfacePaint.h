@@ -254,23 +254,19 @@ namespace scissors::surface_paint {
     // by stage and thickness, linear: every surface takes its reds from it, so
     // a pool, the stains round it, the blood on a body and in his hair and
     // the blood in a wound are one red, lighter where it lies thin and darker
-    // where thick, and never a shade of their own. World blood replaces the
-    // surface's albedo with bloodColour. Body marks multiply the albedo
-    // instead, so their tints are the thin colours over kBloodSkinAlbedo, the
-    // skin they are judged on: there they give the palette's colour, and
-    // hair strands take that product as their albedo. Colours kept per
-    // surface drift apart: the stain art's own red is 0.04 linear, nearly
-    // black once lit, which lay beside a pool of 0.10 and blood of 0.25, and
-    // more orange, on skin and hair. The one exception is a thick crust on a body
-    // (kBloodCrustOnSkin), lighter than a thick crust on the ground: as dark
-    // as that, dried blood on skin read as a burn. A wound's tissue (torn
+    // where thick, and never a shade of their own. Blood covers what it lies
+    // on: every surface replaces the albedo under it with bloodColour by the
+    // blood's own coverage, world stains and pools, body and weapon marks,
+    // hair strands and overlays alike. Blood that multiplies the albedo
+    // instead is a wash of whatever is under it: the G-buffer's skin is about
+    // 0.13 linear red, so a tint tuned to look red on paper gave 0.04 on a
+    // body beside 0.12 to 0.18 on the floor, and showed the skin's own green
+    // through wherever its cover was short of 1. A wound's tissue (torn
     // skin, fat, muscle, a bruised lip) is flesh and keeps its own colours.
     inline constexpr char kBloodAgeing[]=R"(
 static const float3 kBloodFreshThin = float3(0.180, 0.0108, 0.0081), kBloodFreshThick = float3(0.120, 0.0072, 0.0054);
 static const float3 kBloodClotThin = float3(0.095, 0.0071, 0.0050), kBloodClotThick = float3(0.065, 0.0049, 0.0034);
 static const float3 kBloodCrustThin = float3(0.130, 0.0260, 0.0156), kBloodCrustThick = float3(0.050, 0.0080, 0.0050);
-static const float3 kBloodCrustOnSkin = float3(0.096, 0.0153, 0.0099);
-static const float3 kBloodSkinAlbedo = float3(0.6, 0.45, 0.38);
 static const float2 kFreshUntil = float2(30.0, 75.0);   // thin, thick: seconds bright and wet
 static const float2 kCrustBy = float2(180.0, 480.0);    // thin, thick: seconds to a full crust
 static const float kClotShare = 0.35;   // the clot has set this share of the way from fresh to crust

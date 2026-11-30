@@ -271,8 +271,13 @@ static const float kSpeckleThickness = 0.1;
 // line about a twentieth of a unit sharp, wandering 0.3 units.
 static const float kCoatTail = 0.6, kCoatThickness = 0.6, kCoatRagged = 0.3, kCoatLine = 20.0;
 static const float kCharFrom = 0.5, kCharReach = 0.6, kCharTear = 1.6, kBlisterScale = 2.4;
+// wanted: kBloodMarks (blood, speckles and coats, which cover the surface),
+// kTintMarks (bruises, flushes and burns, which tint it) or both. The two are
+// drawn apart on a body (kPixelShader the tints, kHoleShader the cover), so
+// each passes the other's marks after reading their kind alone.
+static const uint kBloodMarks = 1u, kTintMarks = 2u;
 struct Marks { float cover, life, thick, stage, bruise, bruiseAge, flush, flushAge, sheen, burn, scorch, burnAge, blister; };
-Marks marksAt(float3 p, uint cell, float footprint) {
+Marks marksAt(float3 p, uint cell, float footprint, uint wanted) {
     Marks k = (Marks)0;
     uint first = gridList[2 * cell], listed = gridList[2 * cell + 1];
     uint surface = surfaceClass();
@@ -280,7 +285,11 @@ Marks marksAt(float3 p, uint cell, float footprint) {
     [branch] if (surface == 1u) rim += (noise(p * kWeave + 5.3) - 0.5) * kWeaveRim;
     for (uint m = 0; m < listed; ++m) {
         uint n = gridList[first + m];
-        float4 head = markRows[n * 3], tail = markRows[n * 3 + 1], made = markRows[n * 3 + 2];
+        float4 made = markRows[n * 3 + 2];
+        // Kinds 1, 3 and 5 tint; 0, 2 and 4 are blood.
+        uint kind = (uint)(made.y + 0.5);
+        if ((wanted & ((kind & 1u) != 0u ? kTintMarks : kBloodMarks)) == 0u) continue;
+        float4 head = markRows[n * 3], tail = markRows[n * 3 + 1];
         float3 a = head.xyz, ab = tail.xyz - a;
         float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
         float reach = distance(p, a + ab * t);
@@ -356,30 +365,28 @@ Marks marksAt(float3 p, uint cell, float footprint) {
         k.blister = smoothstep(0.7, 0.78, noise(p * kBlisterScale + 71.3)) * saturate(2.5 * k.burn - 0.5) * (1.0 - k.scorch) * (1.0 - smoothstep(0.06, 0.15, footprint));
     return k;
 }
-// The tint blood and bruises multiply a surface's colour by: what is already
-// there (skin, the wound decal's hole and runs drawn in the G-buffer pass)
-// stays visible. Linear multipliers by stage: fresh a bright red; a set clot
-// darker and deeper; a crust a dark red-brown where thick and a lighter,
-// rustier red where thin. Each is the palette's thin colour (kBloodAgeing)
-// over the skin it is judged on, so on skin a mark is the palette's red.
-// Dried blood stays blood: a crust near black (0.055 of the skin's colour)
-// read as a burn, so a thick crust takes kBloodCrustOnSkin.
-static const float3 kFreshTint = kBloodFreshThin / kBloodSkinAlbedo;
-static const float3 kClotTint = kBloodClotThin / kBloodSkinAlbedo;
-static const float3 kCrustThickTint = kBloodCrustOnSkin / kBloodSkinAlbedo;
-static const float3 kCrustThinTint = kBloodCrustThin / kBloodSkinAlbedo;
+// Blood on a body, a weapon or hair is the palette's own albedo (bloodColour,
+// kBloodAgeing) at the marks' stage and thickness, laid over the surface by
+// its opacity (bloodOpacity), as world blood is: the red is the same on pale
+// skin, dark skin, cloth and steel, and the same as the stain on the floor.
 // Cloth drinks the blood: fresh, it is already kClothDamp of the way to a
 // clot's dark red, a damp dark patch, and it dries to a stiff dark brown
 // stain at least kClothCrust of the way to a thick crust, wherever it lay.
 static const float kClothDamp = 0.5, kClothCrust = 0.7;
-// The blood's own multiplier at its stage, before its cover weighs it.
 float3 bloodOf(Marks k) {
     BloodAge g = ageOf(k.stage);
-    bool cloth = surfaceClass() == 1u;
     float thick = smoothstep(0.25, 0.85, k.thick);
-    float3 fresh = kFreshTint;
-    if (cloth) { thick = max(thick, kClothCrust); fresh = lerp(kFreshTint, kClotTint, kClothDamp); }
-    return lerp(lerp(fresh, kClotTint, g.clot), lerp(kCrustThinTint, kCrustThickTint, thick), g.crust);
+    if (surfaceClass() == 1u) { thick = max(thick, kClothCrust); g.clot = kClothDamp + (1.0 - kClothDamp) * g.clot; }
+    return bloodColour(g, thick);
+}
+// How much of the surface the blood hides, from its cover (a mark's strength
+// times its edge's ramp): kOpacity.x times the cover, so blood of two thirds
+// strength and up hides the surface wholly and only its rim thins out, up to
+// kOpacity.y, by surface class. Cloth keeps a trace of its weave.
+static const float2 kOpacity[3] = { float2(1.5, 1.0), float2(1.5, 0.94), float2(1.5, 1.0) };
+float bloodOpacity(Marks k) {
+    float2 o = kOpacity[surfaceClass()];
+    return min(saturate(k.cover * o.x), o.y);
 }
 // The wet look a mark pixel takes, by the surface: skin the blood's own;
 // cloth a faint sheen (kClothSheen) of its very fresh blood only; a hard
@@ -410,8 +417,9 @@ float3 burnTint(Marks k, uint surface) {
     if (surface == 0u) flush = lerp(lerp(flush, kBurnAged, smoothstep(kBurnAgedBy.x, kBurnAgedBy.y, k.burnAge)), kBlisterTint, k.blister);
     return lerp(lerp(float3(1.0, 1.0, 1.0), flush, saturate(k.burn)), kCharTint[surface], saturate(k.scorch));
 }
+// What bruises, flushes and burns multiply the surface's colour by; blood is not a tint (bloodOf).
 float3 tintOf(Marks k, uint burnSurface) {
-    float3 tint = lerp(float3(1.0, 1.0, 1.0), bloodOf(k), saturate(k.cover)) * lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
+    float3 tint = lerp(float3(1.0, 1.0, 1.0), bruiseTint(k.bruiseAge), saturate(k.bruise));
     [branch] if (k.flush > 0.0) tint *= lerp(float3(1.0, 1.0, 1.0), flushTint(k.flushAge), saturate(k.flush));
     [branch] if (k.burn > 0.0 || k.scorch > 0.0) tint *= burnTint(k, burnSurface);
     return tint;
@@ -531,15 +539,14 @@ Out main(In i) {
     if (!cellAt(i.bind, cell)) discard;
     if (gridList[2 * cell + 1] == 0) discard;
     if (sceneBehind(i) > kSceneTolerance) discard;
-    Marks k = marksAt(i.bind, cell, footprint);
-    if (k.cover <= 0.01 && k.bruise <= 0.01 && k.flush <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01) discard;
-    float wet = wetOf(k);
+    // The tints alone: bruises, flushes and burns multiply the surface's
+    // colour and are never wet. Blood covers it in the draw that follows (kHoleShader).
+    Marks k = marksAt(i.bind, cell, footprint, kTintMarks);
+    if (k.bruise <= 0.01 && k.flush <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01) discard;
     Out o;
     o.albedo = float4(tintOf(k, surfaceClass()), 1.0);
-    // A tight, faint highlight: gloss sqrt(0.02 * power) near power 40, low
-    // strength. A broad, strong one (0.55, 0.25) read as a milky white haze.
-    o.material = float4(0.0, 0.0, saturate(0.88 * wet), 0.0);
-    o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
+    o.material = float4(0.0, 0.0, 0.0, 0.0);
+    o.specular = float4(0.0, 0.0, 0.0, 0.0);
     return o;
 }
 )";
@@ -601,10 +608,13 @@ float3 searedAt(float h, float depth, float3 p, uint profile, uint surface) {
     return c * 0.5 * (1.0 - 0.8 * u);
 }
 Out main(In i) {
+    // The pixel's size in bind space, taken before any discard (speckleAt).
+    float footprint = max(length(ddx(i.bind)), length(ddy(i.bind)));
     uint cell;
     if (!cellAt(i.bind, cell)) discard;
     uint first = gridList[2 * (cells.w + cell)], listed = gridList[2 * (cells.w + cell) + 1];
-    if (listed == 0) discard;
+    uint marked = gridList[2 * cell + 1];
+    if (listed == 0 && marked == 0) discard;
     if (sceneBehind(i) > kSceneTolerance) discard;
     float3 v = normalize(i.view);
     float alpha = 0.0, wet = 0.0, inside = 0.0;
@@ -681,33 +691,46 @@ Out main(In i) {
         colour = lerp(walls, kCavityFilm, 0.35 * g.wet);
         wet = max(wet, g.wet);
     }
-    if (alpha <= 0.01) discard;
-    Out o;
-    o.albedo = float4(colour, alpha);
     // The cavity is shadowed flesh: a dull, faint highlight, never the skin's
     // sheen, gone as it crusts; the wet rim keeps a little of the blood's.
     float gloss = inside > 0.0 ? 0.2 * wet : 0.88 * wet, strength = inside > 0.0 ? 0.03 * wet : 0.08 * wet;
-    o.material = float4(0.0, 0.0, gloss, alpha);
-    o.specular = float4(0.0, strength, 0.0, alpha);
+    // Blood covers the surface under the openings and their surrounds: the
+    // palette's albedo by its opacity, wherever an opening does not hide it.
+    // Wet blood is a tight, faint highlight (gloss sqrt(0.02 * power) near
+    // power 40, low strength; a broad, strong one read as a milky white
+    // haze), and dried blood is matte: it takes the surface's gloss with it.
+    float under = 0.0, bloodWet = 0.0;
+    float3 blood = float3(0, 0, 0);
+    [branch] if (marked != 0 && alpha < 0.995) {
+        Marks k = marksAt(i.bind, cell, footprint, kBloodMarks);
+        under = bloodOpacity(k) * (1.0 - alpha);
+        blood = bloodOf(k);
+        bloodWet = wetOf(k);
+    }
+    float total = alpha + under;
+    if (total <= 0.01) discard;
+    Out o;
+    o.albedo = float4((colour * alpha + blood * under) / total, total);
+    o.material = float4(0.0, 0.0, (gloss * alpha + saturate(0.88 * bloodWet) * under) / total, total);
+    o.specular = float4(0.0, (strength * alpha + 0.08 * bloodWet * under) / total, 0.0, total);
     return o;
 }
 )";
         // Hair overlays (decals::hairOverlay) are blended into the G-buffer's
         // albedo during the G-buffer pass, writing depth, so they hide the
         // scalp's paint below them; their blood is drawn right after each one
-        // (drawHair): the albedo is multiplied by the same tint the skin's
-        // takes, and by a dark red where a wound opens under the hair, both
-        // weighted by the overlay's own coverage, its diffuse alpha (t0 and s0
-        // as its lighting shader left them), so the skin seen between the
-        // strands is not tinted twice. Dual-source blending (out = add +
-        // albedo x scale, target 0 alone bound) also adds kHairWetRed where the
-        // blood is wet, fading through the clot to nothing at the crust; in
-        // the albedo it is a trace. The hair itself (decals::hairStrands) takes
-        // its blood's own albedo, gloss and specular instead (kStrandShader).
+        // (drawHair): the albedo is multiplied by the tints the skin's takes
+        // (bruises, burns), and by a dark red where a wound opens under the
+        // hair, and then covered by the blood's own albedo by its opacity, as
+        // skin is, all weighted by the overlay's own coverage, its diffuse
+        // alpha (t0 and s0 as its lighting shader left them), so the skin
+        // seen between the strands is not painted twice. Dual-source blending
+        // does both at once (out = add + albedo x scale, target 0 alone
+        // bound). The hair itself (decals::hairStrands) takes its blood's
+        // albedo, gloss and specular instead (kStrandShader).
         inline constexpr char kHairShader[]=R"(
 Texture2D hairTexture : register(t0);
 SamplerState hairSampler : register(s0);
-static const float3 kHairWetRed = kBloodFreshThin * 0.045;
 // A wound's opening under the hair, as a tint of the lit colour: thick blood by its stage.
 static const float3 kHairOpenFresh = kBloodFreshThick * 0.5, kHairOpenClot = kBloodClotThick * 0.6, kHairOpenCrust = kBloodCrustThick * 0.6;
 // The vertex outputs in their order up to texcoord, so the registers match.
@@ -722,7 +745,7 @@ HairOut main(HairIn i) {
     // Blood, speckles and bruises (kinds 0-2) as on the skin; the trauma
     // halo is laid on bare skin only, so it reaches no overlay. A burn (kind
     // 3) singes the hair: cloth's brown and char, never blisters.
-    Marks k = marksAt(i.bind, cell, footprint);
+    Marks k = marksAt(i.bind, cell, footprint, kBloodMarks | kTintMarks);
     k.blister = 0.0;
     // A wound's opening and its surround, as the hole pass shapes them: the
     // strongest one here, as a tint of the lit colour (the surround's albedo
@@ -756,19 +779,20 @@ HairOut main(HairIn i) {
     }
     if (k.cover <= 0.01 && k.bruise <= 0.01 && k.burn <= 0.01 && k.scorch <= 0.01 && dark <= 0.01) discard;
     float3 f = tintOf(k, 1u) * lerp(float3(1.0, 1.0, 1.0), shade, dark);
+    // The blood covers the overlay as it covers skin: out = blood x covered + albedo x tint x (1 - covered).
+    float covered = coverage * bloodOpacity(k);
     HairOut o;
-    o.scale = float4(lerp(float3(1.0, 1.0, 1.0), f, coverage), 1.0);
-    o.add = float4(kHairWetRed * (coverage * saturate(k.cover) * ageOf(k.stage).wet), 0.0);
+    o.scale = float4(lerp(float3(1.0, 1.0, 1.0), f, coverage) * (1.0 - covered), 1.0);
+    o.add = float4(bloodOf(k) * covered, 0.0);
     return o;
 }
 )";
         // Hair strands (decals::hairStrands) are drawn alpha tested into the
         // G-buffer, so their blood goes there right after the engine draws
         // each one (drawHair), into its albedo, gloss and specular as the
-        // skin's does, and is lit with the hair. A multiply of the albedo
-        // would vanish on dark hair, so the blood's own albedo (its tint on
-        // skin of kBloodSkinAlbedo, the palette's colour) replaces the
-        // hair's by its cover, kHairMatted at most so the strands still show
+        // skin's does, and is lit with the hair. The blood's own albedo
+        // (bloodOf, the palette's colour) replaces the hair's by its opacity,
+        // as on skin, kHairMatted of it at most so the strands still show
         // through a soak; a crust's dark brown hides in black hair as it does.
         // A texel the hair's own alpha test drops (diffuse alpha at t0, s0 as
         // its lighting shader left them, at or under its threshold, count.w
@@ -791,13 +815,13 @@ Out main(StrandIn i) {
     if (!cellAt(i.bind, cell)) discard;
     if (gridList[2 * cell + 1] == 0) discard;
     if (coverage * 255.0 <= (float)count.w) discard;
-    Marks k = marksAt(i.bind, cell, footprint);
-    float matted = kHairMatted * saturate(k.cover);
+    Marks k = marksAt(i.bind, cell, footprint, kBloodMarks | kTintMarks);
+    float matted = kHairMatted * bloodOpacity(k);
     float singed = kHairMatted * saturate(k.scorch + 0.6 * k.burn);
     if (matted <= 0.01 && singed <= 0.01) discard;
     float wet = singed > matted ? 0.0 : k.cover * ageOf(k.stage).wet;
     Out o;
-    o.albedo = singed > matted ? float4(lerp(kSingedHair, kCharredHair, saturate(k.scorch)), singed) : float4(bloodOf(k) * kBloodSkinAlbedo, matted);
+    o.albedo = singed > matted ? float4(lerp(kSingedHair, kCharredHair, saturate(k.scorch)), singed) : float4(bloodOf(k), matted);
     o.material = float4(0.0, 0.0, 0.88 * wet, 0.0);
     o.specular = float4(0.0, 0.08 * wet, 0.0, 0.0);
     return o;

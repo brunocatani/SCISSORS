@@ -1770,6 +1770,7 @@ namespace scissors::surface_paint {
                 auto& data=next.slots[d.slot];
                 if(data.version!=p.version) {
                     data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
+                    kindsOf(data);
                     if(data.grid!=p.grid) {
                         data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
                         data.open.assign(p.open.begin(),p.open.begin()+p.openCount);
