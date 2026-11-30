@@ -172,6 +172,10 @@ namespace scissors::blood {
     namespace host {
         RE::NiAVObject* skinOf(RE::Actor& actor) {return actor.Get3D();}
         RE::TESObjectCELL* cellOf(RE::Actor& actor) {return actor.GetParentCell();}
+        RE::Actor* actorOf(std::uint32_t form) {
+            auto* object=RE::TESForm::GetFormByID(form);
+            return object?object->As<RE::Actor>():nullptr;
+        }
         RE::Actor* woundable(std::uint32_t form) {
             auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
             return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;

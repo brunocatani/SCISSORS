@@ -739,7 +739,7 @@ namespace scissors::blood {
         // a fast cluster drop whose size grows with the round's energy.
         constexpr float kBackSplatSpeed=11.0f,kBackSplatMin=0.45f,kBackSplatMax=1.6f;
         void spawn(const Hit& hit,double now) {
-            auto* form=RE::TESForm::GetFormByID(hit.target);auto* actor=form?form->As<RE::Actor>():nullptr;
+            auto* actor=host::actorOf(hit.target);
             if(!actor)return;
             const auto m=motion(hit);const Vec& n=hit.outward;
             float vessels=1.0f;

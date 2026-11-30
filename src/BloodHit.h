@@ -124,7 +124,8 @@ namespace scissors::blood {
         // The actor's 3D and cell (either null: nothing is laid on him).
         RE::NiAVObject* skinOf(RE::Actor& actor);
         RE::TESObjectCELL* cellOf(RE::Actor& actor);
-        // The actor of a form ID while he can still be wounded (loaded, with 3D), or null.
+        // The actor of a form ID, or null; woundable: only while he can still be wounded (loaded, with 3D).
+        RE::Actor* actorOf(std::uint32_t form);
         RE::Actor* woundable(std::uint32_t form);
         bool dead(RE::Actor& actor);
         bool player(RE::Actor& actor);
