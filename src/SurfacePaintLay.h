@@ -65,6 +65,21 @@ namespace scissors::surface_paint {
         // Game thread: marks laid on hair since the last report (soaks through
         // it and over wounds, speckles, run trails), read by the render thread's report.
         std::atomic<std::uint32_t> hairSoaks{},hairSpeckles{},hairTrails{},hairSinges{};
+        // A slot's paint as the draws read it (SlotData): its marks copied when
+        // its version changed since `data` last held it, its holes and open
+        // trails when what its grid is filed from did.
+        void slotDataOf(const Painted& p,SlotData& data) {
+            if(data.version==p.version)return;
+            data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
+            kindsOf(data);
+            if(data.grid!=p.grid) {
+                data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
+                data.open.assign(p.open.begin(),p.open.begin()+p.openCount);
+                data.grid=p.grid;
+            }
+            data.version=p.version;
+        }
+
         // ---- What the owner provides ----
         // Seconds on the paint clock, which every mark's and hole's age is counted from.
         float paintClockNow();

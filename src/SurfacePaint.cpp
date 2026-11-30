@@ -1277,17 +1277,7 @@ namespace scissors::surface_paint {
                 d.rigid=item;d.held=item&&isHeld(p.item);
                 d.slot=static_cast<std::uint32_t>(&p-painted.data());d.version=p.version;d.grid=p.grid;
                 d.count=static_cast<std::uint32_t>(p.count);d.holeCount=static_cast<std::uint32_t>(p.holeCount);
-                auto& data=next.slots[d.slot];
-                if(data.version!=p.version) {
-                    data.marks.assign(p.marks.begin(),p.marks.begin()+static_cast<std::ptrdiff_t>(p.count));
-                    kindsOf(data);
-                    if(data.grid!=p.grid) {
-                        data.holes.assign(p.holes.begin(),p.holes.begin()+static_cast<std::ptrdiff_t>(p.holeCount));
-                        data.open.assign(p.open.begin(),p.open.begin()+p.openCount);
-                        data.grid=p.grid;
-                    }
-                    data.version=p.version;
-                }
+                slotDataOf(p,next.slots[d.slot]);
             }
             published.store(writing,std::memory_order_release);
             drawsWaiting.store(next.hairCount!=0||next.itemCount!=0,std::memory_order_relaxed);
