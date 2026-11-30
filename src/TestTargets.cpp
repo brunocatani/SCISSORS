@@ -33,9 +33,10 @@ namespace scissors::test_targets {
             if(!target(actor))limbDamage(actor,modifier,value,delta,attacker);
         }
         // 140E535E1: Action Stagger Start at the hit's magnitude (HitData+0xAC), from the
-        // attacker's side. For an actor SCISSORS drives, his balance starts the reaction
-        // instead (ragdoll_impacts::answersStagger, stumbles::Runtime): the same action,
-        // at the level and from the side of the push, never under the hit's own level.
+        // attacker's side. For an actor SCISSORS drives, his balance answers instead
+        // (ragdoll_impacts::answersStagger, stumbles::Runtime): the same action at the
+        // level and from the side of the push, never under the hit's own level, or the
+        // procedural stagger, under whose legs the animation's pose must not run.
         void noStagger(RE::Actor* actor,std::int32_t magnitude,void* action,const RE::HitData* hit) noexcept {
             if(target(actor)||(hit&&ragdoll_impacts::answersStagger(actor,*hit)))return;
             stagger(actor,magnitude,action,hit);

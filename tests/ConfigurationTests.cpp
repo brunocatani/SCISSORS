@@ -95,12 +95,12 @@ int main(int argc,char** argv) {
     {
         // A number is read from its table and clamped to its range.
         scissors::Configuration owner;assert(owner.initialize(directory,false));
-        write(developer,"[RagdollReactions]\nRagdollFlinch = 2.0\n");
-        assert(owner.reload()&&owner.tuning(config::Number::Flinch)==2.0f);
-        write(developer,"[RagdollReactions]\n# kept\nRagdollFlinch = 99\n");
-        assert(owner.reload()&&owner.tuning(config::Number::Flinch)==3.0f);
-        write(developer,"[RagdollReactions]\nRagdollFlinch = \"broken\"\n");assert(!owner.reload()&&owner.tuning(config::Number::Flinch)==3.0f);
-        fs::remove(developer);assert(owner.reload()&&owner.tuning(config::Number::Flinch)==1.0f);
+        write(developer,"[RagdollReactions]\nRagdollHunch = 2.0\n");
+        assert(owner.reload()&&owner.tuning(config::Number::Hunch)==2.0f);
+        write(developer,"[RagdollReactions]\n# kept\nRagdollHunch = 99\n");
+        assert(owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
+        write(developer,"[RagdollReactions]\nRagdollHunch = \"broken\"\n");assert(!owner.reload()&&owner.tuning(config::Number::Hunch)==3.0f);
+        fs::remove(developer);assert(owner.reload()&&owner.tuning(config::Number::Hunch)==1.0f);
     }
     {
         // Live preview: published at once over the files' values, never written,
@@ -109,16 +109,16 @@ int main(int argc,char** argv) {
         scissors::Configuration owner;assert(owner.initialize(directory,false));
         const auto files=read(consumer);
         assert(owner.setPreview("Visualization","DebugShowColliders","true"));
-        assert(owner.setPreview("RagdollReactions","RagdollFlinch","9"));
-        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true)&&owner.tuning(config::Number::Flinch)==3.0f);
+        assert(owner.setPreview("RagdollReactions","RagdollHunch","9"));
+        assert(snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true)&&owner.tuning(config::Number::Hunch)==3.0f);
         assert(!owner.setPreview("Visualization","NoSuchOption","true"));
         assert(!owner.setPreview("NpcInteractions","BloodEffects","maybe"));
-        assert(!owner.setPreview("Testing","RagdollFlinch","1.0"));
+        assert(!owner.setPreview("Testing","RagdollHunch","1.0"));
         assert(owner.reload()&&snapshot(owner).values==withBit(kDefaultsOn,config::Setting::Visualizer,true));
         assert(read(consumer)==files&&!fs::exists(developer));
         owner.discardPreview("Visualization","DebugShowColliders");
-        assert(snapshot(owner).values==kDefaultsOn&&owner.tuning(config::Number::Flinch)==3.0f);
-        owner.clearPreviews();assert(owner.tuning(config::Number::Flinch)==1.0f);
+        assert(snapshot(owner).values==kDefaultsOn&&owner.tuning(config::Number::Hunch)==3.0f);
+        owner.clearPreviews();assert(owner.tuning(config::Number::Hunch)==1.0f);
         // A Save wrote the previewed value: the read it asks for ends the preview,
         // so a later edit of the file applies again.
         assert(owner.setPreview("NpcInteractions","BloodEffects","false"));

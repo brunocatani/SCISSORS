@@ -132,6 +132,7 @@ namespace scissors {
             ragdoll_impacts::enable(_services.settings.loaded&&actor_hits::installed(),_services.settings.shotImpacts);
             // The wound test mode promises hits never push NPCs.
             ragdoll_impacts::enableStumbles(_services.settings.shotStumbles&&!_services.settings.invincibleNpcs&&active_ragdoll::available());
+            stumbles::authoredReactions(_services.settings.authoredReactions);
             test_targets::enable(_services.settings.invincibleNpcs);
             passive_npcs::update(_services.settings.passiveNpcs);
             spawned_npcs::update();

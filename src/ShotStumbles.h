@@ -10,7 +10,12 @@ namespace RE { class Actor; class NiAVObject; }
 // Balance of active ragdolls: pushed by shots (ActiveRagdollShotStumbles) and
 // held by hands and blades (always, with the active ragdoll).
 //
-// Shots are answered by the game's authored animations. Each hit gives his
+// Shots are answered in one of two ways, by the developer setting
+// ActiveRagdollAuthoredReactions, kept side by side until one is chosen and
+// compared in game by turning it; SCISSORS logs each change. Both read the
+// same push, and the other is removed once one is chosen.
+//
+// On, by the game's authored animations. Each hit gives his
 // body a speed along the shot: from its damage, the share of the struck limb
 // that reaches his balance (body and legs most, arms least) and the mass of
 // his ragdoll. The speeds of quick hits add up while they brake. Under a
@@ -39,6 +44,31 @@ namespace RE { class Actor; class NiAVObject; }
 // the struck limb's swing rides on it. The reaction ends when the game clears
 // his staggered flag. A stagger the game starts itself (an explosion, a bash)
 // is left alone.
+//
+// Off, by SCISSORS' procedural stagger.
+// Each shot pushes the NPC's body along the shot: a velocity from the hit's
+// damage, the share of the struck limb that reaches his balance (body and
+// legs most, arms least) and the mass of his ragdoll. The body travels on
+// while braking (it stops within v^2 / 2a); his feet catch it. A step starts
+// when the place the body will stop lies outside his feet, and lands where
+// the body will be, part of the way to where it stops, in the stance he had
+// when the stagger began; a last step brings the feet back to that stance
+// around him. A push too small to carry him off his feet takes no step at
+// all, only the lean. Quick hits lengthen the stagger, never knock him down.
+// The struck limb's own swing is RagdollImpacts'.
+//
+// The stagger moves him through the active ragdoll's two authorities: his
+// root goes at the body's velocity through his own character controller
+// (active_ragdoll::steer), and his legs, pelvis and torso take the steps
+// (active_ragdoll::pose: planted feet stay where they landed, the swing foot
+// lifts and carries, the pelvis sinks while stepping, the torso leans the
+// way the body falls). Both blend in and out, and both end with the stagger.
+//
+// Where the hit landed shapes the pose: a torso hit bends him over, by damage,
+// and his free (left) hand may go to the wound; a head hit does less of both; a
+// leg hit sinks him as the knee gives; a struck arm drops, since a loosened arm
+// has no weight to droop with. While he steps, the free arm goes out for balance.
+//
 //
 // A hand on one of his limbs or a blade in him holds that same body (hold):
 // instead of braking, the body is drawn to where the holder wants his root,
@@ -76,16 +106,19 @@ namespace scissors::stumbles {
     bool install();
     // After the game's forms have loaded: the stagger and hit reaction actions.
     void bindActions() noexcept;
-    // Shots are answered by authored reactions (install and the stagger action).
+    // The authored reactions can run (install and the stagger action).
     bool ready() noexcept;
+    // Frame callback: which answers a shot (ActiveRagdollAuthoredReactions). On
+    // without ready(), the procedural stagger still answers.
+    void authoredReactions(bool value) noexcept;
     // What holds him: his root follows the mean of what each wants.
     enum class Holder : std::uint8_t {Hands,BladeRight,BladeLeft,Count};
     class Runtime {
     public:
         // One hit: travel direction (game axes), damage (0: it reached no limb),
         // struck limb name (null: body), the ragdoll's total mass (kg, 0:
-        // unknown) and the stagger level the hit itself carried (0 to 4).
-        void push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,std::uint32_t stagger) noexcept;
+        // unknown), where it landed and the stagger level the hit itself carried (0 to 4).
+        void push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,const RE::NiPoint3& point,std::uint32_t stagger) noexcept;
         // Every update while the holder has him: where it wants his root
         // (world; the height is ignored) and how fast that place moves (game
         // units per second). face: the heading he turns to; null keeps his
@@ -130,6 +163,14 @@ namespace scissors::stumbles {
             std::uint32_t pushes{},steps{},settleSteps{};
             int lastSwing{-1};
             bool settled{},ending{};
+            // The body's answer to where it was hit (right, left for arrays).
+            float hunch{},hunchWanted{},buckle{};
+            std::array<float,2> armWeight{},armHold{};
+            std::array<bool,2> armDropped{};
+            std::array<RE::NiPoint3,2> handTargets{};   // model space, eased
+            int clutchArm{-1};
+            RE::NiAVObject* woundNode{};                // a bone node of that 3D
+            RE::NiPoint3 woundLocal{};                  // where the wrist goes, on that bone
             // Holds: each holder's latest wish and how long ago it came; the
             // mean of the live ones (held), and the heading he turns to.
             struct Tether {RE::NiPoint3 root{},velocity{};float age{1.0e9f};};
@@ -148,6 +189,7 @@ namespace scissors::stumbles {
             bool legsTried{};                           // a hold by the root alone has asked once more for his legs
         };
         Body* find(const void* actor,std::uint32_t form) noexcept;
+        void react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept;
         // legs: his legs must be posable (a stagger steps or does not start);
         // a hold without them moves his root alone.
         bool begin(Body& body,RE::Actor* actor,bool legs,const char* cause) noexcept;
@@ -170,7 +212,7 @@ namespace scissors::stumbles {
         };
         Reaction* reaction(const void* actor,std::uint32_t form) noexcept;
         void answer(Reaction& reaction,RE::Actor* actor,std::uint32_t level) noexcept;
-        void react(float delta) noexcept;
+        void answerPushes(float delta) noexcept;
         void drop(Reaction& reaction,const char* why) noexcept;
         std::array<Body,8> _bodies{};
         std::array<Reaction,8> _reactions{};

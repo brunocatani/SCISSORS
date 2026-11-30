@@ -121,7 +121,7 @@
               "type": "switcher",
               "valueType": "bool",
               "text": "Shot Stumbles",
-              "help": "Past a small push, a hit is answered by the game's own stagger and hit reaction animations, chosen by the side the push came from, its size and the limb it landed on. Off: staggering follows the game's own rules.",
+              "help": "A hard enough hit also staggers the NPC along the hit; quick hits add up, never to a fall. How he staggers is the developer option Authored Reactions. Off: staggering follows the game's own rules.",
               "default": true,
               "enabledWhen": { "setting": "shotImpacts", "equals": true },
               "storage": { "path": ["ActiveRagdoll", "ActiveRagdollShotStumbles"] }
@@ -201,6 +201,14 @@
           "pageDisplayName": "Ragdoll Reactions",
           "content": [
             {
+              "type": "switcher",
+              "valueType": "bool",
+              "text": "Authored Reactions",
+              "help": "Which of SCISSORS' two answers to a hard enough hit runs, kept side by side until one is chosen. On: the game's own stagger and hit reaction animations, started by SCISSORS and chosen by the side the push came from, its size and the limb it landed on. Off: SCISSORS' own procedural stagger, where his feet step to catch him, his torso leans and bends, a hand may go to the wound and a struck arm hangs. Either way the struck limb is pushed physically.",
+              "default": true,
+              "storage": { "path": ["ActiveRagdoll", "ActiveRagdollAuthoredReactions"] }
+            },
+            {
               "type": "slider",
               "valueType": "float",
               "text": "Reaction Strength",
@@ -231,7 +239,7 @@
               "type": "slider",
               "valueType": "float",
               "text": "Stumble Force",
-              "help": "How hard a hit pushes an NPC off his balance, as a share of what its damage gives; the push decides whether he staggers and how badly.",
+              "help": "How hard a hit pushes an NPC off his balance, as a share of what its damage gives.",
               "default": 1.0,
               "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
               "storage": { "path": ["RagdollReactions", "RagdollStumbleForce"] }
@@ -244,6 +252,24 @@
               "default": 1.0,
               "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
               "storage": { "path": ["RagdollReactions", "RagdollFlinch"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Hunch",
+              "help": "How far a hit bends an NPC over, and how far a hit leg sinks him; 0 keeps him upright.",
+              "default": 1.0,
+              "valueOptions": { "min": 0.0, "max": 3.0, "step": 0.1 },
+              "storage": { "path": ["RagdollReactions", "RagdollHunch"] }
+            },
+            {
+              "type": "slider",
+              "valueType": "float",
+              "text": "Clutch Chance",
+              "help": "The chance that a hit NPC's free hand goes to the wound.",
+              "default": 0.7,
+              "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05 },
+              "storage": { "path": ["RagdollReactions", "RagdollClutchChance"] }
             },
             {
               "type": "slider",

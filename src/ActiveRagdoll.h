@@ -16,9 +16,9 @@ namespace RE { class Actor; }
 // hierarchy (track 13) and powered (track 15) controls so the native driver
 // pulls dynamic limbs toward the animation; native postPhysics maps the
 // simulated pose back. Locomotion, AI, knock state and graph sync stay native:
-// SCISSORS never writes them. A hold only replaces an owned actor's move
-// displacement (steer) and the pose the drive targets (pose); an authored shot
-// reaction only turns the move its animation makes (warp).
+// SCISSORS never writes them. A hold or a procedural shot stagger only replaces
+// an owned actor's move displacement (steer) and the pose the drive targets
+// (pose); an authored shot reaction only turns the move its animation makes (warp).
 namespace scissors::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
@@ -144,14 +144,20 @@ namespace scissors::active_ragdoll {
     // right (0), left (1). The legs reach their ankle targets by two-bone IK
     // with the knees toward forward, the feet keep the skeleton's reference
     // (standing) orientation pitched by footPitch, the pelvis sinks by
-    // pelvisDrop and the torso tilts by lean (direction times radians).
+    // pelvisDrop and the torso tilts by lean (direction times radians). Above
+    // the legs, the spine bends forward by hunch (radians, over Spine2 and
+    // Chest) and each arm (right, left) reaches for its hand target by its
+    // armWeight, by two-bone IK with the elbow down; zero leaves the animation's.
     // `legs` (0..1) is the share of the plan's legs and pelvis drop: at zero
-    // his animation's own legs stand, while the lean still applies.
+    // his animation's own legs stand, while lean, hunch and arms still apply.
     struct PosePlan {
         float weight{},pelvisDrop{};
         float leanX{},leanY{};
         std::array<RE::NiPoint3,2> ankles{};
         std::array<float,2> footPitch{};
+        float hunch{};
+        std::array<float,2> armWeight{};
+        std::array<RE::NiPoint3,2> hands{};
         float legs{1.0f};
     };
     // Null ends it.

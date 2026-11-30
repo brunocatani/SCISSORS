@@ -197,7 +197,7 @@ namespace scissors::ragdoll_impacts {
     }
     bool answersStagger(const RE::Actor* target,const RE::HitData& data) noexcept {
         using Flag=RE::HitData::Flag;
-        return target&&pushing.load(std::memory_order_acquire)&&stumbling.load(std::memory_order_acquire)&&stumbles::ready()&&
+        return target&&pushing.load(std::memory_order_acquire)&&stumbling.load(std::memory_order_acquire)&&
             data.flags.none(Flag::kBash,Flag::kTimedBash)&&active_ragdoll::owns(target)&&!active_ragdoll::seated(target);
     }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
@@ -458,7 +458,7 @@ namespace scissors::ragdoll_impacts {
         }
         for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i) {
             const auto* limb=pushed[i].second;
-            _stumbles.push(actor,pushed[i].first->direction,limb?pushed[i].first->damage:0.0f,limb?limb->name:nullptr,bodyMass,pushed[i].first->stagger);
+            _stumbles.push(actor,pushed[i].first->direction,limb?pushed[i].first->damage:0.0f,limb?limb->name:nullptr,bodyMass,pushed[i].first->point,pushed[i].first->stagger);
         }
     }
 }

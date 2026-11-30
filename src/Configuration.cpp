@@ -57,10 +57,13 @@ namespace scissors {
             setting(S::Labels,"Visualization",kVisualization),
             setting(S::ShotImpacts,"ActiveRagdoll",kRagdoll),
             setting(S::ShotStumbles,"ActiveRagdoll",kRagdoll),
+            setting(S::AuthoredReactions,"ActiveRagdoll",kRagdoll),
             setting(S::HeldNpcFacesPlayer,"ActiveRagdoll",kRagdoll),
             number(N::ReactionStrength,"RagdollReactions",kReactions),
             number(N::StumbleForce,"RagdollReactions",kReactions),
             number(N::Flinch,"RagdollReactions",kReactions),
+            number(N::Hunch,"RagdollReactions",kReactions),
+            number(N::ClutchChance,"RagdollReactions",kReactions),
             number(N::DeathClutchChance,"RagdollReactions",kReactions),
             number(N::DeathSpasmChance,"RagdollReactions",kReactions),
             number(N::DeathThrow,"RagdollReactions",kReactions),
@@ -203,7 +206,7 @@ namespace scissors {
         s.copies=on(S::Supplements);s.labels=on(S::Labels);s.telemetry=on(S::TestbenchTelemetry);
         s.blood=on(S::Blood);s.invincibleNpcs=on(S::InvincibleNpcs);s.profile=on(S::Profile);
         s.heldNpcActionPoints=on(S::HeldNpcActionPoints);s.passiveNpcs=on(S::PassiveNpcs);s.shotImpacts=on(S::ShotImpacts);
-        s.shotStumbles=on(S::ShotStumbles);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
+        s.shotStumbles=on(S::ShotStumbles);s.authoredReactions=on(S::AuthoredReactions);s.heldNpcFacesPlayer=on(S::HeldNpcFacesPlayer);
         s.craterMeshCuts=on(S::CraterMeshCuts);s.saveBlood=on(S::SaveBlood);s.weaponBlood=on(S::WeaponBlood);
         s.gameBloodFixes=on(S::GameBloodFixes);
         return s;

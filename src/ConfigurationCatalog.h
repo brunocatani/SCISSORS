@@ -29,6 +29,7 @@ namespace scissors::configuration {
         SaveBlood = 15,
         WeaponBlood = 16,
         GameBloodFixes = 17,
+        AuthoredReactions = 18,
     };
     enum class Number : std::uint32_t {
         FaceWoundLift = 0,
@@ -36,11 +37,13 @@ namespace scissors::configuration {
         ReactionStrength = 2,
         StumbleForce = 3,
         Flinch = 4,
-        DeathClutchChance = 5,
-        DeathSpasmChance = 6,
-        DeathThrow = 7,
-        SpawnedNpcReaction = 8,
-        SpawnerPistolNpc = 9,
+        Hunch = 5,
+        ClutchChance = 6,
+        DeathClutchChance = 7,
+        DeathSpasmChance = 8,
+        DeathThrow = 9,
+        SpawnedNpcReaction = 10,
+        SpawnerPistolNpc = 11,
     };
     struct Metadata {
         Setting id;
@@ -86,7 +89,7 @@ namespace scissors::configuration {
         Metadata{Setting::ShotImpacts, Group::Consumer, "ActiveRagdollShotImpacts", true,
             "A shot or blow that hits an NPC pushes the limb it struck along the hit, as hard as its damage; that limb and its neighbours give way, the rest of the body flinches, and all of it recovers within a second. A bullet also pushes what it hits as hard as its caliber does: a .308 or .50 far harder than a pistol (Flying BRICKS sets these forces itself when it is loaded). Off leaves hits without a push and bullets with the game's weak push. Applies live."},
         Metadata{Setting::ShotStumbles, Group::Consumer, "ActiveRagdollShotStumbles", true,
-            "With ActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms. Past a small push the game's own stagger and hit reaction animations answer it, chosen by the side the push came from, its size and the limb it landed on, and carried along the push; quick hits add up to a harder reaction. A running NPC goes the way his own speed and the push take him. Off leaves staggering to the game's own rules. Applies live."},
+            "With ActiveRagdollShotImpacts: a hit also pushes the NPC off balance, as hard as its damage, most on the body and legs and least on the arms, and a hard enough push staggers him along the hit; quick hits add up, never to a fall. How he staggers is the developer option ActiveRagdollAuthoredReactions: the game's authored animations chosen by the push, or SCISSORS' procedural steps. Off leaves staggering to the game's own rules. Applies live."},
         Metadata{Setting::HeldNpcFacesPlayer, Group::Developer, "HeldNpcFacesPlayer", false,
             "A held NPC turns to face you while your hand takes him along. Off he keeps the way he was facing. Applies live."},
         Metadata{Setting::CraterMeshCuts, Group::Developer, "CraterMeshCuts", false,
@@ -97,6 +100,8 @@ namespace scissors::configuration {
             "With BloodEffects: your weapons and your hands get bloody from the wounds you open and the blood you touch. Off they stay clean, and blood already on them is removed; NPCs and the world still take blood. Applies live."},
         Metadata{Setting::GameBloodFixes, Group::Consumer, "GameBloodFixes", true,
             "Without BloodEffects: the game's own blood on NPCs is fixed and nothing else is added. Its marks stay instead of fading or giving way to newer ones (the game's decal lifetime and count limits are lifted), they also cover heads and necks, which the game leaves clean, and they land as splats instead of sideways streaks. BloodEffects always does this, whatever is set here. Off, with BloodEffects off, leaves the game's blood exactly as the game makes it. Applies live."},
+        Metadata{Setting::AuthoredReactions, Group::Developer, "ActiveRagdollAuthoredReactions", true,
+            "Which of SCISSORS' two answers to a hard enough hit runs, kept side by side until one is chosen. On: the game's own stagger and hit reaction animations, started by SCISSORS and chosen by the side the push came from, its size and the limb it landed on. Off: SCISSORS' own procedural stagger, where his feet step to catch him, his torso leans and bends, a hand may go to the wound and a struck arm hangs. Either way the struck limb is pushed physically. Applies live."},
     };
     inline constexpr std::uint32_t bit(Setting id) { return 1u << static_cast<std::uint32_t>(id); }
 
@@ -106,11 +111,15 @@ namespace scissors::configuration {
         NumberMetadata{Number::FaceWoundSeam, Group::Developer, "FaceWoundSeam", 8.0f, 0.0f, 20.0f, 0.5f,
             "How close to the neck seam, in game units, a body wound must be to run onto the head; 0 keeps it off the head. Applies to new wounds."},
         NumberMetadata{Number::ReactionStrength, Group::Developer, "RagdollReactionStrength", 1.0f, 0.0f, 10.0f, 0.1f,
-            "Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the push that decides his reaction and a dying body's shove. The damage the NPC takes stays the same. Applies live."},
+            "Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live."},
         NumberMetadata{Number::StumbleForce, Group::Developer, "RagdollStumbleForce", 1.0f, 0.0f, 3.0f, 0.1f,
-            "How hard a hit pushes an NPC off his balance, as a share of what its damage gives; the push decides whether he staggers and how badly. Applies live."},
+            "How hard a hit pushes an NPC off his balance, as a share of what its damage gives. Applies live."},
         NumberMetadata{Number::Flinch, Group::Developer, "RagdollFlinch", 1.0f, 0.0f, 3.0f, 0.1f,
             "How far the rest of the body gives way when one limb is hit; 0 leaves it to its animation. Feet never give way. Applies live."},
+        NumberMetadata{Number::Hunch, Group::Developer, "RagdollHunch", 1.0f, 0.0f, 3.0f, 0.1f,
+            "How far a hit bends an NPC over, and how far a hit leg sinks him; 0 keeps him upright. Applies live."},
+        NumberMetadata{Number::ClutchChance, Group::Developer, "RagdollClutchChance", 0.7f, 0.0f, 1.0f, 0.05f,
+            "The chance that a hit NPC's free hand goes to the wound. Applies live."},
         NumberMetadata{Number::DeathClutchChance, Group::Developer, "RagdollDeathClutchChance", 0.75f, 0.0f, 1.0f, 0.05f,
             "The chance that a dying NPC's hand goes to the wound. Applies to later deaths."},
         NumberMetadata{Number::DeathSpasmChance, Group::Developer, "RagdollDeathSpasmChance", 0.75f, 0.0f, 1.0f, 0.05f,
