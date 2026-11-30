@@ -1,4 +1,5 @@
 #include "Blood.h"
+#include "BloodHit.h"
 #include "BodyCuts.h"
 #include "GoreInsides.h"
 #include "ActorHits.h"
@@ -39,171 +40,32 @@
 namespace scissors::blood {
     namespace {
         namespace collision=rock::api::collision;
-        using Vec=RE::NiPoint3;
+        using host::woundable;
         // The vanilla handler (run first by actor_hits) keeps its own skinned
         // and spray decals; SCISSORS' spatter, and its wound decals where surface
         // paint gives the wound no shape (paints), are placed on top of them.
-        // A strike that opens the skin where it lands (not a blade already inside).
-        bool opens(native_melee::Phase phase) {
-            return phase==native_melee::Phase::Contact||phase==native_melee::Phase::Entry||phase==native_melee::Phase::Draw;
-        }
         bool installed{};
         std::atomic<bool> enabled{};
-        constexpr float kGamePerMeter=69.99f;
         constexpr float kGravity=9.81f*kGamePerMeter;
         constexpr float kChordSeconds=0.08f,kMaximumFlightSeconds=1.2f;
 
-        Vec add(const Vec& a,const Vec& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
-        Vec sub(const Vec& a,const Vec& b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
-        Vec mul(const Vec& a,float s){return {a.x*s,a.y*s,a.z*s};}
-        float dot(const Vec& a,const Vec& b){return a.x*b.x+a.y*b.y+a.z*b.z;}
-        Vec cross(const Vec& a,const Vec& b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
-        float length(const Vec& a){return std::sqrt(dot(a,a));}
-        bool unit(const Vec& value,Vec& out) {
-            const float l=length(value);if(!std::isfinite(l)||l<1.0e-4f)return false;
-            out=mul(value,1.0f/l);return true;
-        }
-        Vec perpendicular(const Vec& n) {
-            Vec out{};unit(cross(std::abs(n.z)<0.9f?Vec{0,0,1}:Vec{1,0,0},n),out);return out;
-        }
-        // The part of v lying in the surface with unit normal n, as a unit vector.
-        bool onSurface(const Vec& v,const Vec& n,Vec& out){return unit(sub(v,mul(n,dot(v,n))),out);}
-        // xorshift32: spatter shape only, never gameplay state.
-        struct Random {
-            std::uint32_t state{0x9E3779B9u};
-            float next(){state^=state<<13;state^=state>>17;state^=state<<5;return static_cast<float>(state>>8)*(1.0f/16777216.0f);}
-            float range(float a,float b){return a+(b-a)*next();}
-        };
 
-        // Blood art in SCISSORS.esp (data/plugin/SCISSORS): the
-        // single-texture families of BloodArtCatalogue.h (No Subtextures,
-        // sub-texture 0xFF). Directional art has its motion toward the top of
-        // the image.
-        constexpr char kPlugin[]="SCISSORS.esp";
         using art::Family;
-        // Written once on the main thread at game data ready, before any hit;
-        // read-only afterwards. Hits use the art only once artBound is set.
-        std::array<std::array<RE::BGSTextureSet*,16>,art::kFamilies.size()> singles{};
-        std::atomic<bool> artBound{};
         struct Choice {RE::BGSTextureSet* set{};std::uint8_t subTexture{};float canvasWidth{1.0f},canvasHeight{1.0f};std::uint16_t variant{};};
         const art::FamilyInfo& info(Family family){return art::kFamilies[static_cast<std::size_t>(family)];}
         const char* name(Family family){return art::kFamilyNames[static_cast<std::size_t>(family)];}
         float lerp(const float (&range)[2],float t){return range[0]+(range[1]-range[0])*std::clamp(t,0.0f,1.0f);}
 
-        // What made a wound decides how it looks, as Blade & Sorcery's damager
-        // types do: read from the hit's ammo, the weapon's mod-association
-        // keywords (ma_*, which survive mods and leveled copies), a creature's
-        // unarmed weapon form, and only then the animation type, which alone
-        // misleads (the Super Sledge is a two-handed "sword").
-        enum class Cause : std::uint8_t {
-            Ballistic,Shotgun,Laser,Plasma,Flame,Syringe,Shrapnel,PlasmaBlast,Bloodless,
-            Knife,Sword,Machete,Shishkebab,Axe,Ripper,
-            Fist,BoxingGlove,Knuckles,PowerFist,Gauntlet,
-            LightBlunt,Blunt,Sledge,SuperSledge,GunBash,
-            Bite,SmallBite,Scratch,Claw,Pincer,Sting,Crush,HeavyCrush,None};
-        constexpr const char* kCauses[]{"ballistic","shotgun","laser","plasma","flame","syringe","shrapnel","plasma blast","bloodless",
-            "knife","sword","machete","shishkebab","axe","ripper","fist","boxing glove","knuckles","power fist","gauntlet",
-            "light blunt","blunt","sledgehammer","super sledge","gun bash","bite","small bite","scratch","claw","pincer","sting","crush","heavy crush","none"};
-        // Rounds (calibres::kRows, Flying BRICKS' registry), resolved at data
-        // ready and read-only afterwards: a bullet's diameter and energy, by the
-        // vanilla ammunition form or by the projectile form a round fires.
-        struct Round {const RE::TESForm* form{};float diameter{},energy{};};
-        std::vector<Round> rounds;
-        std::atomic<bool> roundsBound{false};
-        const Round* roundOf(std::uint32_t ammoForm) {
-            if(!ammoForm||!roundsBound.load(std::memory_order_acquire))return nullptr;
-            const auto find=[](const RE::TESForm* form)->const Round* {
-                const auto it=std::lower_bound(rounds.begin(),rounds.end(),form,[](const Round& r,const RE::TESForm* f){return r.form<f;});
-                return it!=rounds.end()&&it->form==form?&*it:nullptr;
-            };
-            auto* ammo=RE::TESForm::GetFormByID(ammoForm);
-            if(!ammo)return nullptr;
-            if(const Round* r=find(ammo))return r;
-            auto* record=ammo->As<RE::TESAmmo>();
-            return record&&record->data.projectile?find(record->data.projectile):nullptr;
-        }
         // A shotgun hit is one pellet (00 buck), not the shell's bore, and carries its share of the shell's energy.
         constexpr float kPelletDiameter=0.33f,kPellets=9.0f;
-        // Fallout4.esm keywords (KYWD) the classification reads, resolved at data ready.
-        enum class Keyword : std::uint8_t {
-            Knife,Switchblade,Machete,ChineseSword,RevolutionarySword,Shishkebab,ShishkebabType,Ripper,RipperType,HandySaw,HandyPincher,
-            BoxingGlove,Knuckles,PowerFist,DeathclawGauntlet,Baton,WalkingCane,RollingPin,PoolCue,
-            BaseballBat,LeadPipe,PipeWrench,TireIron,Board,Sledgehammer,SuperSledge,
-            Laser,Plasma,Flamer,Cryolator,GammaGun,Explosive,Grenade,Mine,PlasmaGrenade,PlasmaMine,CryoGrenade,CryoMine,
-            PulseGrenade,PulseMine,NukaGrenade,NukaMine,Molotov,
-            Robot,Synth,Turret,LibertyPrime,Ghoul,FeralGhoul,Human,Pistol,Count};
-        constexpr std::array<std::uint32_t,static_cast<std::size_t>(Keyword::Count)> kKeywords{
-            0x187A0B,0x187846,0x187850,0x18782C,0x18783D,0x14EC5B,0x225768,0x188A8F,0x225767,0x0B1D2C,0x0B1D2E,
-            0x187A21,0x0E7FB4,0x185D00,0x187A07,0x185D1B,0x185D12,0x185D0F,0x18782A,
-            0x184A2D,0x187814,0x187820,0x185D24,0x0E7FB3,0x184A2F,0x0690B0,
-            0x092A84,0x092A85,0x148432,0x22575F,0x225762,0x04C922,0x10C415,0x10C414,0x21968D,0x219689,0x21968B,0x219686,
-            0x21968E,0x219687,0x21968C,0x219688,0x21A29F,
-            0x02CB73,0x10C3CE,0x0B2BF3,0x10D529,0x0EAFB7,0x06B4F2,0x02CB72,0x04A0A0};
-        std::array<const RE::BGSKeyword*,static_cast<std::size_t>(Keyword::Count)> keywords{};
-        // Fallout4.esm ammunition (AMMO).
-        constexpr std::uint32_t kShotgunShell=0x01F673,kFusionCell=0x0C1897,kFusionCore=0x075FE4,kAlienBlaster=0x1025AA,
-            kPlasmaCartridge=0x01DBB7,kFlamerFuel=0x0CAC78,kFlare=0x1025AE,kCryoCell=0x18ABE2,kGammaCell=0x0DF279,
-            kSyringer=0x18506B,kMissile=0x0CABA3,kMiniNuke=0x0E6B2E;
 
-        // How a wound is drawn: its art family and size (t across the family's
-        // visible range), how the art's top is laid on the skin and how its
-        // spatter flies.
-        // Lay: Motion along the stroke across the skin (cuts, grazes, rakes);
-        // Upright, bleeding down (gunshots); Spin, at random (round marks);
-        // Edge along the blade's width (a stab's slit); Across the stroke (the
-        // split under a bar or a rifle butt lies along it, across its swing).
-        enum class Lay : std::uint8_t {Motion,Upright,Spin,Edge,Across};
-        enum class Spray : std::uint8_t {Burn,Cut,Stab,Blunt,Punch,Shot};
-        constexpr const char* kSprays[]{"burn","cut","stab","blunt","punch","shot"};
-        struct Plan {Family family{};float t{};Lay lay{};Spray spray{};bool valid{};};
-
-        // One hit, copied on the hit thread for the game thread. Velocity is the
-        // striker's (or projectile's) travel in game units per second.
-        // weapon and ammo: the forms the native hit carries, logged with its wound.
-        // skin: point lies on the posed skin, not on a collision capsule; exit:
-        // where a bullet's line leaves the skin; grazes: a bullet that only
-        // skimmed it. range: from the attacker, game units (0: unknown).
-        // swing: PhysicalMelee's swing of the strike (0: not SCISSORS' strike).
-        // damage: the hit's health damage, which sizes the blood it lets out.
-        // prior: blows this target took shortly before this one (melee only), which deepen it.
-        // humanHead: his race wears the human head (humans and ghouls, not
-        // feral ghouls), the only head whose face blunt blows injure (faceBlow).
-        // line, lineDirection, lineToSkin: the stroke's line onSkin searched
-        // (its start, unit direction) and how far along it the skin begins (the
-        // whole search for a line through hair alone): the hair it crossed
-        // first bleeds where it did (surface_paint::throughHair).
-        // Where a hit landed, as the engine's body part for it says: what a
-        // round has to break there besides flesh (leaves).
-        enum class Spot : std::uint8_t {Torso,Head,Limb};
-        constexpr const char* kSpots[]{"torso","head","limb"};
-        // BGSBodyPartDefs::LIMB_ENUM: the head's parts are 1, 2, 5 and 16
-        // (head, eye, second head part, brain), arms 6 to 9, legs 10 to 15.
-        constexpr Spot spotOf(std::uint32_t limb) {
-            if(limb==1||limb==2||limb==5||limb==16)return Spot::Head;
-            return limb>=6&&limb<=15?Spot::Limb:Spot::Torso;
-        }
-        struct Hit {
-            Vec point,outward,velocity,exit,exitOutward,edge,line,lineDirection;float lineToSkin{};
-            // spot: the body part struck. handgun: fired from a weapon with
-            // the pistol keyword, which sizes a round the registry does not know.
-            Spot spot{};bool handgun{};
-            Cause cause{};Plan plan{};blade::Stroke stroke{};native_melee::Phase phase{};
-            std::uint32_t target{},weapon{},ammo{},swing{},prior{};float depth{},range{},damage{},bladeWidth{},bladeThickness{};
-            bool skin{},exits{},grazes{},ghoul{},humanHead{};
-            bool stays{}; // a round that had a body to cross and stopped in it (leaves)
-            bool unstruck{}; // blood::entered's stab: no hit thread placed its wound
-            // The skin it struck is power armour (surface_paint::plating):
-            // it marks the plate (plateDamage) and nothing bleeds: no wound
-            // decal, spatter, bleeding site, soak, run, pool or weapon blood.
-            bool plated{};
-        };
         // The round behind a bullet hit: its diameter and energy, a shotgun pellet's share for shells.
         struct Bore {float diameter{},energy{};bool known{};};
         Bore boreOf(const Hit& hit) {
-            const Round* round=roundOf(hit.ammo);
-            if(!round)return {};
-            if(hit.cause==Cause::Shotgun)return {kPelletDiameter,round->energy/kPellets,true};
-            return {round->diameter,round->energy,true};
+            float diameter{},energy{};
+            if(!host::round(hit.ammo,diameter,energy))return {};
+            if(hit.cause==Cause::Shotgun)return {kPelletDiameter,energy/kPellets,true};
+            return {diameter,energy,true};
         }
         // Blows build on each other: each earlier blow on the same target
         // within kBlowMemoryMs of the last one makes the next wound larger
@@ -257,106 +119,6 @@ namespace scissors::blood {
             if(!unit(hit.velocity,m.direction))m.direction=mul(hit.outward,-1.0f);
             if(!unit(tangential,m.tangent))m.tangent=perpendicular(hit.outward);
             return m;
-        }
-        bool has(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance,std::initializer_list<Keyword> list) {
-            if(!weapon)return false;
-            for(const auto k:list) {
-                const auto* keyword=keywords[static_cast<std::size_t>(k)];
-                if(keyword&&weapon->HasKeyword(keyword,instance))return true;
-            }
-            return false;
-        }
-        bool raceHas(const RE::TESRace* race,std::initializer_list<Keyword> list) {
-            if(!race)return false;
-            for(const auto k:list) {
-                const auto* keyword=keywords[static_cast<std::size_t>(k)];
-                if(keyword&&race->HasKeyword(keyword))return true;
-            }
-            return false;
-        }
-        Cause creature(std::uint32_t weapon) {
-            // Fallout4.esm unarmed weapons of creatures and robots.
-            switch(weapon) {
-            case 0x0C2C39:case 0x0C2C2B:case 0x0C2C2D:return Cause::Bite;              // vicious dog, Dogmeat, mutant hound
-            case 0x0C2C31:case 0x0C2C34:return Cause::SmallBite;                      // mole rat, radroach
-            case 0x0C2C2C:case 0x1C403B:case 0x0DF25A:case 0x0DF259:return Cause::Scratch; // feral ghoul, glowing one, assaultron claws
-            case 0x0C2C2A:case 0x0C2C38:return Cause::Claw;                           // deathclaw, yao guai
-            case 0x0C2C30:case 0x0C2C2E:case 0x0C2C2F:case 0x102796:return Cause::Pincer; // mirelurks
-            case 0x0C2C35:case 0x0C2C36:case 0x0C9799:case 0x0C2C28:case 0x0C2C33:return Cause::Sting; // radscorpion, stingwings, bloodbug, radstag
-            case 0x0C2C29:case 0x0EB340:case 0x0ED6E4:case 0x1BD15B:case 0x1BD15A:return Cause::Crush; // brahmin, super mutant, gorilla, protectron, assaultron
-            case 0x0C2C37:case 0x0C2C32:case 0x1BDDB7:case 0x10FFFD:return Cause::HeavyCrush; // behemoth, power armor, Liberty Prime, sentry bot
-            case 0x210B62:case 0x210B63:return Cause::Sword;                          // assaultron blades
-            case 0x0C2C27:case 0x0001F4:case 0x23F492:return Cause::Fist;             // human, default, synth
-            default:return Cause::None;
-            }
-        }
-        Cause cause(const RE::HitData& data,const native_melee::Submitted* strike) {
-            const auto* weapon=data.weapon.object?data.weapon.object->As<RE::TESObjectWEAP>():nullptr;
-            const auto* instance=data.weapon.instanceData.get();
-            if(data.ammo) {
-                switch(data.ammo->GetFormID()) {
-                case kShotgunShell:return Cause::Shotgun;
-                case kFusionCell:case kFusionCore:case kAlienBlaster:return Cause::Laser;
-                case kPlasmaCartridge:return Cause::Plasma;
-                case kFlamerFuel:case kFlare:return Cause::Flame;
-                case kCryoCell:case kGammaCell:return Cause::Bloodless;
-                case kSyringer:return Cause::Syringe;
-                case kMissile:case kMiniNuke:return Cause::Shrapnel;
-                default:break;
-                }
-                if(has(weapon,instance,{Keyword::Laser}))return Cause::Laser;
-                if(has(weapon,instance,{Keyword::Plasma}))return Cause::Plasma;
-                if(has(weapon,instance,{Keyword::Flamer}))return Cause::Flame;
-                if(has(weapon,instance,{Keyword::Cryolator,Keyword::GammaGun}))return Cause::Bloodless;
-                return Cause::Ballistic;
-            }
-            if(!weapon||(strike&&strike->unarmed))return Cause::Fist;
-            // A blade swung broadside on struck with its flat: a bar's blow, whatever the blade.
-            if(strike&&strike->stroke==blade::Stroke::Flat)return Cause::LightBlunt;
-            using Type=RE::WEAPON_TYPE;
-            const auto type=weapon->weaponData.type.get();
-            // Explosions: frost and pulse leave no wound, plasma burns, fire
-            // and nuclear blasts scorch, the rest throw shrapnel.
-            if(has(weapon,instance,{Keyword::PulseGrenade,Keyword::PulseMine,Keyword::CryoGrenade,Keyword::CryoMine}))return Cause::Bloodless;
-            if(has(weapon,instance,{Keyword::PlasmaGrenade,Keyword::PlasmaMine}))return Cause::PlasmaBlast;
-            if(has(weapon,instance,{Keyword::Molotov,Keyword::NukaGrenade,Keyword::NukaMine}))return Cause::Flame;
-            // A gun without ammunition struck as a club: SCISSORS' bash, or an
-            // NPC's; an explosive launcher's hit without ammunition is its blast.
-            if(type==Type::kGun)return strike||!has(weapon,instance,{Keyword::Explosive})?Cause::GunBash:Cause::Shrapnel;
-            if(type==Type::kGrenade||type==Type::kMine||has(weapon,instance,{Keyword::Explosive,Keyword::Grenade,Keyword::Mine}))return Cause::Shrapnel;
-            if(has(weapon,instance,{Keyword::Knife,Keyword::Switchblade}))return Cause::Knife;
-            if(has(weapon,instance,{Keyword::ChineseSword,Keyword::RevolutionarySword}))return Cause::Sword;
-            if(has(weapon,instance,{Keyword::Machete}))return Cause::Machete;
-            if(has(weapon,instance,{Keyword::Shishkebab,Keyword::ShishkebabType}))return Cause::Shishkebab;
-            if(has(weapon,instance,{Keyword::Ripper,Keyword::RipperType,Keyword::HandySaw}))return Cause::Ripper;
-            if(has(weapon,instance,{Keyword::HandyPincher}))return Cause::Pincer;
-            if(has(weapon,instance,{Keyword::BoxingGlove}))return Cause::BoxingGlove;
-            if(has(weapon,instance,{Keyword::Knuckles}))return Cause::Knuckles;
-            if(has(weapon,instance,{Keyword::PowerFist}))return Cause::PowerFist;
-            if(has(weapon,instance,{Keyword::DeathclawGauntlet}))return Cause::Gauntlet;
-            if(has(weapon,instance,{Keyword::Baton,Keyword::WalkingCane,Keyword::RollingPin,Keyword::PoolCue}))return Cause::LightBlunt;
-            if(has(weapon,instance,{Keyword::BaseballBat,Keyword::LeadPipe,Keyword::PipeWrench,Keyword::TireIron,Keyword::Board}))return Cause::Blunt;
-            if(has(weapon,instance,{Keyword::Sledgehammer}))return Cause::Sledge;
-            if(has(weapon,instance,{Keyword::SuperSledge}))return Cause::SuperSledge;
-            if(const auto animal=creature(weapon->GetFormID());animal!=Cause::None)return animal;
-            // A SCISSORS strike names the blade that struck: a mod's blade, or
-            // a mod's mesh on a vanilla one, is measured (BladeMeasure) and
-            // stabs and cuts like its family, so its wound is that blade's.
-            switch(strike&&strike->family!=blade::Family::None?strike->family:blade::family(weapon->GetFormID())) {
-            case blade::Family::Knife:case blade::Family::Switchblade:return Cause::Knife;
-            case blade::Family::Machete:return Cause::Machete;
-            case blade::Family::ChineseSword:case blade::Family::RevolutionarySword:return Cause::Sword;
-            case blade::Family::Shishkebab:return Cause::Shishkebab;
-            default:break;
-            }
-            // Other mods' weapons by animation type; an unknown one-handed or
-            // two-handed "sword" is a club more often than a blade.
-            switch(type) {
-            case Type::kHandToHand:return Cause::Fist;
-            case Type::kOneHandDagger:return Cause::Knife;
-            case Type::kOneHandAxe:case Type::kTwoHandAxe:return Cause::Axe;
-            default:return Cause::Blunt;
-            }
         }
         // Width across a profiled blade's edges (BladePolicy's measured
         // shapes, at their live scale): a stab's slit is about as long.
@@ -481,7 +243,7 @@ namespace scissors::blood {
             const auto& i=info(family);
             const auto variant=std::min<std::size_t>(i.variants-1u,static_cast<std::size_t>(random.next()*static_cast<float>(i.variants)));
             const auto& ratio=art::kVariants[i.firstVariant+variant];
-            return {singles[static_cast<std::size_t>(family)][variant],0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight,static_cast<std::uint16_t>(i.firstVariant+variant)};
+            return {host::art(static_cast<std::size_t>(family),variant),0xFF,ratio.canvasPerVisibleWidth,ratio.canvasPerVisibleHeight,static_cast<std::uint16_t>(i.firstVariant+variant)};
         }
         // Side of a square skinned decal whose canvas holds a single-texture mark
         // at fraction t of its family's visible size range. Upright marks
@@ -619,7 +381,7 @@ namespace scissors::blood {
         constexpr float kPlateReach=3.0f,kPlateReachInside=12.0f;
         std::atomic<std::uint64_t> platedHits{};
         bool crossing(RE::Actor& target,const Vec& from,const Vec& direction,float before,float after,decals::Crossing& out) {
-            return decals::crossSkin(target.Get3D(),sub(from,mul(direction,before)),direction,before+after,kUnderHair,out);
+            return decals::crossSkin(host::skinOf(target),sub(from,mul(direction,before)),direction,before+after,kUnderHair,out);
         }
         // Whether a round comes out of the body it crossed (onSkin): its reach
         // in flesh against what lies on its line there.
@@ -752,7 +514,7 @@ namespace scissors::blood {
         // paint gives the wound, and a bullet's exit, its shape (paints), so
         // neither takes a decal; both still count as wounds.
         void placeNow(RE::Actor& target,const Hit& hit,bool painted,Random& random) {
-            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
+            auto* skin=host::skinOf(target);auto* cell=host::cellOf(target);
             if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const decals::SkinSession posedOnce; // the wound, its face share and an exit wound cross the same skin
             const auto m=motion(hit);
@@ -822,7 +584,7 @@ namespace scissors::blood {
         // sent: the hit went into the game thread's queue.
         void wound(RE::Actor& target,Hit& hit,bool sent) {
             static thread_local Random random{0x2545F491u};
-            if(!target.Get3D()||!target.GetParentCell()||!artBound.load(std::memory_order_acquire)){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
+            if(!host::skinOf(target)||!host::cellOf(target)||!host::artReady()){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             // Power armour takes no wound decal: a wound's art on a plate is
             // flesh on metal. Its cut still waits for its swing, to be
             // scratched along it (placeAlong); the rest is the game thread's (plateDamage).
@@ -833,7 +595,7 @@ namespace scissors::blood {
             }
             // A blade already inside opens no new hole: past the deep depth it
             // only bleeds, and out through the far side it leaves an exit slit.
-            if(hit.phase==native_melee::Phase::Skewer){skewered(hit,target.Get3D(),target.GetParentCell(),sent&&surface_paint::installed(),random);return;}
+            if(hit.phase==native_melee::Phase::Skewer){skewered(hit,host::skinOf(target),host::cellOf(target),sent&&surface_paint::installed(),random);return;}
             if(hit.phase==native_melee::Phase::Deep)return;
             if(!hit.plan.valid||absorbed(hit))return;
             if(defer(hit))return;
@@ -841,10 +603,6 @@ namespace scissors::blood {
             if(hit.plan.spray==Spray::Shot)if(const Bore bore=boreOf(hit);bore.known)
                 hit.plan.t=std::clamp((bore.diameter-kEntryDecalNarrow)/(kEntryDecalWide-kEntryDecalNarrow),0.0f,1.0f);
             placeNow(target,hit,paints(hit,sent),random);
-        }
-        // Machines and Gen 1-2 synths have no skin or blood.
-        bool bloodlessBody(RE::Actor& target) {
-            return raceHas(target.GetVisualsRace(),{Keyword::Robot,Keyword::Synth,Keyword::Turret,Keyword::LibertyPrime});
         }
         // A blunt family that splits the skin, as weapon blood reads it.
         bool splits(art::Family family) {
@@ -884,74 +642,51 @@ namespace scissors::blood {
             }
             weapon_blood::wounded(w);
         }
+    }
+    bool struck(RE::Actor& struckActor,Hit& hit,const native_melee::Submitted* strike,Random& random) {
+        auto* target=&struckActor;
+        if(opens(hit.phase))onSkin(*target,hit,random);
+        else if(hit.phase==native_melee::Phase::Skewer)skewerExit(*target,hit);
+        hit.plan=plan(hit,motion(hit),random);
+        if(opens(hit.phase)&&!hit.plan.valid)return false; // no wound and no blood
+        hit.plated=surface_paint::plating(*target,hit.point,opens(hit.phase)&&hit.skin?kPlateReach:kPlateReachInside);
+        if(opens(hit.phase)&&melee(hit.cause)) {
+            hit.prior=priorBlows(hit.target);
+            hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
+        }
+        // The player's weapon keeps the blood of a wound it opened and
+        // of a blade driven deeper, his fist's knuckles theirs (weapon_blood).
+        if(strike&&(strike->unarmed||strike->mark.weapon)&&melee(hit.cause)&&!hit.plated)weaponWound(hit,*strike);
+        // Queued before its wound is placed: a hit the game thread never
+        // takes is not painted, so its wound keeps its decal (paints).
+        // The syringe has nothing for the game thread: its decal is its
+        // only mark, and it throws no blood.
+        bool sent=false;
+        if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.cause!=Cause::Syringe)) {
+            Hit queuedHit=hit;
+            if(hit.phase==native_melee::Phase::Skewer)queuedHit.plan.spray=Spray::Stab;
+            std::scoped_lock lock(queueLock);
+            if(queued<queue.size()){queue[queued++]=queuedHit;sent=true;}else overflow.fetch_add(1,std::memory_order_relaxed);
+        }
+        wound(*target,hit,sent);
+        return true;
+    }
+    namespace {
         // Hit thread, after the vanilla handler ran.
         void received(RE::Actor* target,RE::HitData* data,std::int64_t vanillaHandlerTicks,float effectDamage) noexcept {
             vanillaTicks.fetch_add(static_cast<std::uint64_t>(vanillaHandlerTicks),std::memory_order_relaxed);raise(vanillaPeak,static_cast<std::uint64_t>(vanillaHandlerTicks));
-            if(!enabled.load(std::memory_order_acquire)||!target||!data||target==RE::PlayerCharacter::GetSingleton())return;
+            if(!enabled.load(std::memory_order_acquire)||!target||!data||host::player(*target))return;
             LARGE_INTEGER middle{},end{};QueryPerformanceCounter(&middle);
             try {
                 hits.fetch_add(1,std::memory_order_relaxed);
-                if(bloodlessBody(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
+                if(host::bloodless(*target)){bloodless.fetch_add(1,std::memory_order_relaxed);return;}
                 // One hit crosses his skin for the wound's place and again for each decal it lays.
                 const decals::SkinSession posedOnce;
                 static thread_local Random random{0x6C8E9CF5u};
                 Hit hit{};
-                const auto copy=[](const auto& value){return Vec{value.x,value.y,value.z};};
-                hit.point=copy(data->impactData.location);hit.velocity=copy(data->impactData.velocity);
-                Vec normal=copy(data->impactData.normal);
                 native_melee::Submitted submitted{};
-                const auto* strike=native_melee::submitted(target->GetFormID(),hit.point,submitted)?&submitted:nullptr;
-                if(strike){normal=strike->normal;hit.velocity=strike->velocity;hit.edge=strike->edge;hit.stroke=strike->stroke;hit.phase=strike->phase;hit.depth=strike->depth;hit.swing=strike->swing;hit.bladeWidth=strike->bladeWidth;hit.bladeThickness=strike->bladeThickness;}
-                const auto aggressor=data->aggressor.get();
-                // Range across the ground: his position is his feet, a chest
-                // hit stands about 105 units above them, and the gun is held
-                // near that height, so a straight distance never reads close.
-                if(aggressor) {
-                    const auto from=aggressor->GetPosition();
-                    hit.range=std::hypot(hit.point.x-from.x,hit.point.y-from.y);
-                }
-                if(!strike&&length(hit.velocity)<1.0f) {
-                    // NPC melee publishes no velocity: the blow travels from the
-                    // attacker, as hard as a swing goes.
-                    Vec toward{};
-                    if(aggressor&&unit(sub(target->GetPosition(),aggressor->GetPosition()),toward))hit.velocity=mul(toward,random.range(2.5f,5.5f)*kGamePerMeter);
-                }
-                if(!unit(normal,hit.outward)&&!unit(mul(hit.velocity,-1.0f),hit.outward))hit.outward={0,0,1};
-                // An insertion's normal points back out along the blade, whatever its speed.
-                if(hit.phase==native_melee::Phase::Contact&&dot(hit.outward,hit.velocity)>0)hit.outward=mul(hit.outward,-1.0f);
-                hit.cause=cause(*data,strike);hit.target=target->GetFormID();
-                hit.ghoul=raceHas(target->GetVisualsRace(),{Keyword::Ghoul,Keyword::FeralGhoul});
-                hit.humanHead=raceHas(target->GetVisualsRace(),{Keyword::Human,Keyword::Ghoul})&&!raceHas(target->GetVisualsRace(),{Keyword::FeralGhoul});
-                hit.weapon=data->weapon.object?data->weapon.object->GetFormID():0;hit.ammo=data->ammo?data->ammo->GetFormID():0;
-                // What another mod said the hit was by its own force (provider::HitNote), else the hit's own number.
-                const float dealt=effectDamage>=0.0f?effectDamage:data->healthDamage;
-                hit.damage=std::isfinite(dealt)?std::max(0.0f,dealt):0.0f;
-                hit.spot=spotOf(static_cast<std::uint32_t>(data->damageLimb.get()));
-                hit.handgun=has(data->weapon.object?data->weapon.object->As<RE::TESObjectWEAP>():nullptr,data->weapon.instanceData.get(),{Keyword::Pistol});
-                if(opens(hit.phase))onSkin(*target,hit,random);
-                else if(hit.phase==native_melee::Phase::Skewer)skewerExit(*target,hit);
-                hit.plan=plan(hit,motion(hit),random);
-                if(opens(hit.phase)&&!hit.plan.valid)return; // no wound and no blood
-                hit.plated=surface_paint::plating(*target,hit.point,opens(hit.phase)&&hit.skin?kPlateReach:kPlateReachInside);
-                if(opens(hit.phase)&&melee(hit.cause)) {
-                    hit.prior=priorBlows(hit.target);
-                    hit.plan.t=std::min(1.0f,hit.plan.t+kBlowGrowth*static_cast<float>(hit.prior));
-                }
-                // The player's weapon keeps the blood of a wound it opened and
-                // of a blade driven deeper, his fist's knuckles theirs (weapon_blood).
-                if(strike&&(strike->unarmed||strike->mark.weapon)&&melee(hit.cause)&&!hit.plated)weaponWound(hit,*strike);
-                // Queued before its wound is placed: a hit the game thread never
-                // takes is not painted, so its wound keeps its decal (paints).
-                // The syringe has nothing for the game thread: its decal is its
-                // only mark, and it throws no blood.
-                bool sent=false;
-                if(hit.phase==native_melee::Phase::Skewer||(opens(hit.phase)&&hit.cause!=Cause::Syringe)) {
-                    Hit queuedHit=hit;
-                    if(hit.phase==native_melee::Phase::Skewer)queuedHit.plan.spray=Spray::Stab;
-                    std::scoped_lock lock(queueLock);
-                    if(queued<queue.size()){queue[queued++]=queuedHit;sent=true;}else overflow.fetch_add(1,std::memory_order_relaxed);
-                }
-                wound(*target,hit,sent);
+                const auto* strike=host::read(*target,*data,effectDamage,random,hit,submitted)?&submitted:nullptr;
+                if(!struck(*target,hit,strike,random))return;
             }catch(...){failures.fetch_add(1,std::memory_order_relaxed);}
             QueryPerformanceCounter(&end);woundTicks.fetch_add(end.QuadPart-middle.QuadPart,std::memory_order_relaxed);raise(woundPeak,static_cast<std::uint64_t>(end.QuadPart-middle.QuadPart));
         }
@@ -1244,14 +979,13 @@ namespace scissors::blood {
         // A victim's body this frame: looked up once per frame, never kept past it.
         struct BodyProxy {std::uint32_t victim{};RE::Actor* actor{};RE::NiAVObject* root{};wound_bones::Bones bones{};bool valid{};};
         std::array<BodyProxy,8> proxies{};std::size_t proxyCount{};std::uint64_t proxyFrame{},frameNumber{};
-        RE::Actor* woundable(std::uint32_t form);
         const BodyProxy* proxyOf(std::uint32_t victim) {
             if(proxyFrame!=frameNumber){proxyCount=0;proxyFrame=frameNumber;}
             for(std::size_t i=0;i<proxyCount;++i)if(proxies[i].victim==victim)return proxies[i].valid?&proxies[i]:nullptr;
             if(proxyCount==proxies.size())return nullptr;
             BodyProxy& p=proxies[proxyCount++];p=BodyProxy{};p.victim=victim;
             p.actor=woundable(victim);
-            p.root=p.actor?p.actor->Get3D():nullptr;
+            p.root=p.actor?host::skinOf(*p.actor):nullptr;
             p.valid=p.root&&wound_bones::of(*p.actor,p.bones);
             return p.valid?&p:nullptr;
         }
@@ -1886,7 +1620,7 @@ namespace scissors::blood {
                 // The blow fell on the face's own bare skin.
                 const decals::SkinSession posedOnce;
                 std::array<decals::BindPoint,8> found{};
-                const std::size_t count=decals::bindPoints(target.Get3D(),hit.point,1.0f,decals::Surfaces::Skin,found.data(),found.size());
+                const std::size_t count=decals::bindPoints(host::skinOf(target),hit.point,1.0f,decals::Surfaces::Skin,found.data(),found.size());
                 const decals::BindPoint* nearest=nullptr;
                 for(std::size_t i=0;i<count;++i)if(!nearest||found[i].distance<nearest->distance)nearest=&found[i];
                 if(!nearest||!decals::bareSkin(nearest->shape))return;
@@ -1979,7 +1713,7 @@ namespace scissors::blood {
         // path's middle found on the skin along the contact normal, the art's
         // top toward where the swing left, its length the path's.
         void placeAlong(RE::Actor& target,const Hit& hit,const SwingPath& path) {
-            auto* skin=target.Get3D();auto* cell=target.GetParentCell();
+            auto* skin=host::skinOf(target);auto* cell=host::cellOf(target);
             if(!skin||!cell){refusedWounds.fetch_add(1,std::memory_order_relaxed);return;}
             const decals::SkinSession posedOnce;
             Vec normal{};
@@ -2033,10 +1767,6 @@ namespace scissors::blood {
             if(laid||painted){wounds.fetch_add(1,std::memory_order_relaxed);kinds[static_cast<std::size_t>(plan.spray)].fetch_add(1,std::memory_order_relaxed);}
             else refusedWounds.fetch_add(1,std::memory_order_relaxed);
             if(painted)paintedWounds.fetch_add(1,std::memory_order_relaxed);
-        }
-        RE::Actor* woundable(std::uint32_t form) {
-            auto* object=RE::TESForm::GetFormByID(form);auto* actor=object?object->As<RE::Actor>():nullptr;
-            return actor&&!actor->IsDeleted()&&actor->Get3D()?actor:nullptr;
         }
 
         // Bleeding sites: a wound that opens the skin keeps bleeding after its
@@ -2222,7 +1952,7 @@ namespace scissors::blood {
             const auto& frame=bones[bone]->world;
             std::size_t jets=0;
             for(std::size_t i=0;i<siteCount;++i)jets+=sites[i].jet?1u:0u;
-            const bool beating=!actor->IsDead(false)||death_voices::verdict(hit.target)!=death_voices::Voice::Undecided;
+            const bool beating=!host::dead(*actor)||death_voices::verdict(hit.target)!=death_voices::Voice::Undecided;
             const bool jet=beating&&jets<kMaxJets&&spatter.next()<kArteryChance[bone];
             sites[siteCount++]={.victim=hit.target,.bone=bone,.local=wound_bones::toLocal(frame,point),.normal=wound_bones::directionToLocal(frame,normal),
                 .start=now,.size=size,.phase=spatter.next(),.jet=jet,.stream=nextStream++};
@@ -2594,7 +2324,7 @@ namespace scissors::blood {
         constexpr float kEnteredDamage=30.0f; // sizes its bleeding as a blade's entry strike does
         bool layUnstruck(const Hit& hit) {
             auto* actor=woundable(hit.target);
-            if(!actor||!actor->GetParentCell()||bloodlessBody(*actor)||!artBound.load(std::memory_order_acquire))return false;
+            if(!actor||!host::cellOf(*actor)||host::bloodless(*actor)||!host::artReady())return false;
             placeNow(*actor,hit,surface_paint::installed(),cutting);
             return true;
         }
@@ -2609,7 +2339,7 @@ namespace scissors::blood {
                 pathCount=0;
                 for(auto& w:waiting)if(w.used&&(now>=w.due||!on)){due[dueCount++]=w.hit;w={};}
             }
-            if(!on||!artBound.load(std::memory_order_acquire))return;
+            if(!on||!host::artReady())return;
             for(std::size_t i=0;i<laidCount;++i)if(auto* actor=woundable(laid[i].first.target))placeAlong(*actor,laid[i].first,laid[i].second);
             // A swing whose path never came is carved where it struck (carveAt, on the skin only).
             for(std::size_t i=0;i<dueCount;++i)if(auto* actor=woundable(due[i].target)) {
@@ -2721,56 +2451,10 @@ namespace scissors::blood {
         std::scoped_lock lock(stumpLock);
         if(severedCount<severedLimbs.size())severedLimbs[severedCount++]={target,limb};
     }
-    bool bladed(const RE::TESObjectWEAP* weapon,const RE::TBO_InstanceData* instance) noexcept {
-        if(!weapon)return false;
-        if(has(weapon,instance,{Keyword::Knife,Keyword::Switchblade,Keyword::ChineseSword,Keyword::RevolutionarySword,Keyword::Machete,
-            Keyword::Shishkebab,Keyword::ShishkebabType,Keyword::Ripper,Keyword::RipperType,Keyword::HandySaw}))return true;
-        if(blade::family(weapon->GetFormID())!=blade::Family::None)return true;
-        using Type=RE::WEAPON_TYPE;
-        const auto type=weapon->weaponData.type.get();
-        return type==Type::kOneHandDagger||type==Type::kOneHandAxe||type==Type::kTwoHandAxe;
-    }
     void enable(bool value) noexcept {
         enabled.store(value&&installed,std::memory_order_release);
     }
     void enableCraterCuts(bool value) noexcept {craterCuts=value;}
-    void bindArt() noexcept {
-        try {
-            auto* data=RE::TESDataHandler::GetSingleton();
-            bool complete=data&&data->LookupModByName(kPlugin);
-            std::size_t bound=0;
-            const auto lookup=[&](std::uint32_t id) {
-                auto* set=complete?data->LookupForm<RE::BGSTextureSet>(id,kPlugin):nullptr;
-                if(!set&&complete){spdlog::error("{}: texture set {:06X} missing",kPlugin,id);complete=false;}
-                bound+=set?1:0;return set;
-            };
-            for(std::size_t f=0;f<art::kFamilies.size();++f)
-                for(std::uint32_t v=0;v<art::kFamilies[f].variants;++v)singles[f][v]=lookup(art::kFamilies[f].first+v);
-            // Fallout4.esm keywords; a missing one only leaves its weapons to the
-            // next rule (animation type), so binding goes on without it.
-            for(std::size_t k=0;k<kKeywords.size();++k) {
-                auto* form=RE::TESForm::GetFormByID(kKeywords[k]);
-                keywords[k]=form?form->As<RE::BGSKeyword>():nullptr;
-                if(!keywords[k])spdlog::warn("Blood: Fallout4.esm keyword {:06X} missing; its weapons fall back to their animation type",kKeywords[k]);
-            }
-            // Rounds of plugins not loaded are skipped; a bullet whose round is
-            // unknown keeps the damage-sized wound.
-            if(!roundsBound.load(std::memory_order_acquire)&&data) {
-                for(const auto& row:calibres::kRows) {
-                    const RE::TESForm* form=data->LookupModByName(row.plugin)?data->LookupForm(row.local,row.plugin):nullptr;
-                    if(form)rounds.push_back({form,row.diameterInches,row.energyFtLb});
-                }
-                std::sort(rounds.begin(),rounds.end(),[](const Round& a,const Round& b){return a.form<b.form;});
-                rounds.erase(std::unique(rounds.begin(),rounds.end(),[](const Round& a,const Round& b){return a.form==b.form;}),rounds.end());
-                roundsBound.store(true,std::memory_order_release);
-                spdlog::info("Blood: {} of {} rounds sized by their calibre",rounds.size(),calibres::kRows.size());
-            }
-            vanilla_blood::bind();
-            artBound.store(complete,std::memory_order_release);
-            if(complete)spdlog::info("Blood art bound: {} texture sets from {}",bound,kPlugin);
-            else spdlog::error("{} is not active or incomplete; wounds and stains disabled",kPlugin);
-        }catch(...){artBound.store(false,std::memory_order_release);}
-    }
     void update(Services& services,const rock::api::core::Snapshot& frame) noexcept {
         try {
             LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
