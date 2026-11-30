@@ -400,14 +400,19 @@ namespace scissors::stumbles {
         // From where he was struck, as the engine counts it (the constants above).
         float from=std::atan2(dot(along,rightOf(heading)),-dot(along,forwardOf(heading)))/6.2831853f;
         if(from<0.0f)from+=1.0f;
-        const auto quarter=static_cast<std::int32_t>(from*4.0f+0.5f)&3;
+        // A small push is answered from ahead or behind only: unarmed, the game
+        // answers a side with its medium stagger whatever the level, which
+        // carried him 117 cm and turned him a quarter round for a push of
+        // 1 m/s. The warp turns the short clip's travel toward the side.
+        const float given=level==1?(from>0.25f&&from<0.75f?0.5f:0.0f):from;
+        const auto quarter=static_cast<std::int32_t>(given*4.0f+0.5f)&3;
         static const RE::BSFixedString kDirection{"staggerDirection"},kQuarter{"cHitReactionDir"},kPart{"cHitReactionBodyPart"};
         auto* graphs=reinterpret_cast<std::byte*>(actor)+kActorGraphs;
         void* process{};std::memcpy(&process,reinterpret_cast<const std::byte*>(actor)+kActorProcess,sizeof(process));
         const char* played="refused by the game";
         if(process) {
-            setStaggerDirection(process,from);
-            (void)setGraphFloat(graphs,&kDirection,from);(void)setGraphInt(graphs,&kQuarter,quarter);(void)setGraphInt(graphs,&kPart,reaction.part);
+            setStaggerDirection(process,given);
+            (void)setGraphFloat(graphs,&kDirection,given);(void)setGraphInt(graphs,&kQuarter,quarter);(void)setGraphInt(graphs,&kPart,reaction.part);
             // A medium push on a standing body is answered by where it landed:
             // the race's hit reaction for that part and side. The stagger is
             // the answer to everything else, and to a race without one.
@@ -417,8 +422,8 @@ namespace scissors::stumbles {
         }
         const float pushed=length(reaction.push)/kUnitsPerMetre;
         reaction.playing=staggered(actor);
-        spdlog::info("Shot reaction: actor={:08X} level {} ({}), struck from {:.0f}deg off his front (direction {:.2f}, quarter {}), part {}, push {:.2f}m/s in {} hits, moving {:.2f}m/s, the hits' own level {}",
-            reaction.form,level,played,from*360.0f,from,quarter,reaction.part,pushed,reaction.pushes,length(moving)/kUnitsPerMetre,reaction.level);
+        spdlog::info("Shot reaction: actor={:08X} level {} ({}), struck from {:.0f}deg off his front (the game told {:.2f}, quarter {}), part {}, push {:.2f}m/s in {} hits, moving {:.2f}m/s, the hits' own level {}",
+            reaction.form,level,played,from*360.0f,given,quarter,reaction.part,pushed,reaction.pushes,length(moving)/kUnitsPerMetre,reaction.level);
         reaction.push={};reaction.level=0;reaction.strongest=0.0f;reaction.pushes=0;
         if(!reaction.playing)return;
         reaction.along=along;reaction.carry=strides?moving:RE::NiPoint3{};reaction.elapsed=0.0f;reaction.start=flat(actor->GetPosition());
