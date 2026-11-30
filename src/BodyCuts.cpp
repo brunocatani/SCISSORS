@@ -1,5 +1,6 @@
 #include "PCH.h"
 #include "BodyCuts.h"
+#include "BodyCutsCrater.h"
 #include "Decals.h"
 #include "HookSites.h"
 #include "Profile.h"
@@ -96,12 +97,6 @@ namespace scissors::body_cuts {
             if(cuts[pick].shape)drop(pick);
             return pick;
         }
-        float hash(std::uint32_t n) {
-            n=(n^61u)^(n>>16);n*=9u;n^=n>>4;n*=0x27D4EB2Du;n^=n>>15;
-            return static_cast<float>(n&0xFFFFu)/65535.0f;
-        }
-        // How far into the crater's depth beyond its radius it reaches.
-        constexpr float kDepthScale=1.3f,kRagged=0.3f;
     }
 
     bool install() {
@@ -150,20 +145,7 @@ namespace scissors::body_cuts {
                 const bool ours=c.shape.get()==shape&&c.holder&&(kind==Kind::Dynamic||at<void*>(shape,kCustomIndices)==c.holder);
                 std::vector<std::uint16_t> list=ours?c.indices:std::vector<std::uint16_t>(posed.indices.begin(),posed.indices.end());
                 if(kind==Kind::Dynamic&&list.size()!=static_cast<std::size_t>(at<std::uint32_t>(shape,kTriangles))*3)continue;
-                std::uint32_t removed{};
-                for(std::size_t t=0;t+2<list.size();t+=3) {
-                    const auto i0=list[t],i1=list[t+1],i2=list[t+2];
-                    if(i0==i1&&i1==i2)continue;
-                    if(i0>=posed.world.size()||i1>=posed.world.size()||i2>=posed.world.size())continue;
-                    const auto &a=posed.world[i0],&b=posed.world[i1],&d=posed.world[i2];
-                    const RE::NiPoint3 q{(a.x+b.x+d.x)/3.0f-centre.x,(a.y+b.y+d.y)/3.0f-centre.y,(a.z+b.z+d.z)/3.0f-centre.z};
-                    const float along=q.x*axis.x+q.y*axis.y+q.z*axis.z;
-                    const float lateral=q.x*q.x+q.y*q.y+q.z*q.z-along*along;
-                    const float rim=radius*(1.0f+kRagged*(hash(static_cast<std::uint32_t>(t/3)*2654435761u^static_cast<std::uint32_t>(cutsMade))-0.5f));
-                    const float deep=radius*kDepthScale;
-                    if(lateral/(rim*rim)+along*along/(deep*deep)>=1.0f)continue;
-                    list[t+1]=i0;list[t+2]=i0;++removed;
-                }
+                const std::uint32_t removed=collapse(list,posed.world,centre,axis,radius,static_cast<std::uint32_t>(cutsMade));
                 if(!removed)continue;
                 void* holder=createIndices(reinterpret_cast<void*>(base+kRenderer),static_cast<std::uint32_t>(list.size()),list.data());
                 if(!holder)continue;
