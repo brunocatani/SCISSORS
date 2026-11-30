@@ -1,6 +1,8 @@
 #include "TestTargets.h"
 #include "HookSites.h"
+#include "RagdollImpacts.h"
 #include <RE/Bethesda/Actor.h>
+#include <RE/Bethesda/Events.h>
 #include <Windows.h>
 #include <array>
 #include <atomic>
@@ -17,7 +19,7 @@ namespace scissors::test_targets {
         // and these calls drop the effects instead.
         using DoDamage=std::uint64_t(*)(RE::Actor*,float,RE::Actor*);       // health: ModActorValue damage, returns IsDead
         using LimbDamage=void(*)(RE::Actor*,std::int32_t,void*,float,RE::Actor*); // damage modifier on a limb condition
-        using Stagger=void(*)(RE::Actor*,std::int32_t,void*,const float*);   // stagger magnitude + stagger action
+        using Stagger=void(*)(RE::Actor*,std::int32_t,void*,const RE::HitData*); // stagger magnitude + action, the hit
         using Controller=void*(*)(RE::Actor*);                               // character controller for the hit push
         DoDamage doDamage{};LimbDamage limbDamage{};Stagger stagger{};Controller controller{};
         bool target(RE::Actor* actor) noexcept {
@@ -30,7 +32,16 @@ namespace scissors::test_targets {
         void noLimbDamage(RE::Actor* actor,std::int32_t modifier,void* value,float delta,RE::Actor* attacker) noexcept {
             if(!target(actor))limbDamage(actor,modifier,value,delta,attacker);
         }
-        void noStagger(RE::Actor* actor,std::int32_t magnitude,void* action,const float* hit) noexcept {
+        // 140E535E1: Action Stagger Start at the hit's magnitude (HitData+0xAC), the canned
+        // stagger animation. An actor SCISSORS drives staggers by his balance instead
+        // (ragdoll_impacts::answersStagger): both at once had the animation's pose under
+        // the stumble's legs, and the animation alone is what the stumble replaces.
+        void noStagger(RE::Actor* actor,std::int32_t magnitude,void* action,const RE::HitData* hit) noexcept {
+            if(target(actor)||(hit&&ragdoll_impacts::answersStagger(actor,*hit)))return;
+            stagger(actor,magnitude,action,hit);
+        }
+        // 140E53980: Action Limb Critical, a crippled limb's reaction. It stays the engine's.
+        void noLimbCritical(RE::Actor* actor,std::int32_t magnitude,void* action,const RE::HitData* hit) noexcept {
             if(!target(actor))stagger(actor,magnitude,action,hit);
         }
         // No controller: 140E526D0 skips the hit push (TEST RAX,RAX; JZ).
@@ -46,7 +57,7 @@ namespace scissors::test_targets {
             Site{0xE52EBB,kLimbDamage,reinterpret_cast<std::uintptr_t>(&noLimbDamage)},
             Site{0xE531C1,kLimbDamage,reinterpret_cast<std::uintptr_t>(&noLimbDamage)},
             Site{0xE535E1,kStagger,reinterpret_cast<std::uintptr_t>(&noStagger)},
-            Site{0xE53980,kStagger,reinterpret_cast<std::uintptr_t>(&noStagger)},
+            Site{0xE53980,kStagger,reinterpret_cast<std::uintptr_t>(&noLimbCritical)},
             Site{0xE53C62,kController,reinterpret_cast<std::uintptr_t>(&noPush)},
         };
         // Sites sharing a target share one original, so they must reach the same
@@ -57,12 +68,12 @@ namespace scissors::test_targets {
             bool agrees=callees[i]!=0;
             for(std::size_t j=0;j<i&&agrees;++j)agrees=sites[j].target!=sites[i].target||callees[j]==callees[i];
             if(!agrees) {
-                spdlog::error("Test targets call-site mismatch at RVA {:X}; DebugInvincibleNpcs unavailable",sites[i].rva);return false;
+                spdlog::error("Test targets call-site mismatch at RVA {:X}; DebugInvincibleNpcs unavailable, and driven NPCs keep the game's stagger animation",sites[i].rva);return false;
             }
         }
         // The push skip relies on the null test right after the controller call.
         if(std::memcmp(reinterpret_cast<void*>(base+0xE53C67),"\x48\x85\xc0\x74",4)!=0) {
-            spdlog::error("Test targets push preflight failed; DebugInvincibleNpcs unavailable");return false;
+            spdlog::error("Test targets push preflight failed; DebugInvincibleNpcs unavailable, and driven NPCs keep the game's stagger animation");return false;
         }
         static_assert(sites.size()==6);
         doDamage=reinterpret_cast<DoDamage>(callees[0]);limbDamage=reinterpret_cast<LimbDamage>(callees[1]);

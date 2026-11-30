@@ -138,6 +138,12 @@ namespace scissors::stumbles {
         constexpr float kClutchSeconds=1.2f,kArmDropSeconds=0.9f,kArmInSeconds=0.1f,kArmOutSeconds=0.25f,kTargetSeconds=0.05f;
         // The wrist stops this far off the wound, which lies at most this far off the bone (game units).
         constexpr float kWristOffGame=9.0f,kMaxWoundLeverGame=12.0f;
+        // Where the free hand can go, from its own shoulder in his torso's frame (right
+        // along the line between his shoulders, forward across it), as shares of the arm's
+        // length: in front of the shoulder, neither folded up against it nor at full
+        // stretch, and no farther across than his other shoulder. A wound in his back or
+        // on his far side was reached for all the same, and the arm went round behind him.
+        constexpr float kClutchAhead=0.1f,kClutchNear=0.35f,kClutchFar=0.95f;
         // Model space (scale 1, +x right, +y forward, +z up): a hanging hand, and the free
         // hand out for balance, which grows with how fast he is going.
         constexpr float kHangSide=20.0f,kHangForward=4.0f,kHangHeight=52.0f;
@@ -299,6 +305,15 @@ namespace scissors::stumbles {
         auto off=point-worldOf(node);
         if(const float lever=length(off);lever>kMaxWoundLeverGame)off*=kMaxWoundLeverGame/lever;
         const auto wrist=worldOf(node)+off-along*kWristOffGame;
+        const auto* shoulder=boneNamed(root,"LArm_UpperArm"sv);const auto* other=boneNamed(root,"RArm_UpperArm"sv);
+        const auto* elbow=boneNamed(root,"LArm_ForeArm1"sv);const auto* hand=boneNamed(root,"LArm_Hand"sv);
+        if(!shoulder||!other||!elbow||!hand)return;
+        const auto across=flat(worldOf(other)-worldOf(shoulder));const float width=length(across);
+        const float arm=length(worldOf(elbow)-worldOf(shoulder))+length(worldOf(hand)-worldOf(elbow));
+        if(!(width>1.0f)||!(arm>1.0f))return;
+        const auto right=across*(1.0f/width);const RE::NiPoint3 ahead{-right.y,right.x,0.0f};
+        const auto reach=wrist-worldOf(shoulder);const float far=length(reach);
+        if(dot(reach,ahead)<kClutchAhead*arm||far<kClutchNear*arm||far>kClutchFar*arm||dot(reach,right)>width)return;
         body.woundNode=node;body.woundLocal=math::worldPointToLocal(node->world,wrist);
         body.clutchArm=static_cast<int>(kLeft);body.armDropped[kLeft]=false;body.armHold[kLeft]=kClutchSeconds;
     }

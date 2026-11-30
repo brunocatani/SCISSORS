@@ -29,6 +29,10 @@ namespace scissors::ragdoll_impacts {
     void enable(bool hits,bool pushes) noexcept;
     // Frame callback: whether shots push balance (stumbles).
     void enableStumbles(bool value) noexcept;
+    // Hit thread, before the engine starts the hit's stagger animation: true when this
+    // hit's stagger is the physical one (shot impacts and stumbles on, an actor SCISSORS
+    // drives who is not seated, and a hit onHit receives: the engine keeps a bash from it).
+    bool answersStagger(const RE::Actor* target,const RE::HitData& data) noexcept;
     // Hit thread (actor_hits): copies a shot on an actor whose ragdoll SCISSORS drives.
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept;
 

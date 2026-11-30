@@ -82,6 +82,12 @@ namespace scissors::ragdoll_impacts {
         // How long a struck limb is followed after its shot.
         constexpr float kFollowSeconds=0.6f,kCentimetresPerGameUnit=100.0f/69.99f;
 
+        // HitData, FO4VR 1.2.72 raw disassembly. The armor step (around 141044899) scales
+        // the physical damage at +0x98 by the armor curve, stores what that took off at
+        // +0xA4 and takes it from the health damage at +0x90; the typed damage's share
+        // goes to +0xA8 (141044EB6). The hit processing reads the stagger magnitude at
+        // +0xAC and the flags at +0xC4 (140E53566, 140E535D4).
+        static_assert(offsetof(RE::HitData,resistedPhysicalDamage)==0xA4&&offsetof(RE::HitData,resistedTypedDamage)==0xA8&&offsetof(RE::HitData,flags)==0xC4);
         std::atomic<bool> enabled{},pushing{},stumbling{};
         std::mutex queueLock;
         std::array<Runtime::Shot,kQueue> queue{};std::size_t queued{};
@@ -188,12 +194,23 @@ namespace scissors::ragdoll_impacts {
         if(stumbling.exchange(value,std::memory_order_acq_rel)!=value)
             try{spdlog::info("Ragdoll shot stumbles {}",value?"on":"off");}catch(...){}
     }
+    bool answersStagger(const RE::Actor* target,const RE::HitData& data) noexcept {
+        using Flag=RE::HitData::Flag;
+        return target&&pushing.load(std::memory_order_acquire)&&stumbling.load(std::memory_order_acquire)&&
+            data.flags.none(Flag::kBash,Flag::kTimedBash)&&active_ragdoll::owns(target)&&!active_ragdoll::seated(target);
+    }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
         // Every hit on an actor whose ragdoll SCISSORS drives, and on a dead actor:
         // the kill hands him back on this thread, so his killing shot may find him
         // no longer owned, and it is what his fall starts from. A throw's collision
         // object is the object's own, so its struck limb is the one nearest the hit.
-        if(!enabled.load(std::memory_order_acquire)||!target||!std::isfinite(damage)||damage<kMinDamage||(!active_ragdoll::owns(target)&&!target->IsDead(false)))return;
+        if(!enabled.load(std::memory_order_acquire)||!target||!std::isfinite(damage)||(!active_ragdoll::owns(target)&&!target->IsDead(false)))return;
+        // What the hit carried, not what got through: armor keeps a round out of him, not
+        // its push. The same round gave a bare chest 48.4 and a plated one 4.8, a tenth of
+        // the reaction and no stagger at all.
+        const float resisted=data.resistedPhysicalDamage+data.resistedTypedDamage;
+        if(std::isfinite(resisted)&&resisted>0.0f)damage+=resisted;
+        if(damage<kMinDamage)return;
         try {
             Runtime::Shot shot{target,target->GetFormID(),data.ammo?data.ammo->GetFormID():0u,reinterpret_cast<std::uintptr_t>(data.impactData.colObj.get())};
             const auto& impact=data.impactData;

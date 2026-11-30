@@ -809,6 +809,7 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
         struct TurnPeaks {std::atomic<std::uint32_t> turn{},step{},animation{},simulated{},body{},node{},loose{};};
         struct TurnStep {Quat before{},after{},turn{},body{},node{};bool valid{},modelled{};};
         bool modelAt(const std::byte* pose,std::uintptr_t parents,std::int32_t count,std::int32_t bone,pose_math::Transform& out);
+        bool readPlan(std::size_t owner,PosePlan& out) noexcept;
         std::array<TurnPeaks,Runtime::kActorCapacity*kTurnChest> turnPeaks{};
         // Trace evidence for a two-handed grip that comes apart. Per owner, since the last
         // report: how far the drawn left hand sits from where the animation's grip puts it
@@ -1010,7 +1011,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 const auto error=wanted-bodyL.t;
                 const float gap=length(error);
                 auto& grip=gripPeaks[owner];
-                const bool held=gripping&&gripArmed[owner].load(std::memory_order_relaxed)&&gap<kGripHoldCm&&(std::min)(handFirm[0],handFirm[1])>=1.0f;
+                // An arm the pose plan has (a hand on a wound, a struck arm hanging) is off the
+                // weapon: the pose track then holds the plan's arms, so the grip read from it is
+                // the wound's place relative to the right hand, and carried by a right hand a hit
+                // has swung round it put the drawn left arm behind his back.
+                PosePlan plan{};
+                const float planArms=readPlan(owner,plan)?std::clamp((std::max)(plan.armWeight[0],plan.armWeight[1])*plan.weight,0.0f,1.0f):0.0f;
+                const bool held=gripping&&gripArmed[owner].load(std::memory_order_relaxed)&&gap<kGripHoldCm&&(std::min)(handFirm[0],handFirm[1])>=1.0f&&planArms<=0.0f;
                 // The error in the world, through the root's frame, and in Havok units, for the next drive.
                 const float toHavok=gripHavokToGame.load(std::memory_order_relaxed);
                 auto& frame=rootFrames[owner];
@@ -1030,13 +1037,13 @@ constexpr float kHierarchyGain=0.6f,kVelocityGain=0.6f,kPositionGain=0.05f,kGain
                 // take a two-bone solution that puts the hand where the grip wants it, so the
                 // drawn hand stays on the weapon however the two arms' bodies lag. The bodies
                 // are not moved. It fades with the arms' loosening, so a blow still knocks the
-                // hand off. Its target is the animation's own left hand relative to the right,
+                // hand off, and with the pose plan's hold of either arm. Its target is the animation's own left hand relative to the right,
                 // so a free left hand keeps its animation too, held to the drawn right hand.
                 pose_math::Transform upperL{},foreL{};
                 const auto upperBone=turns->animation[kTurnLeftUpper],foreBone=turns->animation[kTurnLeftFore];
                 const float span=length(aimL.t-aimR.t);
                 const bool armed=gripArmed[owner].load(std::memory_order_relaxed);
-                const float ikWeight=armed?(std::min)(handFirm[0],handFirm[1]):0.0f;
+                const float ikWeight=armed?(std::min)(handFirm[0],handFirm[1])*(1.0f-planArms):0.0f;
                 float drawnGap=gap;
                 if(ikWeight>0.0f&&upperBone>=0&&foreBone>=0&&upperBone<present&&foreBone<present&&
                     modelAt(pose,map->parents,present,upperBone,upperL)&&modelAt(pose,map->parents,present,foreBone,foreL)) {
