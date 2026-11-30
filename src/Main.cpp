@@ -303,7 +303,7 @@ namespace scissors {
         // Every plugin's DLL is loaded: Mods Config FO4 VR, when installed, takes SCISSORS' client.
         case F4SE::MessagingInterface::kPostLoad:mods_config_client::connect();break;
         case F4SE::MessagingInterface::kGameDataReady:
-            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();weapon_blood::install();gore_insides::prepare();active_ragdoll::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
+            blood::bindArt();blood_pools::prepare();bullet_force::bindAmmunition();surface_paint::loadFlesh();weapon_blood::install();gore_insides::prepare();active_ragdoll::bindActions();stumbles::bindActions();death_voices::bind();spawned_npcs::bind();runtime().connect();break;
         case F4SE::MessagingInterface::kPreLoadGame:runtime().sessionChanged();break;
         case F4SE::MessagingInterface::kNewGame:runtime().sessionChanged();runtime().connect();break;
         case F4SE::MessagingInterface::kGameLoaded:
@@ -352,6 +352,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
         if(hits&&decalsReady)(void)scissors::blood::install();
         // Optional developer test mode; a failed preflight leaves hits native.
         (void)scissors::test_targets::install();
+        (void)scissors::stumbles::install();
         // Optional: a failed preflight leaves death lines as the voice mod picks them.
         (void)scissors::death_voices::install();
         // Optional: a failed preflight leaves a severed limb without a bleed.

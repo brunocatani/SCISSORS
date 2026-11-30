@@ -28,6 +28,7 @@ namespace scissors::ragdoll_impacts {
         std::uintptr_t collision{};
         Vec point{},direction{};
         float damage{};
+        std::uint32_t stagger{}; // the stagger level the hit carries itself (HitData +0xAC)
         RE::ObjectRefHandle handle{};
         bool close{}; // no projectile: a blow, whose reported point may lie well off any limb
         // What the engine's own impact push does with this round (Projectile 0x141050CE0,
@@ -196,7 +197,7 @@ namespace scissors::ragdoll_impacts {
     }
     bool answersStagger(const RE::Actor* target,const RE::HitData& data) noexcept {
         using Flag=RE::HitData::Flag;
-        return target&&pushing.load(std::memory_order_acquire)&&stumbling.load(std::memory_order_acquire)&&
+        return target&&pushing.load(std::memory_order_acquire)&&stumbling.load(std::memory_order_acquire)&&stumbles::ready()&&
             data.flags.none(Flag::kBash,Flag::kTimedBash)&&active_ragdoll::owns(target)&&!active_ragdoll::seated(target);
     }
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept {
@@ -218,6 +219,8 @@ namespace scissors::ragdoll_impacts {
             shot.damage=damage*Configuration::instance().tuning(config::Number::ReactionStrength);
             if(!(shot.damage>0.0f))return;
             shot.handle=target->GetHandle();
+            // The level the game would have staggered him at, which answersStagger kept from it.
+            shot.stagger=answersStagger(target,data)?static_cast<std::uint32_t>((std::max)(0,static_cast<std::int32_t>(data.stagger.underlying()))):0u;
             shot.close=!data.ammo&&!thrown_hits::isThrown(data);
             // A blade going into him (entry, deep, skewer) moves him through
             // the blade itself (BladePenetration's slider and push); a shove
@@ -350,7 +353,8 @@ namespace scissors::ragdoll_impacts {
         // before: the body as this shot reached it, the engine's own push already on it.
         struct Detail {const Shot* shot{};const Limb* limb{};bool engineBody{};float impulse{},distance{},loosened{},speed{},spin{},before{};};
         std::array<Detail,kQueue> details{};std::size_t detailCount=0;
-        // Applied shots, for the balance pushes after the lock.
+        // Applied shots, for the balance pushes after the lock, and those that
+        // reached no limb but carry a stagger of their own.
         std::array<std::pair<const Shot*,const Limb*>,kQueue> pushed{};std::size_t pushCount=0;
         float bodyMass=0.0f;
         {
@@ -387,7 +391,7 @@ namespace scissors::ragdoll_impacts {
                     const float d=length(sub(hit,point));
                     if(d<distance){distance=d;best=i;closest=point;}
                 }
-                if(best==limbCount){++_counts.missed;continue;}
+                if(best==limbCount){++_counts.missed;if(shot.stagger)pushed[pushCount++]={&shot,nullptr};continue;}
                 const auto& limb=limbs[best];
                 const float strength=std::clamp(kImpulsePerDamage*shot.damage,kMinImpulse,kMaxImpulse);
                 const float magnitude=(std::min)(strength*std::sqrt(limb.mass/kReferenceMass),kMaxScaledImpulse);
@@ -452,7 +456,9 @@ namespace scissors::ragdoll_impacts {
                 d.shot->form,d.limb->name?d.limb->name:"",d.limb->bone,d.engineBody?"engine":"nearest",d.limb->mass,d.impulse,d.impulse/d.limb->mass,d.before,d.speed,d.spin,
                 d.distance,d.shot->damage,d.shot->ammo,d.shot->recordForce,d.shot->explosion,enginePush,d.loosened,limbCount,matched);
         }
-        for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i)
-            _stumbles.push(actor,pushed[i].first->direction,pushed[i].first->damage,pushed[i].second->name,bodyMass,pushed[i].first->point);
+        for(std::size_t i=0;i<pushCount&&stumbling.load(std::memory_order_acquire);++i) {
+            const auto* limb=pushed[i].second;
+            _stumbles.push(actor,pushed[i].first->direction,limb?pushed[i].first->damage:0.0f,limb?limb->name:nullptr,bodyMass,pushed[i].first->stagger);
+        }
     }
 }

@@ -23,25 +23,17 @@ HeldNpcFacesPlayer = false
 
 ## === 04. Ragdoll Reactions ===
 [RagdollReactions]
-## Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the stagger, the bend and a dying body's shove. The damage the NPC takes stays the same. Applies live.
+## Every ragdoll reaction reads a hit's damage times this: the push on the struck limb, the push that decides his reaction and a dying body's shove. The damage the NPC takes stays the same. Applies live.
 ## Range: 0 to 10.
 RagdollReactionStrength = 1.0
 
-## How hard a hit pushes an NPC off his balance, as a share of what its damage gives. Applies live.
+## How hard a hit pushes an NPC off his balance, as a share of what its damage gives; the push decides whether he staggers and how badly. Applies live.
 ## Range: 0 to 3.
 RagdollStumbleForce = 1.0
 
 ## How far the rest of the body gives way when one limb is hit; 0 leaves it to its animation. Feet never give way. Applies live.
 ## Range: 0 to 3.
 RagdollFlinch = 1.0
-
-## How far a hit bends an NPC over, and how far a hit leg sinks him; 0 keeps him upright. Applies live.
-## Range: 0 to 3.
-RagdollHunch = 1.0
-
-## The chance that a hit NPC's free hand goes to the wound. Applies live.
-## Range: 0 to 1.
-RagdollClutchChance = 0.7
 
 ## The chance that a dying NPC's hand goes to the wound. Applies to later deaths.
 ## Range: 0 to 1.

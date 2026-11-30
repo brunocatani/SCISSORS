@@ -15,7 +15,8 @@ namespace RE { class Actor; class HitData; }
 // loosens that bone and its neighbours and softens the rest of the body, all
 // of which then recover (active_ragdoll::loosen), so he flinches as one body
 // before the animation takes it back. With ActiveRagdollShotStumbles each hit
-// also pushes his balance (stumbles::Runtime): he steps along it. A hit that
+// also pushes his balance (stumbles::Runtime), which answers a hard enough push
+// with the game's own stagger or hit reaction animation. A hit that
 // kills him starts his fall (death_falls::Runtime), with or without the pushes.
 //
 // Thread model: onHit runs on the thread that processes the hit and only
@@ -29,9 +30,10 @@ namespace scissors::ragdoll_impacts {
     void enable(bool hits,bool pushes) noexcept;
     // Frame callback: whether shots push balance (stumbles).
     void enableStumbles(bool value) noexcept;
-    // Hit thread, before the engine starts the hit's stagger animation: true when this
-    // hit's stagger is the physical one (shot impacts and stumbles on, an actor SCISSORS
-    // drives who is not seated, and a hit onHit receives: the engine keeps a bash from it).
+    // Hit thread, before the engine starts the hit's stagger animation: true when
+    // SCISSORS starts this hit's reaction itself, from its push (shot impacts and
+    // stumbles on, the reactions ready, an actor SCISSORS drives who is not seated,
+    // and a hit onHit receives: the engine keeps a bash from it).
     bool answersStagger(const RE::Actor* target,const RE::HitData& data) noexcept;
     // Hit thread (actor_hits): copies a shot on an actor whose ragdoll SCISSORS drives.
     void onHit(RE::Actor* target,float damage,const RE::HitData& data) noexcept;

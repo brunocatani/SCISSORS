@@ -4,7 +4,10 @@
 #include <RE/Fallout.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <string_view>
 
 namespace scissors::stumbles {
@@ -20,9 +23,8 @@ namespace scissors::stumbles {
         // swings on its shoulder, a head on its neck, a leg is knocked from
         // under him.
         constexpr float kArmShare=0.3f,kHeadShare=0.6f,kLegShare=0.8f;
-        // A smaller push only jolts the struck limb; a burst pushes him at
-        // most this fast (no fall, however many hits).
-        constexpr float kMinPushGame=0.12f*kUnitsPerMetre,kMaxPushGame=2.0f*kUnitsPerMetre;
+        // A body let go, or pushed in a hold, goes at most this fast.
+        constexpr float kMaxPushGame=2.0f*kUnitsPerMetre;
         // The body brakes this hard while his feet catch it: a push of v
         // carries it v^2 / 2a (1.2 m/s: 38 cm in 0.6 s; 2 m/s: 1.05 m).
         constexpr float kBrakeGame=1.9f*kUnitsPerMetre;
@@ -129,25 +131,69 @@ namespace scissors::stumbles {
         constexpr float kComHeightGame=70.0f,kMaxPendulumLean=0.3f,kMaxLean=0.4f,kLeanSeconds=0.07f;
         constexpr float kWhipPerSpeed=0.22f/100.0f,kMaxWhip=0.35f,kWhipSeconds=0.22f;
         constexpr float kLogPerSecond=6.0f,kLogBurst=12.0f,kDegrees=57.2958f;
-        // A torso hit bends him over, by damage, and he straightens over about a second
-        // (radians); a head or leg hit does it by a share.
-        constexpr float kHunchPerDamage=0.012f,kMaxHunch=0.7f,kHunchHeadShare=0.35f,kHunchLegShare=0.3f,kHunchSeconds=0.7f,kHunchInSeconds=0.09f;
-        // A hit leg gives: the pelvis sinks by damage, recovering (game units).
-        constexpr float kBucklePerDamage=0.3f,kMaxBuckleGame=14.0f,kBuckleSeconds=0.6f;
-        // Arms: how long a hand stays on the wound and a struck arm hangs, and how they ease.
-        constexpr float kClutchSeconds=1.2f,kArmDropSeconds=0.9f,kArmInSeconds=0.1f,kArmOutSeconds=0.25f,kTargetSeconds=0.05f;
-        // The wrist stops this far off the wound, which lies at most this far off the bone (game units).
-        constexpr float kWristOffGame=9.0f,kMaxWoundLeverGame=12.0f;
-        // Where the free hand can go, from its own shoulder in his torso's frame (right
-        // along the line between his shoulders, forward across it), as shares of the arm's
-        // length: in front of the shoulder, neither folded up against it nor at full
-        // stretch, and no farther across than his other shoulder. A wound in his back or
-        // on his far side was reached for all the same, and the arm went round behind him.
-        constexpr float kClutchAhead=0.1f,kClutchNear=0.35f,kClutchFar=0.95f;
-        // Model space (scale 1, +x right, +y forward, +z up): a hanging hand, and the free
-        // hand out for balance, which grows with how fast he is going.
-        constexpr float kHangSide=20.0f,kHangForward=4.0f,kHangHeight=52.0f;
-        constexpr float kBalanceSide=36.0f,kBalanceForward=6.0f,kBalanceHeight=78.0f,kBalanceWeight=0.8f,kBalanceSpeedGame=1.0f*kUnitsPerMetre;
+        // Authored reactions. A push below kSmallPushGame only jolts the struck
+        // limb (RagdollImpacts); from there the game plays its small (about
+        // 0.6 s), medium (1.2 s) and large (2 s) reactions. The levels are the
+        // game's own stagger levels, which grade how long he is out of the
+        // fight, not how far he goes: measured in the game's clips, a rifle
+        // grip's small stagger carries him 63 units and its medium 50, the
+        // unarmed ones 15 and 84. Unanswered pushes add up to kMaxPendingGame
+        // and brake at kBrakeGame, so a burst reaches a higher level than its
+        // rounds do alone.
+        constexpr float kSmallPushGame=0.35f*kUnitsPerMetre,kMediumPushGame=1.4f*kUnitsPerMetre,kLargePushGame=2.2f*kUnitsPerMetre,kMaxPendingGame=3.0f*kUnitsPerMetre;
+        // The clip's travel is turned onto the push's line by at most this
+        // (radians): the game's clips go straight back, forward or to a side.
+        // The speed he had when struck is carried on and lost within about
+        // kCarrySeconds.
+        constexpr float kMostSkew=0.87f,kCarrySeconds=0.25f;
+        // The values of the graph's cHitReactionBodyPart that the hit reaction
+        // behaviour gives a clip set of its own (HitReactionBehavior.hkx: of
+        // its body part selector's 24 children all the others are the chest's).
+        constexpr std::int32_t kPartTorso=0,kPartHead=1,kPartLeftArm=6,kPartRightArm=8,kPartLeftLeg=10,kPartRightLeg=13;
+        // FO4VR 1.2.72, raw disassembly. 140DF7730(actor, level, action, hit)
+        // starts an actor's stagger: it stores the level in his process
+        // (+0x35C through 140E8FD70) and his graph's staggerMagnitude, runs
+        // the action, whose idle tree picks the event by
+        // GetActorStaggerDirection and GetActorStaggerMagnitude, and sets his
+        // staggered flag (Actor+0x134 bit 10) when the graph took it; the
+        // graph's staggerStop clears the flag (StaggeredStopHandler). It reads
+        // a hit only for the struck body part (140DF7980, which returns on a
+        // null one), so the part is set here instead. The direction is the
+        // caller's to set before: 140E52260 stores it in the
+        // process (+0x358 through 140E8FD30) and in the graph's
+        // staggerDirection and cHitReactionDir, as (his heading - the heading
+        // to the attacker) / 2 pi: 0 struck from ahead, 0.25 from his left,
+        // 0.5 from behind, 0.75 from his right; cHitReactionDir is its
+        // quarter (0 front, 1 left, 2 back, 3 right). Action Limb Critical
+        // (default object row 151) is every race's hit reaction
+        // (hitReactionStart), chosen in the graph by cHitReactionBodyPart and
+        // cHitReactionDir; Action Stagger Start (row 63) is its stagger.
+        // 14080DC40 and 14080DC20 set a float and an int variable on the
+        // graphs of the holder at Actor+0x48.
+        constexpr std::uintptr_t kStaggerStart=0xDF7730,kSetStaggerDirection=0xE8FD30,kSetGraphFloat=0x80DC40,kSetGraphInt=0x80DC20;
+        constexpr std::uintptr_t kActorGraphs=0x48,kActorState=0x134,kActorProcess=0x300;
+        constexpr std::uint32_t kStaggeredFlag=1u<<10,kStaggerStartRow=63,kLimbCriticalRow=151,kMostStaggerLevel=4;
+        using StaggerStart=void(*)(RE::Actor*,std::int32_t,void*,const void*);
+        using SetProcessFloat=void(*)(void*,float);
+        using SetGraphFloat=bool(*)(void*,const RE::BSFixedString*,float);
+        using SetGraphInt=bool(*)(void*,const RE::BSFixedString*,std::int32_t);
+        StaggerStart staggerStart{};SetProcessFloat setStaggerDirection{};SetGraphFloat setGraphFloat{};SetGraphInt setGraphInt{};
+        // Written at load and when the forms are bound; ready() is read on the hit thread.
+        std::atomic<void*> staggerAction{},limbAction{};
+        std::atomic<bool> installed{};
+        bool staggered(const RE::Actor* actor) noexcept {
+            std::uint32_t flags{};std::memcpy(&flags,reinterpret_cast<const std::byte*>(actor)+kActorState,sizeof(flags));
+            return (flags&kStaggeredFlag)!=0;
+        }
+        std::int32_t partOf(const char* limb) {
+            const std::string_view name=limb?limb:"";
+            if(name.starts_with("Head"sv)||name.starts_with("Neck"sv))return kPartHead;
+            if(name.starts_with("LArm_"sv))return kPartLeftArm;
+            if(name.starts_with("RArm_"sv))return kPartRightArm;
+            if(name.starts_with("LLeg_"sv))return kPartLeftLeg;
+            if(name.starts_with("RLeg_"sv))return kPartRightLeg;
+            return kPartTorso;
+        }
         constexpr std::size_t kRight=0,kLeft=1;
         constexpr const char* kSideNames[]{"right","left"};
 
@@ -211,20 +257,6 @@ namespace scissors::stumbles {
             return found;
         }
         RE::NiPoint3 worldOf(const RE::NiAVObject* node){return {node->world.translate.x,node->world.translate.y,node->world.translate.z};}
-        RE::NiAVObject* boneNamed(RE::NiAVObject* root,std::string_view wanted) {
-            if(!root||wanted.empty())return nullptr;
-            std::array<RE::NiAVObject*,512> nodes{};nodes[0]=root;std::size_t count=1;
-            for(std::size_t cursor=0;cursor<count;++cursor) {
-                auto* node=nodes[cursor];
-                if(const auto* name=node->name.c_str();name&&wanted==name)return node;
-                if(auto* branch=node->IsNode()) {
-                    const auto& children=branch->GetRuntimeData().children;
-                    for(std::size_t i=0;i<children.size()&&count<nodes.size();++i)
-                        if(auto* child=children[static_cast<std::uint16_t>(i)].get();child&&!decals::isDecalNode(child))nodes[count++]=child;
-                }
-            }
-            return nullptr;
-        }
     }
 
     Runtime::Body* Runtime::find(const void* actor,std::uint32_t form) noexcept {
@@ -280,74 +312,149 @@ namespace scissors::stumbles {
         body={};
     }
 
-    void Runtime::react(Body& body,RE::Actor* actor,const char* limb,float damage,const RE::NiPoint3& point,const RE::NiPoint3& along) noexcept {
-        const std::string_view name=limb?limb:"";
-        const bool rightArm=name.starts_with("RArm_"sv),leftArm=name.starts_with("LArm_"sv);
-        const bool head=name.starts_with("Head"sv)||name.starts_with("Neck"sv);
-        const bool leg=name.starts_with("LLeg_"sv)||name.starts_with("RLeg_"sv);
-        const float bend=rightArm||leftArm?0.0f:head?kHunchHeadShare:leg?kHunchLegShare:1.0f;
-        const float give=Configuration::instance().tuning(config::Number::Hunch);
-        body.hunchWanted=(std::min)(kMaxHunch,body.hunchWanted+damage*kHunchPerDamage*bend*give);
-        if(leg)body.buckle=(std::min)(kMaxBuckleGame,body.buckle+damage*kBucklePerDamage*give);
-        if(rightArm||leftArm) {
-            const auto arm=rightArm?kRight:kLeft;
-            body.armDropped[arm]=true;body.armHold[arm]=kArmDropSeconds;
-            if(body.clutchArm==static_cast<int>(arm))body.clutchArm=-1;
+    bool install() {
+        if(installed.load())return true;
+        const auto base=REL::Module::get().base();
+        struct Site {std::uintptr_t rva;const char* bytes;std::size_t count;const char* what;};
+        const Site sites[]{
+            {kStaggerStart,"\x48\x89\x5c\x24\x18\x55\x56\x41\x56\x48\x81\xec\xa0\x00\x00\x00",16,"stagger start"},
+            {kSetStaggerDirection,"\x48\x8b\x41\x10\x48\x85\xc0\x74\x08\xf3\x0f\x11\x88\x58\x03\x00\x00",17,"stagger direction"},
+            {kSetGraphFloat,"\xf3\x0f\x11\x54\x24\x18\x48\x83\xec\x28\x4c\x8d\x44\x24\x40\xe8",16,"graph float"},
+            {kSetGraphInt,"\x44\x89\x44\x24\x18\x48\x83\xec\x28\x4c\x8d\x44\x24\x40\xe8",15,"graph int"},
+        };
+        for(const auto& site:sites)if(std::memcmp(reinterpret_cast<const void*>(base+site.rva),site.bytes,site.count)!=0) {
+            spdlog::error("Shot reactions preflight failed at the {} function (RVA {:X}); driven NPCs keep the game's own stagger",site.what,site.rva);return false;
         }
-        // The free hand: a wound on that arm, or low on the leg, is out of its reach.
-        if(leftArm||body.clutchArm>=0||name.ends_with("_Calf"sv)||name.ends_with("_Foot"sv)||name.empty())return;
-        const auto roll=((body.form*2654435761u)>>8)^(body.pushes*2246822519u);
-        if(static_cast<float>(roll%100u)>=Configuration::instance().tuning(config::Number::ClutchChance)*100.0f)return;
-        auto* root=actor->Get3D();
-        auto* node=boneNamed(root,name);
-        if(!node)return;
-        // On the near side of the wound, as seen from where it came, or the hand ends up inside him.
-        auto off=point-worldOf(node);
-        if(const float lever=length(off);lever>kMaxWoundLeverGame)off*=kMaxWoundLeverGame/lever;
-        const auto wrist=worldOf(node)+off-along*kWristOffGame;
-        const auto* shoulder=boneNamed(root,"LArm_UpperArm"sv);const auto* other=boneNamed(root,"RArm_UpperArm"sv);
-        const auto* elbow=boneNamed(root,"LArm_ForeArm1"sv);const auto* hand=boneNamed(root,"LArm_Hand"sv);
-        if(!shoulder||!other||!elbow||!hand)return;
-        const auto across=flat(worldOf(other)-worldOf(shoulder));const float width=length(across);
-        const float arm=length(worldOf(elbow)-worldOf(shoulder))+length(worldOf(hand)-worldOf(elbow));
-        if(!(width>1.0f)||!(arm>1.0f))return;
-        const auto right=across*(1.0f/width);const RE::NiPoint3 ahead{-right.y,right.x,0.0f};
-        const auto reach=wrist-worldOf(shoulder);const float far=length(reach);
-        if(dot(reach,ahead)<kClutchAhead*arm||far<kClutchNear*arm||far>kClutchFar*arm||dot(reach,right)>width)return;
-        body.woundNode=node;body.woundLocal=math::worldPointToLocal(node->world,wrist);
-        body.clutchArm=static_cast<int>(kLeft);body.armDropped[kLeft]=false;body.armHold[kLeft]=kClutchSeconds;
+        staggerStart=reinterpret_cast<StaggerStart>(base+kStaggerStart);setStaggerDirection=reinterpret_cast<SetProcessFloat>(base+kSetStaggerDirection);
+        setGraphFloat=reinterpret_cast<SetGraphFloat>(base+kSetGraphFloat);setGraphInt=reinterpret_cast<SetGraphInt>(base+kSetGraphInt);
+        installed.store(true,std::memory_order_release);spdlog::info("Shot reactions ready: stagger start and its direction and graph setters verified");return true;
+    }
+    void bindActions() noexcept {
+        if(!installed.load())return;
+        staggerAction.store(active_ragdoll::defaultAction(kStaggerStartRow,"Action Stagger Start"),std::memory_order_release);
+        limbAction.store(active_ragdoll::defaultAction(kLimbCriticalRow,"Action Limb Critical"),std::memory_order_release);
+        const bool stagger=staggerAction.load()!=nullptr,limb=limbAction.load()!=nullptr;
+        if(stagger&&limb)spdlog::info("Shot reactions bound: the stagger and hit reaction actions");
+        else spdlog::warn("Shot reactions: stagger action {}, hit reaction action {}; driven NPCs {}",stagger?"bound":"missing",limb?"bound":"missing",
+            stagger?"stagger without hit reactions":"keep the game's own stagger");
+    }
+    bool ready() noexcept {return installed.load(std::memory_order_acquire)&&staggerAction.load(std::memory_order_acquire)!=nullptr;}
+
+    Runtime::Reaction* Runtime::reaction(const void* actor,std::uint32_t form) noexcept {
+        for(auto& slot:_reactions)if(slot.actor==actor&&slot.form==form)return &slot;
+        return nullptr;
+    }
+    void Runtime::drop(Reaction& reaction,const char* why) noexcept {
+        if(reaction.playing) {
+            (void)active_ragdoll::warp(reaction.actor,nullptr);
+            spdlog::info("Shot reaction left: actor={:08X} after {:.0f}ms ({})",reaction.form,reaction.elapsed*1000.0f,why);
+        }
+        reaction={};
     }
 
-    void Runtime::push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,const RE::NiPoint3& point) noexcept {
+    void Runtime::push(RE::Actor* actor,const RE::NiPoint3& direction,float damage,const char* limb,float bodyMass,std::uint32_t stagger) noexcept {
         const auto along=unit(flat(direction));
-        if(!actor||!(length(along)>0.5f)||!(damage>0.0f))return;
+        if(!actor||!(length(along)>0.5f)||(!(damage>0.0f)&&!stagger))return;
         const float mass=bodyMass>1.0f&&std::isfinite(bodyMass)?bodyMass:kReferenceMass;
         const float part=share(limb);
-        const float added=damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*Configuration::instance().tuning(config::Number::StumbleForce);
-        auto* body=find(actor,actor->GetFormID());
-        if(!body) {
-            if(added<kMinPushGame||active_ragdoll::seated(actor))return;
-            for(auto& slot:_bodies)if(!slot.actor){slot={actor,actor->GetFormID(),actor->GetHandle()};body=&slot;break;}
-            if(!body)return;
-            if(!begin(*body,actor,true,"shot")) {
-                if(_logBudget>=1.0f){_logBudget-=1.0f;spdlog::info("Shot stagger of {:08X} refused: the drive has no full pose of his legs",actor->GetFormID());}
-                *body={};return;
-            }
+        const float added=damage>0.0f?damage*part*kSpeedPerDamage*kReferenceMass/mass*kUnitsPerMetre*Configuration::instance().tuning(config::Number::StumbleForce):0.0f;
+        const auto form=actor->GetFormID();
+        // A body a hand or a blade holds, or one let go a moment ago, takes the
+        // push itself: his root is the hold's, and an authored reaction's own
+        // travel would pull against it.
+        if(auto* body=find(actor,form)) {
+            body->velocity+=along*added;body->pushed=along;++body->pushes;body->sincePush=0.0f;body->ending=false;
+            body->whip=(std::min)(kMaxWhip,body->whip+added*kWhipPerSpeed);
+            float speed=length(body->velocity);
+            // A held body's speed is the hold's to bring back (step).
+            if(!body->held&&speed>kMaxPushGame){body->velocity*=kMaxPushGame/speed;speed=kMaxPushGame;}
+            body->peak=(std::max)(body->peak,speed);
+            return;
         }
-        body->velocity+=along*added;body->pushed=along;++body->pushes;body->sincePush=0.0f;body->ending=false;
-        // A body held by its root alone is only carried along.
-        if(body->legs)react(*body,actor,limb,damage,point,along);
-        body->whip=(std::min)(kMaxWhip,body->whip+added*kWhipPerSpeed);
-        float speed=length(body->velocity);
-        // A held body's speed is the hold's to bring back (step).
-        const bool capped=!body->held&&speed>kMaxPushGame;
-        if(capped){body->velocity*=kMaxPushGame/speed;speed=kMaxPushGame;}
-        body->peak=(std::max)(body->peak,speed);
+        if(!ready()||active_ragdoll::seated(actor))return;
+        auto* answer=reaction(actor,form);
+        if(!answer) {
+            for(auto& slot:_reactions)if(!slot.actor){slot={actor,form,reinterpret_cast<std::uintptr_t>(actor->Get3D())};answer=&slot;break;}
+            if(!answer)return;
+        }
+        answer->push+=along*added;answer->last=along;++answer->pushes;
+        if(const float speed=length(answer->push);speed>kMaxPendingGame)answer->push*=kMaxPendingGame/speed;
+        if(added>=answer->strongest){answer->strongest=added;answer->part=partOf(limb);}
+        answer->level=(std::max)(answer->level,(std::min)(stagger,kMostStaggerLevel));
         if(_logBudget>=1.0f) {
             _logBudget-=1.0f;
-            spdlog::info("Shot stagger push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s{}, stops within {:.0f}cm; hunch {:.2f} buckle {:.0f} clutch {} dropped {}/{}",
-                body->form,limb?limb:"",damage,part,mass,added/kUnitsPerMetre,speed/kUnitsPerMetre,capped?" (capped)":"",speed*speed/(2.0f*kBrakeGame)*100.0f/kUnitsPerMetre,
-                body->hunchWanted,body->buckle,body->clutchArm>=0?kSideNames[body->clutchArm]:"none",body->armDropped[kRight]?"right":"-",body->armDropped[kLeft]?"left":"-");
+            spdlog::info("Shot push: actor={:08X} limb={} damage={:.1f} share={:.1f} mass={:.0f}kg +{:.2f}m/s -> {:.2f}m/s unanswered, the hit's own stagger level {}{}",
+                form,limb?limb:"",damage,part,mass,added/kUnitsPerMetre,length(answer->push)/kUnitsPerMetre,stagger,answer->playing?", a reaction is playing":"");
+        }
+    }
+
+    void Runtime::answer(Reaction& reaction,RE::Actor* actor,std::uint32_t level) noexcept {
+        // Which way he goes: with what he was doing. A runner struck from
+        // ahead still falls forward, so a moving body's line is that of its
+        // own speed and the push together.
+        const auto moving=flat(active_ragdoll::rootVelocity(actor));
+        const bool strides=length(moving)>kStrideSpeedGame;
+        auto along=unit(strides?moving+reaction.push:reaction.push);
+        if(!(length(along)>0.5f))along=reaction.last;
+        const float heading=actor->data.angle.z;
+        // From where he was struck, as the engine counts it (the constants above).
+        float from=std::atan2(dot(along,rightOf(heading)),-dot(along,forwardOf(heading)))/6.2831853f;
+        if(from<0.0f)from+=1.0f;
+        const auto quarter=static_cast<std::int32_t>(from*4.0f+0.5f)&3;
+        static const RE::BSFixedString kDirection{"staggerDirection"},kQuarter{"cHitReactionDir"},kPart{"cHitReactionBodyPart"};
+        auto* graphs=reinterpret_cast<std::byte*>(actor)+kActorGraphs;
+        void* process{};std::memcpy(&process,reinterpret_cast<const std::byte*>(actor)+kActorProcess,sizeof(process));
+        const char* played="refused by the game";
+        if(process) {
+            setStaggerDirection(process,from);
+            (void)setGraphFloat(graphs,&kDirection,from);(void)setGraphInt(graphs,&kQuarter,quarter);(void)setGraphInt(graphs,&kPart,reaction.part);
+            // A medium push on a standing body is answered by where it landed:
+            // the race's hit reaction for that part and side. The stagger is
+            // the answer to everything else, and to a race without one.
+            auto* const limb=limbAction.load(std::memory_order_acquire);auto* const stagger=staggerAction.load(std::memory_order_acquire);
+            if(level==2&&!strides&&limb){staggerStart(actor,static_cast<std::int32_t>(level),limb,nullptr);if(staggered(actor))played="hit reaction";}
+            if(!staggered(actor)&&stagger){staggerStart(actor,static_cast<std::int32_t>(level),stagger,nullptr);if(staggered(actor))played="stagger";}
+        }
+        const float pushed=length(reaction.push)/kUnitsPerMetre;
+        reaction.playing=staggered(actor);
+        spdlog::info("Shot reaction: actor={:08X} level {} ({}), struck from {:.0f}deg off his front (direction {:.2f}, quarter {}), part {}, push {:.2f}m/s in {} hits, moving {:.2f}m/s, the hits' own level {}",
+            reaction.form,level,played,from*360.0f,from,quarter,reaction.part,pushed,reaction.pushes,length(moving)/kUnitsPerMetre,reaction.level);
+        reaction.push={};reaction.level=0;reaction.strongest=0.0f;reaction.pushes=0;
+        if(!reaction.playing)return;
+        reaction.along=along;reaction.carry=strides?moving:RE::NiPoint3{};reaction.elapsed=0.0f;reaction.start=flat(actor->GetPosition());
+        const active_ragdoll::Warp warp{reaction.along,kMostSkew,reaction.carry,true};
+        (void)active_ragdoll::warp(actor,&warp);
+    }
+
+    void Runtime::react(float delta) noexcept {
+        for(auto& reaction:_reactions) {
+            if(!reaction.actor)continue;
+            auto* actor=owned(reaction.actor,reaction.form);
+            if(!actor||reinterpret_cast<std::uintptr_t>(actor->Get3D())!=reaction.root){drop(reaction,"no longer an active ragdoll");continue;}
+            if(find(reaction.actor,reaction.form)){drop(reaction,"held");continue;}
+            const bool down=staggered(actor);
+            if(reaction.playing) {
+                reaction.elapsed+=delta;
+                if(!down) {
+                    (void)active_ragdoll::warp(actor,nullptr);reaction.playing=false;
+                    spdlog::info("Shot reaction ended: actor={:08X} moved {:.0f}cm in {:.0f}ms",reaction.form,length(flat(actor->GetPosition())-reaction.start)*100.0f/kUnitsPerMetre,reaction.elapsed*1000.0f);
+                }
+                else {
+                    reaction.carry*=std::exp(-delta/kCarrySeconds);
+                    const active_ragdoll::Warp warp{reaction.along,kMostSkew,reaction.carry,false};
+                    (void)active_ragdoll::warp(actor,&warp);
+                }
+            }
+            if(const float speed=length(reaction.push);speed>0.0f)reaction.push*=(std::max)(0.0f,speed-kBrakeGame*delta)/speed;
+            if(reaction.playing)continue;
+            const float speed=length(reaction.push);
+            // A stagger the game began itself (an explosion, a bash) is his answer
+            // to the hits it came with, and a seated actor stays in his furniture.
+            const bool busy=down||active_ragdoll::seated(actor);
+            if(busy)reaction.level=0;
+            const std::uint32_t pushed=speed>=kLargePushGame?3u:speed>=kMediumPushGame?2u:speed>=kSmallPushGame?1u:0u,level=(std::max)(pushed,reaction.level);
+            if(level&&!busy)answer(reaction,actor,level);
+            else if(!(speed>0.0f))reaction={};
         }
     }
 
@@ -513,9 +620,8 @@ namespace scissors::stumbles {
             if(error[foot]>kSettleErrorGame&&body.settleSteps<2){++body.settleSteps;start(foot,place[foot],"settling",false,1.0f,varied(body.form,body.steps,2));return;}
             body.settled=true;
         }
-        // A hand on the wound or an arm hanging finishes before he is himself
-        // again. A held body is his until the hold lapses.
-        if(!body.held&&speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled&&body.armHold[kRight]<=0.0f&&body.armHold[kLeft]<=0.0f){body.ending=true;body.reason="caught himself";}
+        // A held body is his until the hold lapses.
+        if(!body.held&&speed<kStillGame&&body.sinceLanding>kStillLanding&&body.sincePush>kStillPush&&body.settled){body.ending=true;body.reason="caught himself";}
     }
 
     void Runtime::publish(Body& body,RE::Actor* actor,const RE::NiPoint3& root,float heading,const RE::NiPoint3& rootVelocity,float turn,bool attacks,float delta) noexcept {
@@ -549,13 +655,10 @@ namespace scissors::stumbles {
         body.legShare=std::clamp(body.legShare+(body.carried?-delta:delta)/kLegBlendSeconds,0.0f,1.0f);
         const float speed=length(body.velocity);
         const bool stepping=body.feet[kRight].swinging||body.feet[kLeft].swinging||speed>kSettleSpeedGame;
-        body.buckle*=std::exp(-delta/kBuckleSeconds);
         // The hips ride over the standing foot: highest mid swing, lowest as a foot leaves and lands.
         float bob=0.0f;
         for(const auto& foot:body.feet)if(foot.swinging&&foot.duration>0.0f)bob=kBobGame*std::fabs(2.0f*(std::min)(foot.time/foot.duration,1.0f)-1.0f);
-        body.drop=approach(body.drop,(stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f)+bob:kStandDropGame)+body.buckle,delta,kDropSeconds);
-        body.hunchWanted*=std::exp(-delta/kHunchSeconds);
-        body.hunch=approach(body.hunch,body.hunchWanted,delta,kHunchInSeconds);
+        body.drop=approach(body.drop,(stepping?kStepDropGame+kSpeedDropGame*(std::min)(speed/kMaxPushGame,1.0f)+bob:kStandDropGame),delta,kDropSeconds);
         // Lean: from the support to the body, plus the push's snap.
         const auto forward=forwardOf(heading);
         // A held body walks, each standing foot ahead of him and then behind:
@@ -576,26 +679,7 @@ namespace scissors::stumbles {
             return RE::NiPoint3{(dx*c-dy*s)*inverse,(dx*s+dy*c)*inverse,(p.z-predicted.z)*inverse};
         };
         const float w=body.weight*body.weight*(3.0f-2.0f*body.weight);
-        // Arms: a hand on the wound, a struck arm hanging, or the free arm out
-        // for balance. A held body walks rather than falls, and the arm may be
-        // the one in the hand: it is left to his animation and the hold.
-        const float balance=stepping&&!body.held?kBalanceWeight*(std::min)(speed/kBalanceSpeedGame,1.0f):0.0f;
-        for(std::size_t arm=0;arm<2;++arm) {
-            body.armHold[arm]=(std::max)(0.0f,body.armHold[arm]-delta);
-            const bool held=body.armHold[arm]>0.0f;
-            const bool clutching=held&&body.clutchArm==static_cast<int>(arm)&&body.woundNode;
-            const bool hanging=held&&body.armDropped[arm];
-            if(!held){if(body.clutchArm==static_cast<int>(arm))body.clutchArm=-1;body.armDropped[arm]=false;}
-            const float side=sideOf(arm);
-            float wanted=0.0f;RE::NiPoint3 target=body.handTargets[arm];
-            if(clutching){wanted=1.0f;target=toModel(math::localPointToWorld(body.woundNode->world,body.woundLocal));}
-            else if(hanging){wanted=0.9f;target={side*kHangSide,kHangForward,kHangHeight};}
-            else if(arm==kLeft&&balance>0.0f){wanted=balance;target={side*kBalanceSide,kBalanceForward,kBalanceHeight};}
-            body.handTargets[arm]=body.armWeight[arm]>0.01f?body.handTargets[arm]+(target-body.handTargets[arm])*(1.0f-std::exp(-delta/kTargetSeconds)):target;
-            body.armWeight[arm]=approach(body.armWeight[arm],wanted,delta,wanted>body.armWeight[arm]?kArmInSeconds:kArmOutSeconds);
-        }
-        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{body.feet[kRight].pitch,body.feet[kLeft].pitch},
-            body.hunch,{body.armWeight[kRight],body.armWeight[kLeft]},body.handTargets,body.legShare};
+        active_ragdoll::PosePlan plan{w,body.drop,(body.leanX*c-body.leanY*s),(body.leanX*s+body.leanY*c),{toModel(body.feet[kRight].at),toModel(body.feet[kLeft].at)},{body.feet[kRight].pitch,body.feet[kLeft].pitch},body.legShare};
         (void)active_ragdoll::pose(actor,&plan);
         (void)active_ragdoll::steer(actor,&steering);
         // Evidence: how far a planted foot's ragdoll drifts from where it landed.
@@ -625,6 +709,7 @@ namespace scissors::stumbles {
         if(frame.menuBlocked)return;
         const float delta=std::isfinite(frame.deltaSeconds)?std::clamp(frame.deltaSeconds,0.0f,0.1f):0.0f;
         _logBudget=(std::min)(kLogBurst,_logBudget+delta*kLogPerSecond);
+        react(delta);
         for(auto& body:_bodies) {
             if(!body.actor)continue;
             auto* actor=owned(body.actor,body.form);
@@ -676,5 +761,6 @@ namespace scissors::stumbles {
     }
     void Runtime::clear() noexcept {
         for(auto& body:_bodies)if(body.actor)end(body,nullptr,"cleared");
+        for(auto& reaction:_reactions)if(reaction.actor)drop(reaction,"cleared");
     }
 }

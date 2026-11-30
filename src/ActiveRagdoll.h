@@ -16,8 +16,9 @@ namespace RE { class Actor; }
 // hierarchy (track 13) and powered (track 15) controls so the native driver
 // pulls dynamic limbs toward the animation; native postPhysics maps the
 // simulated pose back. Locomotion, AI, knock state and graph sync stay native:
-// SCISSORS never writes them. A shot stagger only replaces an owned actor's move
-// displacement (steer) and the pose the drive targets (pose).
+// SCISSORS never writes them. A hold only replaces an owned actor's move
+// displacement (steer) and the pose the drive targets (pose); an authored shot
+// reaction only turns the move its animation makes (warp).
 namespace scissors::active_ragdoll {
     // Load time: verifies the driveToPose call site and the graph-manager
     // functions, then patches the call site. False leaves the feature off.
@@ -112,6 +113,23 @@ namespace scissors::active_ragdoll {
     // False: not owned or unavailable.
     struct Steering {RE::NiPoint3 velocity{};float turn{};bool attacks{};bool walks{};RE::NiPoint3 walk{};};
     bool steer(const void* actor,const Steering* steering) noexcept;
+    // Root warp: an authored reaction (a stagger, a hit reaction) moves him by
+    // its own root motion, made for a hit from straight ahead, behind or a
+    // side and a body that stood still. While warped, each of his own moves
+    // keeps the animation's step but turns it about the vertical so its travel
+    // runs along `along` (unit, horizontal, world), by at most `most` radians,
+    // and adds `carry` (horizontal world velocity, the speed he had and is
+    // losing). Which way the clip carries him is read from the clip itself as
+    // it plays (the travel of his moves since `begins`), so any clip of any
+    // race or mod is turned the same way; one that stays on the spot is left
+    // alone. His turn stays the animation's. A steering wins over a warp.
+    // Null ends it. False: not owned.
+    struct Warp {RE::NiPoint3 along{};float most{};RE::NiPoint3 carry{};bool begins{};};
+    bool warp(const void* actor,const Warp* warp) noexcept;
+    // The engine's default object in this row when the engine's own table
+    // names the row `name` and it holds an action; null otherwise. After the
+    // game's forms have loaded.
+    void* defaultAction(std::uint32_t row,const char* name) noexcept;
     // How the owner's animation moves him, read from the pose the drive is
     // given: the horizontal velocity of his root over the foot he stands on
     // (the lower ankle; a walk cycle's standing foot slides back under the
@@ -126,20 +144,14 @@ namespace scissors::active_ragdoll {
     // right (0), left (1). The legs reach their ankle targets by two-bone IK
     // with the knees toward forward, the feet keep the skeleton's reference
     // (standing) orientation pitched by footPitch, the pelvis sinks by
-    // pelvisDrop and the torso tilts by lean (direction times radians). Above
-    // the legs, the spine bends forward by hunch (radians, over Spine2 and
-    // Chest) and each arm (right, left) reaches for its hand target by its
-    // armWeight, by two-bone IK with the elbow down; zero leaves the animation's.
+    // pelvisDrop and the torso tilts by lean (direction times radians).
     // `legs` (0..1) is the share of the plan's legs and pelvis drop: at zero
-    // his animation's own legs stand, while lean, hunch and arms still apply.
+    // his animation's own legs stand, while the lean still applies.
     struct PosePlan {
         float weight{},pelvisDrop{};
         float leanX{},leanY{};
         std::array<RE::NiPoint3,2> ankles{};
         std::array<float,2> footPitch{};
-        float hunch{};
-        std::array<float,2> armWeight{};
-        std::array<RE::NiPoint3,2> hands{};
         float legs{1.0f};
     };
     // Null ends it.
