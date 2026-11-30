@@ -1,5 +1,6 @@
 #include "PCH.h"
 #include "GoreInsides.h"
+#include "GoreInsidesPick.h"
 #include "HookSites.h"
 #include "WoundBones.h"
 #include <RE/Bethesda/Actor.h>
@@ -37,16 +38,11 @@ namespace scissors::gore_insides {
             const char* path;const char* bone;const char* name;float scale;
             RE::NiPointer<RE::NiNode> loaded{};RE::NiTransform root{};std::vector<Piece> pieces{};
         };
-        // A little under the skin: the gore was made for one body, his may be slimmer.
+        // The models and their sizes are kSpecs' (GoreInsidesPick.h); the name is the copy's node under the bone.
         std::array<Model,2> models{{
-            {"Gore\\GoreHumanTorso.nif","SPINE1","SCISSORS gore torso",0.8f},
-            {"Gore\\GoreHumanHead01.nif","HEAD","SCISSORS gore head",0.85f},
+            {kSpecs[0].path,kSpecs[0].bone,"SCISSORS gore torso",kSpecs[0].scale},
+            {kSpecs[1].path,kSpecs[1].bone,"SCISSORS gore head",kSpecs[1].scale},
         }};
-        // A crater shows the piece it reaches best (distance over bound radius)
-        // and any other its point lies within this share of the radius of: the
-        // bounds are spheres and the big pieces overlap, so a gut shot reaching
-        // the pelvis meat's sphere must not open it too.
-        constexpr float kReach=0.45f;
         Demand demand{};Clone clone{};std::uintptr_t base{};
         bool installed{};
 
@@ -90,7 +86,6 @@ namespace scissors::gore_insides {
             }
             return object;
         }
-        float length(const RE::NiPoint3& v) {return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);}
     }
 
     bool install() {
@@ -134,24 +129,15 @@ namespace scissors::gore_insides {
         try {
             auto* root=actor.Get3D();
             if(!root)return;
-            const float along=length(into);
-            const RE::NiPoint3 inside=along>0.0f?RE::NiPoint3{at.x+into.x/along*radius,at.y+into.y/along*radius,at.z+into.z/along*radius}:at;
+            const RE::NiPoint3 judged=inside(at,into,radius);
             for(auto& m:models) {
                 if(!m.loaded||m.pieces.empty())continue;
                 auto* boneObject=root->GetObjectByName(RE::BSFixedString(m.bone));
                 auto* bone=boneObject?boneObject->IsNode():nullptr;
                 if(!bone)continue;
-                const auto q=wound_bones::toLocal(bone->world,inside);
-                std::vector<std::size_t> shown;std::size_t best=m.pieces.size();float bestScore=1.0e30f;
-                for(std::size_t i=0;i<m.pieces.size();++i) {
-                    const auto& p=m.pieces[i];
-                    const float d=length({q.x-p.centre.x,q.y-p.centre.y,q.z-p.centre.z});
-                    if(d>p.radius+radius)continue;
-                    if(d<kReach*p.radius)shown.push_back(i);
-                    const float score=d/std::max(p.radius,1.0f);
-                    if(score<bestScore){bestScore=score;best=i;}
-                }
-                if(best<m.pieces.size()&&std::find(shown.begin(),shown.end(),best)==shown.end())shown.push_back(best);
+                const auto q=wound_bones::toLocal(bone->world,judged);
+                std::vector<std::size_t> shown;
+                const std::size_t best=pick(m.pieces,q,radius,shown);
                 if(shown.empty())continue;
                 const RE::BSFixedString name(m.name);
                 RE::NiAVObject* copy{};
