@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 SCISSORS' first release. It replaces the NPC features that used to live inside
 ROCK 0.92, and the original SCISSORS mod of the same name: remove that mod
@@ -42,7 +42,11 @@ before installing.
   to death.
 - Active ragdoll: the limbs of NPCs and creatures near you
   become physical bodies pulled toward their animation, so hands, weapons and
-  shots push them while they keep acting. Hits make them flinch and stumble.
+  shots push them while they keep acting. A hit makes them flinch, and a
+  harder one staggers them along the hit: by the game's own stagger and hit
+  reaction animations, chosen by the side the push came from, its size and
+  the limb it landed on, or by SCISSORS' own procedural stagger (the
+  developer option `ActiveRagdollAuthoredReactions` picks which).
   A killed NPC drops limp and may fight death on the ground, and the game's
   throw along a killing blow is cut for every NPC. His legs fold all the way
   as he goes down, so he no longer springs back up off his knees.
@@ -52,7 +56,8 @@ before installing.
   corpse's bodies and detached parts.
 - Grenades: NPC proximity triggers and direct-impact damage.
 - Death lines chosen by the killing blow, for AnotherOne Brutal Death through
-  the SCISSORS Brutal Death Patch, its own download and an ESL.
+  the SCISSORS Brutal Death Patch, an ESL in the repository under
+  `data/patches/BrutalDeath`.
 - Developer tools: NPC spawners. Spawn grenades for 41 base-game and DLC NPCs,
   and the NPC Spawner pistol, a 10mm muzzle mod (or a ready NPC Spawner 10mm
   from the Give button on the Mods Config Developer page). The NPC never starts
