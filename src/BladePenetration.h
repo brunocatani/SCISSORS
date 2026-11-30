@@ -96,6 +96,11 @@ namespace scissors {
         void opened(const RE::NiPoint3& axis,const RE::NiPoint3& wound,const RE::NiPoint3& handTip);
         // ROCK holds this slot's weapon contact exclusion for the target.
         bool _pair{};
+        // Takes that exclusion, and with it every actor layer: his other
+        // limbs and SCISSORS' own shapes on him stopped a blade that was free
+        // of the one body it entered, at the skin or a few units in, and
+        // shoved him off it. The blade passes any other NPC meanwhile too.
+        bool exclude(Services&);
         // The skin along the blade's line at entry: where it lies past the
         // tip's first contact (game units, positive when the shape stood off
         // the skin), the entry point in the body's frame, and how far past

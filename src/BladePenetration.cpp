@@ -33,6 +33,13 @@ namespace scissors {
         RE::NiPoint3 scaled(const RE::NiPoint3& v,float s){return {v.x*s,v.y*s,v.z*s};}
         RE::NiPoint3 sum(const RE::NiPoint3& a,const RE::NiPoint3& b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
     }
+    bool BladePenetration::exclude(Services& api) {
+        constexpr std::uint64_t kActorLayers=(std::uint64_t{1}<<8)|(std::uint64_t{1}<<32)|(std::uint64_t{1}<<33)|(std::uint64_t{1}<<ni::kPassiveObstacleLayer);
+        if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok)return false;
+        if(api.native->setWeaponContactExclusionLayers(api.owner,_slot,kActorLayers)==Status::Ok)return true;
+        api.native->clearWeaponContactExclusion(api.owner,_slot);
+        return false;
+    }
     void BladePenetration::opened(const RE::NiPoint3& axis,const RE::NiPoint3& wound,const RE::NiPoint3& handTip) {
         _entryAxis=axis;_entryWound=wound;_entryHandTip=handTip;_peak=_asked=_reached-_skinGap;_enteredAt=milliseconds();
         _others.store(0,std::memory_order_relaxed);_otherBody.store(ni::kInvalidBody,std::memory_order_relaxed);
@@ -204,7 +211,7 @@ namespace scissors {
             if(!created){spdlog::warn("BLADE slider creation unavailable: slot={} error={}",_slot,static_cast<unsigned>(created.error));_contact={};return false;}
             _slider=std::move(created.constraint);
         }
-        if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)!=Status::Ok){release(api,"pair-unavailable");return false;}
+        if(!exclude(api)){release(api,"pair-unavailable");return false;}
         return true;
     }
     bool BladePenetration::resume(Services& api,const ni::WeaponFrame& frame,const RE::NiTransform& physical,const havok::BodySample& weaponBody,float depth) {
@@ -273,7 +280,7 @@ namespace scissors {
             if(target(api,live)) {
                 const auto layer=live.filter&0x7F;
                 api.native->clearWeaponContactExclusion(api.owner,_slot);
-                if(api.native->setWeaponContactExclusion(api.owner,_slot,&_contact.target)==Status::Ok) {
+                if(exclude(api)) {
                     spdlog::info("BLADE exclusion renewed: slot={} target={} layer {}->{}",_slot,_contact.target.body,_contact.layer,layer);
                     _contact.layer=layer;ownsPair=1;
                 } else _pair=false;

@@ -550,21 +550,16 @@ namespace scissors::blood {
             spdlog::info("BLOOD wound {} cause={} target={:08X} weapon={:08X} ammo={:08X} side={:.1f} hit=({:.1f},{:.1f},{:.1f}) into=({:.2f},{:.2f},{:.2f}) onSkin={} placed={} painted={}",
                 art,kCauses[static_cast<std::size_t>(hit.cause)],hit.target,hit.weapon,hit.ammo,side,hit.point.x,hit.point.y,hit.point.z,p.into.x,p.into.y,p.into.z,hit.skin,placed,painted);
         }
-        // Open punctures, so a second stab into the same hole reuses it (a fast
-        // thrust strikes on contact and again when driven home, as Blade &
-        // Sorcery deals both), and a blade through the body leaves its exit
-        // slit across the same way as its entry. Hit threads share the ring.
+        // Open punctures, so a blade through the body leaves its exit slit
+        // across the same way as its entry. Every stab opens its own slit,
+        // however near the last: a thrust strikes once, where its tip breaks
+        // the skin, and a rule that let a stab within 5 units and 2 s of
+        // another reuse its hole left one stab in ten without a wound. Hit
+        // threads share the ring.
         struct Hole {std::uint32_t target{};Vec point{},edge{};std::uint64_t time{};};
         std::mutex holeLock;
         std::array<Hole,8> holes{};std::size_t nextHole{};
-        constexpr float kHoleGame=5.0f;
-        constexpr std::uint64_t kHoleMs=2000,kThroughMs=10000;
-        bool reopens(const Hit& hit) {
-            const auto now=GetTickCount64();
-            std::scoped_lock lock(holeLock);
-            for(auto& hole:holes)if(hole.target==hit.target&&now-hole.time<=kHoleMs&&length(sub(hole.point,hit.point))<=kHoleGame){hole.time=now;return true;}
-            return false;
-        }
+        constexpr std::uint64_t kThroughMs=10000;
         void remember(const Hit& hit,const Vec& edge) {
             std::scoped_lock lock(holeLock);
             holes[nextHole]={hit.target,hit.point,edge,GetTickCount64()};nextHole=(nextHole+1)%holes.size();
@@ -841,7 +836,6 @@ namespace scissors::blood {
             if(hit.phase==native_melee::Phase::Skewer){skewered(hit,target.Get3D(),target.GetParentCell(),sent&&surface_paint::installed(),random);return;}
             if(hit.phase==native_melee::Phase::Deep)return;
             if(!hit.plan.valid||absorbed(hit))return;
-            if(hit.plan.lay==Lay::Edge&&reopens(hit))return;
             if(defer(hit))return;
             // A bullet's entry art is as wide as its round within the family's range.
             if(hit.plan.spray==Spray::Shot)if(const Bore bore=boreOf(hit);bore.known)
@@ -2592,11 +2586,11 @@ namespace scissors::blood {
         }
         // A stab blood::entered queued: no hit thread placed its wound, so it
         // is placed here (its slit is paint's, or a decal without paint).
-        // False when it lays nothing: a machine, or a stab back into an open slit.
+        // False when it lays nothing: a machine.
         constexpr float kEnteredDamage=30.0f; // sizes its bleeding as a blade's entry strike does
         bool layUnstruck(const Hit& hit) {
             auto* actor=woundable(hit.target);
-            if(!actor||!actor->GetParentCell()||bloodlessBody(*actor)||!artBound.load(std::memory_order_acquire)||reopens(hit))return false;
+            if(!actor||!actor->GetParentCell()||bloodlessBody(*actor)||!artBound.load(std::memory_order_acquire))return false;
             placeNow(*actor,hit,surface_paint::installed(),cutting);
             return true;
         }
