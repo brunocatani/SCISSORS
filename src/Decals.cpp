@@ -4,6 +4,7 @@
 #include "Configuration.h"
 #include "Profile.h"
 #include "SkinSearch.h"
+#include "DecalsCrossing.h"
 #include <F4SE/F4SE.h>
 #include <REL/Relocation.h>
 #include <RPS/Runtime/Memory.h>
@@ -710,61 +711,8 @@ namespace scissors::decals {
             const auto* skinned=skinnedMesh(mesh);
             if(!skinned){++crossing.unreadable;return;}
             ++crossing.posed;
-            {
-                const std::uint32_t vertices=skinned->vertices,triangles=skinned->triangles;
-                const auto* indices=skinned->indices.data();
-                const auto point=[&](std::uint16_t i)->const RE::NiPoint3&{return skinned->world[i];};
-                const auto minus=[](const RE::NiPoint3& a,const RE::NiPoint3& b){return RE::NiPoint3{a.x-b.x,a.y-b.y,a.z-b.z};};
-                // This mesh's nearest and farthest crossing, among the triangles
-                // that have a normal; each takes the line's entry or exit only
-                // when it lies beyond what the meshes before it gave.
-                const auto normalOf=[&](std::uint32_t t,RE::NiPoint3& normal) {
-                    const auto p0=point(indices[t*3]);
-                    if(!unit(cross(minus(point(indices[t*3+1]),p0),minus(point(indices[t*3+2]),p0)),normal))return false;
-                    if(dot(normal,direction)>0.0f)normal={-normal.x,-normal.y,-normal.z}; // against the line
-                    return true;
-                };
-                const auto search=searchOf(*skinned);
-                skin_search::Crossed first{},last{};
-                if(skin_search::crossings(search,skinned->boxes,start,direction,length,first,last,
-                    [](const RE::NiPoint3& e1,const RE::NiPoint3& e2){RE::NiPoint3 normal{};return unit(cross(e1,e2),normal);})) {
-                    RE::NiPoint3 normal{};
-                    if((!crossing.found||first.distance<crossing.entry)&&normalOf(first.triangle,normal)){crossing.entry=first.distance;crossing.entryNormal=normal;}
-                    if((!crossing.found||last.distance>crossing.exit)&&normalOf(last.triangle,normal)){crossing.exit=last.distance;crossing.exitNormal={-normal.x,-normal.y,-normal.z};}
-                    crossing.found=true;
-                    // Skin triangles wind out of the body, so the line comes
-                    // out of him where it crosses one from behind.
-                    skin_search::Crossed nearest{},farthest{};
-                    if(skin_search::crossings(search,skinned->boxes,start,direction,length,nearest,farthest,
-                        [&](const RE::NiPoint3& e1,const RE::NiPoint3& e2){return dot(cross(e1,e2),direction)>0.0f;})&&
-                        (!crossing.leaves||farthest.distance>crossing.leave)&&normalOf(farthest.triangle,normal)) {
-                        crossing.leaves=true;crossing.leave=farthest.distance;crossing.leaveNormal={-normal.x,-normal.y,-normal.z};
-                    }
-                }
-                // The vertex nearest the line, for a line that crosses no skin.
-                std::uint32_t nearest=vertices;float best=crossing.nearby?crossing.nearDistance*crossing.nearDistance:reach*reach;
-                for(std::uint32_t i=0;!crossing.found&&best>0.0f&&i<vertices;++i) {
-                    const auto rel=minus(point(static_cast<std::uint16_t>(i)),start);const float along=dot(rel,direction);
-                    if(along<0.0f||along>length)continue;
-                    const RE::NiPoint3 aside{rel.x-direction.x*along,rel.y-direction.y*along,rel.z-direction.z*along};
-                    const float d2=dot(aside,aside);
-                    if(d2<best){best=d2;nearest=i;}
-                }
-                if(nearest<vertices) {
-                    // Outward normal: skin triangles wind (v1-v0)x(v2-v0) out of
-                    // the body (bench: forehead and scalp, 29 Oct 2026).
-                    RE::NiPoint3 sum{};
-                    for(std::uint32_t t=0;t<triangles;++t) {
-                        const auto i0=indices[t*3],i1=indices[t*3+1],i2=indices[t*3+2];
-                        if(i0!=nearest&&i1!=nearest&&i2!=nearest)continue;
-                        if(i0>=vertices||i1>=vertices||i2>=vertices)continue;
-                        const auto p0=point(i0);const auto n=cross(minus(point(i1),p0),minus(point(i2),p0));
-                        sum={sum.x+n.x,sum.y+n.y,sum.z+n.z};
-                    }
-                    RE::NiPoint3 normal{};
-                    if(unit(sum,normal)){crossing.nearby=true;crossing.nearDistance=std::sqrt(best);crossing.nearPoint=point(static_cast<std::uint16_t>(nearest));crossing.nearNormal=normal;}
-                }
-            }
+            const auto search=searchOf(*skinned);
+            crossPosed(search,skinned->boxes,skinned->vertices,start,direction,length,reach,crossing);
         }
         // The meshes of an actor a line can cross: skinned, opaque geometry
         // (hair, lashes and eye wetness are alpha tested) without eye data,
