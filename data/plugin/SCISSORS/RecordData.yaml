@@ -4,6 +4,8 @@ SpriggitSource:
 ModKey: SCISSORS.esp
 GameRelease: Fallout4VR
 ModHeader:
+  Flags:
+  - Small
   Stats:
     Version: 0.95
   Author: 
