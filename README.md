@@ -15,7 +15,7 @@
 
 ## Background
 
-[ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS.dll`) with a small plugin file that holds its wound art and NPC spawners, and their script. It replaces the NPC features that used to live inside ROCK, and the original SCISSORS mod of the same name.
+[ROCK](https://github.com/brunocatani/ROCK) gives the player physical hands and weapons; SCISSORS decides what they do to NPCs. It runs as an F4SE plugin (`SCISSORS.dll`) with a small plugin file that holds its wound art and NPC spawners, and their script. It replaces the NPC features that used to live inside ROCK.
 
 What it provides:
 
@@ -61,7 +61,6 @@ ModsConfigFO4/Config/SCISSORS/spec.json
 
 ### Compatibility
 
-- **The original SCISSORS mod** is a different, retired mod that this one replaces under the same name and DLL; remove it before installing.
 - **An older ROCK** (0.92 or earlier, or any ROCK that does not serve the API SCISSORS was built for) leaves the NPC features off: `SCISSORS.log` says ROCK and SCISSORS do not match, and the game keeps running. Install matching versions.
 - **Upgrading from ROCK 0.92:** ROCK no longer reads `NpcDynamicCollisions` or `BladePenetrationEnabled`, and SCISSORS never reads ROCK's settings. Blade penetration is set in `SCISSORS.toml`; NPC collision has no setting.
 - **AnotherOne Brutal Death:** its death lines play at random, so a head shot can end in a long scream. With the SCISSORS Brutal Death Patch ([`SCISSORS_BrutalDeath.esp`](data/patches/BrutalDeath/SCISSORS_BrutalDeath.esp) in this repository, an ESL that is not part of the release zip; download it, install it as its own mod and load it after `BrutalDeath.esp`), the blow that killed picks the kind of line. A head shot, or a blow far past the health left, is silent. The neck, chest or upper spine gives a quiet death or a death rattle. The belly, pelvis or a limb gives a loud death, and so does any death but a head shot after an arm or leg was cut off. A death SCISSORS did not see (fire, a fall, a script) keeps the mod's random choice, and burning deaths stay with the mod's own lines. Brutal Death itself is still required; the patch changes only when its lines play.

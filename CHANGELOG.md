@@ -3,8 +3,7 @@
 ## v0.2.0
 
 SCISSORS' first release. It replaces the NPC features that used to live inside
-ROCK 0.92, and the original SCISSORS mod of the same name: remove that mod
-before installing.
+ROCK 0.92.
 
 ### Added
 
